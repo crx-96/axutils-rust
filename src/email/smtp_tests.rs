@@ -21,8 +21,10 @@ use super::{
 
 type Session = BufReader<StreamOwned<ServerConnection, TcpStream>>;
 const WAIT: Duration = Duration::from_secs(6);
-/// 单元测试中的短超时预算，避免 4 个超时用例各阻塞整整 1 秒；1s 下界校验由 config 单元测试覆盖。
-const FAST_TIMEOUT: Duration = Duration::from_millis(50);
+/// 单元测试中握手前超时的短预算；1s 下界校验由 config 单元测试覆盖。
+const FAST_TIMEOUT: Duration = Duration::from_millis(100);
+/// 需要完成本地 TLS 握手与 SMTP DATA 交互后再触发超时的测试预算，避免并发负载下在接收 DATA 前断连。
+const TLS_DATA_TIMEOUT: Duration = Duration::from_millis(300);
 
 fn config(port: u16, security: EmailSecurity) -> EmailConfig {
     EmailConfig::new(
@@ -236,7 +238,7 @@ mod asynchronous {
 
     #[test]
     fn timeout_after_data_disconnects_while_client_remains_alive() {
-        let (client, server) = fixture(EmailSecurity::StartTls, FAST_TIMEOUT, |s| {
+        let (client, server) = fixture(EmailSecurity::StartTls, TLS_DATA_TIMEOUT, |s| {
             receive_data(s);
             expect_closed(s);
         });
@@ -284,7 +286,7 @@ mod asynchronous {
 
     #[tokio::test]
     async fn negative_data_reply_with_unanswered_quit_uses_send_deadline() {
-        let (client, server) = fixture(EmailSecurity::ImplicitTls, FAST_TIMEOUT, |s| {
+        let (client, server) = fixture(EmailSecurity::ImplicitTls, TLS_DATA_TIMEOUT, |s| {
             receive_data(s);
             reply(s, b"550 rejected\r\n");
             command(s, "QUIT\r\n");
