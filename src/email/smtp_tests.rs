@@ -79,7 +79,10 @@ fn fixture(
         .build()
         .unwrap();
     let client = EmailClient::with_tls(config, tls);
-    let server = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    // 本地 loopback 测试夹具刻意沿用 ring provider，避免为 email 测试引入 aws-lc-sys 构建依赖。
+    #[allow(deprecated)]
+    let ring_provider = Arc::new(ring::default_provider());
+    let server = ServerConfig::builder_with_provider(ring_provider)
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()

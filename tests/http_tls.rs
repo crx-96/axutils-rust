@@ -67,6 +67,8 @@ fn server_config() -> ServerConfig {
         .into_owned();
     let key =
         PrivateSec1KeyDer::from_pem_slice(FIXTURE_KEY_PEM).expect("valid TLS fixture private key");
+    // 本地 loopback 测试夹具刻意沿用 ring provider，避免为同步 http 测试引入 aws-lc-sys 构建依赖。
+    #[allow(deprecated)]
     let provider = Arc::new(rustls_ring::default_provider());
 
     ServerConfig::builder_with_provider(provider)
