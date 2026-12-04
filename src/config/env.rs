@@ -148,13 +148,13 @@ fn skip_blank_and_comment_lines(scanner: &mut Scanner) {
 }
 
 fn consume_optional_export(scanner: &mut Scanner) {
-    if let Some(after_keyword) = scanner.text[scanner.pos..].strip_prefix("export") {
-        if matches!(after_keyword.chars().next(), Some(' ') | Some('\t')) {
-            for _ in 0.."export".chars().count() {
-                scanner.bump();
-            }
-            skip_horizontal_ws(scanner);
+    if let Some(after_keyword) = scanner.text[scanner.pos..].strip_prefix("export")
+        && matches!(after_keyword.chars().next(), Some(' ') | Some('\t'))
+    {
+        for _ in 0.."export".chars().count() {
+            scanner.bump();
         }
+        skip_horizontal_ws(scanner);
     }
 }
 
@@ -372,10 +372,8 @@ fn resolve_variable<'a>(
     if let Some(value) = table.get(name) {
         return Ok(Cow::Borrowed(value));
     }
-    if allow_env_fallback {
-        if let Ok(value) = process_env::var(name) {
-            return Ok(Cow::Owned(value));
-        }
+    if allow_env_fallback && let Ok(value) = process_env::var(name) {
+        return Ok(Cow::Owned(value));
     }
     Err(ConfigError::UndefinedVariable {
         key: name.to_owned(),
@@ -540,7 +538,8 @@ mod tests {
     fn interpolation_prefers_file_value_over_process_env() {
         let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let env_key = "AXUTILS_CONFIG_ENV_TEST_INTERP_FILE_PRIORITY";
-        process_env::set_var(env_key, "from-process-env");
+        // SAFETY: 本测试持有全局 `LOCK`，不与其他修改进程环境变量的用例并发。
+        unsafe { process_env::set_var(env_key, "from-process-env") };
         let text = format!("BASE=file-value\nDERIVED=\"${{BASE}}\"\nENVVAR=\"${{{env_key}}}\"\n");
         let value = parse_value(&text, true).expect("parse should succeed");
         let table = table_of(&value);
@@ -552,21 +551,22 @@ mod tests {
             table.get("ENVVAR").and_then(|v| v.as_str()),
             Some("from-process-env")
         );
-        process_env::remove_var(env_key);
+        unsafe { process_env::remove_var(env_key) };
     }
 
     #[test]
     fn interpolation_errors_when_fallback_disabled() {
         let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let env_key = "AXUTILS_CONFIG_ENV_TEST_INTERP_FALLBACK_DISABLED";
-        process_env::set_var(env_key, "should-not-be-used");
+        // SAFETY: 本测试持有全局 `LOCK`，不与其他修改进程环境变量的用例并发。
+        unsafe { process_env::set_var(env_key, "should-not-be-used") };
         let text = format!("DERIVED=\"${{{env_key}}}\"\n");
         let error = parse_value(&text, false).expect_err("fallback disabled should error");
         assert!(matches!(
             error,
             ConfigError::UndefinedVariable { key, .. } if key == env_key
         ));
-        process_env::remove_var(env_key);
+        unsafe { process_env::remove_var(env_key) };
     }
 
     #[test]

@@ -10,15 +10,23 @@ use redis_server::{test_config, RedisTestServer};
 
 #[tokio::test]
 async fn async_cluster_init_checks_connectivity_before_installing_the_global_client() {
-    let unavailable = RedisTestServer::start(|_| None);
+    // 单机握手后由 PING 返回服务端错误，Cluster 路径返回不可用错误，避免单机
+    // ConnectionManager 在握手阶段触发 6 轮指数退避重连。
+    let unavailable = RedisTestServer::start(|command| {
+        if command[0] == "PING" {
+            Some(b"-ERR test unavailable\r\n")
+        } else {
+            Some(b"+OK\r\n")
+        }
+    });
     let url = format!("redis://{}/0", unavailable.address);
     assert!(RedisUtils::init_async(test_config(&url)).await.is_err());
     assert!(!RedisUtils::is_initialized());
     let unavailable_cluster = RedisConfig::cluster([url])
         .unwrap()
-        .with_connection_timeout(Duration::from_millis(200))
+        .with_connection_timeout(Duration::from_millis(100))
         .unwrap()
-        .with_response_timeout(Duration::from_millis(200))
+        .with_response_timeout(Duration::from_millis(100))
         .unwrap();
     assert!(RedisUtils::init_async(unavailable_cluster).await.is_err());
     assert!(!RedisUtils::is_initialized());

@@ -585,7 +585,7 @@ fn captures_http_retry_and_timeout_failure_events() {
             .expect("retry response");
         assert_eq!(response.status(), 200);
 
-        let (timeout_url, timeout_server) = spawn_delayed_http_server(Duration::from_millis(100));
+        let (timeout_url, timeout_server) = spawn_delayed_http_server(Duration::from_millis(50));
         let timeout_config = HttpConfig::builder()
             .base_url(&timeout_url)
             .expect("timeout base URL")
@@ -784,7 +784,7 @@ fn accept_request(listener: &TcpListener, label: &str) -> TcpStream {
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 assert!(Instant::now() < deadline, "timed out waiting for {label}");
-                thread::sleep(Duration::from_millis(5));
+                thread::sleep(Duration::from_millis(1));
             }
             Err(error) => panic!("accept {label}: {error}"),
         }

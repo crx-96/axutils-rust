@@ -47,7 +47,7 @@ fn spawn_server(expected_requests: usize) -> (String, CapturedRequests, thread::
                             Instant::now() < deadline,
                             "test server received {received} of {expected_requests} expected requests"
                         );
-                        thread::sleep(Duration::from_millis(5));
+                        thread::sleep(Duration::from_millis(1));
                     }
                     Err(error) => panic!("accept test request: {error}"),
                 }

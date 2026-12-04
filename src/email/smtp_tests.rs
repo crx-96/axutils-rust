@@ -21,6 +21,8 @@ use super::{
 
 type Session = BufReader<StreamOwned<ServerConnection, TcpStream>>;
 const WAIT: Duration = Duration::from_secs(6);
+/// 单元测试中的短超时预算，避免 4 个超时用例各阻塞整整 1 秒；1s 下界校验由 config 单元测试覆盖。
+const FAST_TIMEOUT: Duration = Duration::from_millis(50);
 
 fn config(port: u16, security: EmailSecurity) -> EmailConfig {
     EmailConfig::new(
@@ -69,9 +71,8 @@ fn fixture(
     let cert = CertificateDer::from_pem_file(fixtures.join("server.crt")).unwrap();
     let key = PrivateSec1KeyDer::from_pem_file(fixtures.join("server.key")).unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let mut config = config(listener.local_addr().unwrap().port(), security)
-        .with_timeout(timeout)
-        .unwrap();
+    let mut config = config(listener.local_addr().unwrap().port(), security);
+    config.timeout = timeout;
     config.host = Ipv4Addr::LOCALHOST.to_string();
     let tls = TlsParameters::builder("localhost".into())
         .add_root_certificate(Certificate::from_pem(&ca).unwrap())
@@ -145,9 +146,8 @@ fn sync_send_times_out_waiting_for_smtp_greeting() {
     let mut config = config(
         listener.local_addr().unwrap().port(),
         EmailSecurity::StartTls,
-    )
-    .with_timeout(Duration::from_secs(1))
-    .unwrap();
+    );
+    config.timeout = FAST_TIMEOUT;
     config.host = Ipv4Addr::LOCALHOST.to_string();
     let client = EmailClient::new(config).unwrap();
     let result = client.send(message());
@@ -233,7 +233,7 @@ mod asynchronous {
 
     #[test]
     fn timeout_after_data_disconnects_while_client_remains_alive() {
-        let (client, server) = fixture(EmailSecurity::StartTls, Duration::from_secs(1), |s| {
+        let (client, server) = fixture(EmailSecurity::StartTls, FAST_TIMEOUT, |s| {
             receive_data(s);
             expect_closed(s);
         });
@@ -281,7 +281,7 @@ mod asynchronous {
 
     #[tokio::test]
     async fn negative_data_reply_with_unanswered_quit_uses_send_deadline() {
-        let (client, server) = fixture(EmailSecurity::ImplicitTls, Duration::from_secs(1), |s| {
+        let (client, server) = fixture(EmailSecurity::ImplicitTls, FAST_TIMEOUT, |s| {
             receive_data(s);
             reply(s, b"550 rejected\r\n");
             command(s, "QUIT\r\n");
@@ -350,9 +350,8 @@ mod asynchronous {
         let mut config = config(
             listener.local_addr().unwrap().port(),
             EmailSecurity::StartTls,
-        )
-        .with_timeout(Duration::from_secs(1))
-        .unwrap();
+        );
+        config.timeout = FAST_TIMEOUT;
         config.host = Ipv4Addr::LOCALHOST.to_string();
         let client = EmailClient::new(config).unwrap();
         let send = tokio::spawn(async move { client.send_async(message()).await });

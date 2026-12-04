@@ -4,6 +4,20 @@
 重大重构同时提供简短的结构与维护摘要；检查结果由实际验收交付说明，不将未执行的测试记为通过。
 未发布的变更记入 `[Unreleased]`，发布时按 `Cargo.toml` 的 `[package].version` 归档。
 
+## [3.1.0]
+
+### Changed
+
+- 将 crate `edition` 更新为 `2024`（`rust-version = "1.95"` 保持不变），新增 `rustfmt.toml` 保留 `style_edition = "2021"` 排版风格，并同步适配源码与测试中的 `let` 链及测试环境变量 `unsafe` 块；公共 API 与运行时语义不变。
+
+### Refactored
+
+- 优化测试套件与验证 harness 执行效率：`feature_matrix` 与 `docs_examples` 按 manifest 哈希缓存 `Cargo.lock` 并复用共享 target 目录，`feature_matrix` 并发预热 `cargo tree` 查询并合并部分负向探针；`log_global` 并发执行隔离的子进程用例；本地模拟服务在释放时主动关闭活动连接，并收紧测试超时与轮询间隔。
+
+### Documentation
+
+- 更新 [README.md](README.md) 与 [docs/examples](docs/examples/) 中的版本引用至 `3.1.0` / `3.1` 及 Edition `2024`。
+
 ## [3.0.0]
 
 ### Fixed

@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Arc, Barrier};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Barrier,
+};
 
 use axutils::logging::{LogConfig, LogError, LogFileConfig, LogLevel, LogRotation};
 use axutils::utils::LogUtils;
@@ -62,135 +65,159 @@ fn global_tracing_behaviors_are_isolated_in_child_processes() {
         #[cfg(windows)]
         "non-utf8",
     ];
-    for case in cases {
-        let root = unique_temp_dir(case);
-        let output = run_child(case, &root);
-        assert!(
-            output.status.success(),
-            "log child case `{case}` failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        match case {
-            "silent" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(!stdout.contains(EVENT_SENTINEL));
-                assert!(!String::from_utf8_lossy(&output.stderr).contains(EVENT_SENTINEL));
-                assert_eq!(fs::read_dir(&root).expect("read silent root").count(), 0);
-            }
-            "stdout" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert_eq!(count_occurrences(&stdout, EVENT_SENTINEL), 1);
-                assert!(!stdout.contains('\u{1b}'));
-            }
-            "methods" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                for sentinel in [
-                    TRACE_SENTINEL,
-                    DEBUG_SENTINEL,
-                    INFO_SENTINEL,
-                    WARN_SENTINEL,
-                    ERROR_SENTINEL,
-                ] {
-                    assert_eq!(
-                        count_occurrences(&stdout, sentinel),
-                        1,
-                        "missing {sentinel}"
-                    );
-                    let line = stdout
-                        .lines()
-                        .find(|line| line.contains(sentinel))
-                        .expect("method event line");
-                    assert!(
-                        line.contains("axutils::log"),
-                        "method event should use the fixed target: {line}"
-                    );
-                }
-                assert!(!stdout.contains('\u{1b}'));
-            }
-            "level" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(!stdout.contains(INFO_SENTINEL));
-                assert!(stdout.contains(ERROR_SENTINEL));
-                assert!(!stdout.contains('\u{1b}'));
-            }
-            "target-filter" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert_eq!(
-                    count_occurrences(&stdout, TARGET_FILTER_VISIBLE_SENTINEL),
-                    1
-                );
-                assert!(!stdout.contains(LETTRE_FILTERED_SENTINEL));
-                assert!(!stdout.contains(RUSTLS_FILTERED_SENTINEL));
-            }
-            "directives" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(stdout.contains(THIRD_PARTY_DEBUG_SENTINEL));
-                assert!(stdout.contains(AXUTILS_HTTP_SENTINEL));
-                assert!(!stdout.contains(SQLX_QUERY_DEBUG_SENTINEL));
-                assert!(!stdout.contains(OTHER_INFO_SENTINEL));
-                assert!(!stdout.contains('\u{1b}'));
-            }
-            "selective-directives" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(stdout.contains(SELECTIVE_LOG_INFO_SENTINEL));
-                assert!(stdout.contains(SELECTIVE_HTTP_DEBUG_SENTINEL));
-                assert!(stdout.contains(SELECTIVE_CRYPTO_WARN_SENTINEL));
-                assert!(!stdout.contains(SELECTIVE_CRYPTO_INFO_SENTINEL));
-                assert!(!stdout.contains(SELECTIVE_OTHER_ERROR_SENTINEL));
-                assert!(!stdout.contains('\u{1b}'));
-            }
-            "directives-replace" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert_eq!(
-                    count_occurrences(&stdout, REPLACED_FILTER_VISIBLE_SENTINEL),
-                    1
-                );
-                assert!(!stdout.contains(REPLACED_FILTER_HIDDEN_SENTINEL));
-            }
-            "directives-blank" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert_eq!(count_occurrences(&stdout, BLANK_FILTER_VISIBLE_SENTINEL), 1);
-                assert!(!stdout.contains(BLANK_FILTER_HIDDEN_SENTINEL));
-            }
-            "rust-log-ignored" => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert_eq!(count_occurrences(&stdout, RUST_LOG_IGNORED_SENTINEL), 1);
-            }
-            "file" | "relative" | "dual" => {
-                let contents =
-                    fs::read_to_string(root.join("application.log")).expect("read exact log file");
-                assert_eq!(count_occurrences(&contents, EVENT_SENTINEL), 1);
-                assert!(!contents.contains('\u{1b}'));
-                if case == "dual" {
-                    assert_eq!(
-                        count_occurrences(&String::from_utf8_lossy(&output.stdout), EVENT_SENTINEL),
-                        1
-                    );
-                }
-            }
-            "rotation-minutely" | "rotation-hourly" | "rotation-daily" => {
-                let files = fs::read_dir(&root)
-                    .expect("read rotation root")
-                    .filter_map(Result::ok)
-                    .filter(|entry| entry.path().is_file())
-                    .collect::<Vec<_>>();
-                assert_eq!(files.len(), 1);
-                let file_name = files[0]
-                    .file_name()
-                    .to_str()
-                    .expect("UTF-8 rotation file name")
-                    .to_owned();
-                assert_rotation_filename(case, &file_name);
-                let contents = fs::read_to_string(files[0].path()).expect("read rotated file");
-                assert_eq!(count_occurrences(&contents, EVENT_SENTINEL), 1);
-                assert!(!contents.contains('\u{1b}'));
-            }
-            "repeat" => assert!(!root.join(PATH_SENTINEL).exists()),
-            _ => {}
+    let next_index = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(4)
+        .min(6)
+        .min(cases.len());
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next_index = &next_index;
+            let cases = &cases;
+            handles.push(scope.spawn(move || loop {
+                let index = next_index.fetch_add(1, Ordering::Relaxed);
+                let Some(&case) = cases.get(index) else {
+                    break;
+                };
+                verify_isolated_child_case(case);
+            }));
         }
-        let _ = fs::remove_dir_all(root);
+        for handle in handles {
+            handle.join().expect("isolated log worker thread");
+        }
+    });
+}
+
+fn verify_isolated_child_case(case: &str) {
+    let root = unique_temp_dir(case);
+    let output = run_child(case, &root);
+    assert!(
+        output.status.success(),
+        "log child case `{case}` failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    match case {
+        "silent" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(!stdout.contains(EVENT_SENTINEL));
+            assert!(!String::from_utf8_lossy(&output.stderr).contains(EVENT_SENTINEL));
+            assert_eq!(fs::read_dir(&root).expect("read silent root").count(), 0);
+        }
+        "stdout" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(count_occurrences(&stdout, EVENT_SENTINEL), 1);
+            assert!(!stdout.contains('\u{1b}'));
+        }
+        "methods" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for sentinel in [
+                TRACE_SENTINEL,
+                DEBUG_SENTINEL,
+                INFO_SENTINEL,
+                WARN_SENTINEL,
+                ERROR_SENTINEL,
+            ] {
+                assert_eq!(
+                    count_occurrences(&stdout, sentinel),
+                    1,
+                    "missing {sentinel}"
+                );
+                let line = stdout
+                    .lines()
+                    .find(|line| line.contains(sentinel))
+                    .expect("method event line");
+                assert!(
+                    line.contains("axutils::log"),
+                    "method event should use the fixed target: {line}"
+                );
+            }
+            assert!(!stdout.contains('\u{1b}'));
+        }
+        "level" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(!stdout.contains(INFO_SENTINEL));
+            assert!(stdout.contains(ERROR_SENTINEL));
+            assert!(!stdout.contains('\u{1b}'));
+        }
+        "target-filter" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                count_occurrences(&stdout, TARGET_FILTER_VISIBLE_SENTINEL),
+                1
+            );
+            assert!(!stdout.contains(LETTRE_FILTERED_SENTINEL));
+            assert!(!stdout.contains(RUSTLS_FILTERED_SENTINEL));
+        }
+        "directives" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains(THIRD_PARTY_DEBUG_SENTINEL));
+            assert!(stdout.contains(AXUTILS_HTTP_SENTINEL));
+            assert!(!stdout.contains(SQLX_QUERY_DEBUG_SENTINEL));
+            assert!(!stdout.contains(OTHER_INFO_SENTINEL));
+            assert!(!stdout.contains('\u{1b}'));
+        }
+        "selective-directives" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains(SELECTIVE_LOG_INFO_SENTINEL));
+            assert!(stdout.contains(SELECTIVE_HTTP_DEBUG_SENTINEL));
+            assert!(stdout.contains(SELECTIVE_CRYPTO_WARN_SENTINEL));
+            assert!(!stdout.contains(SELECTIVE_CRYPTO_INFO_SENTINEL));
+            assert!(!stdout.contains(SELECTIVE_OTHER_ERROR_SENTINEL));
+            assert!(!stdout.contains('\u{1b}'));
+        }
+        "directives-replace" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                count_occurrences(&stdout, REPLACED_FILTER_VISIBLE_SENTINEL),
+                1
+            );
+            assert!(!stdout.contains(REPLACED_FILTER_HIDDEN_SENTINEL));
+        }
+        "directives-blank" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(count_occurrences(&stdout, BLANK_FILTER_VISIBLE_SENTINEL), 1);
+            assert!(!stdout.contains(BLANK_FILTER_HIDDEN_SENTINEL));
+        }
+        "rust-log-ignored" => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(count_occurrences(&stdout, RUST_LOG_IGNORED_SENTINEL), 1);
+        }
+        "file" | "relative" | "dual" => {
+            let contents =
+                fs::read_to_string(root.join("application.log")).expect("read exact log file");
+            assert_eq!(count_occurrences(&contents, EVENT_SENTINEL), 1);
+            assert!(!contents.contains('\u{1b}'));
+            if case == "dual" {
+                assert_eq!(
+                    count_occurrences(&String::from_utf8_lossy(&output.stdout), EVENT_SENTINEL),
+                    1
+                );
+            }
+        }
+        "rotation-minutely" | "rotation-hourly" | "rotation-daily" => {
+            let files = fs::read_dir(&root)
+                .expect("read rotation root")
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().is_file())
+                .collect::<Vec<_>>();
+            assert_eq!(files.len(), 1);
+            let file_name = files[0]
+                .file_name()
+                .to_str()
+                .expect("UTF-8 rotation file name")
+                .to_owned();
+            assert_rotation_filename(case, &file_name);
+            let contents = fs::read_to_string(files[0].path()).expect("read rotated file");
+            assert_eq!(count_occurrences(&contents, EVENT_SENTINEL), 1);
+            assert!(!contents.contains('\u{1b}'));
+        }
+        "repeat" => assert!(!root.join(PATH_SENTINEL).exists()),
+        _ => {}
     }
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

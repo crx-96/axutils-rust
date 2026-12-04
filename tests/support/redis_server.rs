@@ -1,7 +1,7 @@
 //! 仅绑定临时 loopback 端口的 RESP 测试服务，不依赖真实 Redis。
 
 use std::io::{BufReader, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -14,6 +14,7 @@ pub struct RedisTestServer {
     pub address: SocketAddr,
     pub commands: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
+    active_streams: Arc<Mutex<Vec<TcpStream>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -27,14 +28,19 @@ impl RedisTestServer {
         listener.set_nonblocking(true).expect("设置非阻塞 accept");
         let stop = Arc::new(AtomicBool::new(false));
         let commands = Arc::new(Mutex::new(Vec::new()));
+        let active_streams = Arc::new(Mutex::new(Vec::new()));
         let worker_stop = Arc::clone(&stop);
         let worker_commands = Arc::clone(&commands);
+        let worker_streams = Arc::clone(&active_streams);
         let reply = Arc::new(reply);
         let worker = thread::spawn(move || {
             let mut connections = Vec::new();
             while !worker_stop.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        if worker_stop.load(Ordering::Acquire) {
+                            break;
+                        }
                         stream.set_nonblocking(false).expect("设置阻塞测试连接");
                         stream
                             .set_read_timeout(Some(Duration::from_millis(50)))
@@ -42,6 +48,12 @@ impl RedisTestServer {
                         stream
                             .set_write_timeout(Some(Duration::from_secs(1)))
                             .expect("设置测试写入超时");
+                        if let Ok(handle) = stream.try_clone() {
+                            worker_streams
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push(handle);
+                        }
                         let stop = Arc::clone(&worker_stop);
                         let commands = Arc::clone(&worker_commands);
                         let reply = Arc::clone(&reply);
@@ -71,16 +83,18 @@ impl RedisTestServer {
                                     continue;
                                 }
                                 let Some(response) = reply(&command) else {
+                                    let _ = stream.shutdown(Shutdown::Both);
                                     break;
                                 };
                                 if stream.write_all(response).is_err() {
                                     break; // 客户端可能已经因测试中的超时而关闭连接。
                                 }
                             }
+                            let _ = stream.shutdown(Shutdown::Both);
                         }));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
+                        thread::sleep(Duration::from_millis(1));
                     }
                     Err(error) => panic!("接收测试连接失败: {error}"),
                 }
@@ -93,6 +107,7 @@ impl RedisTestServer {
             address,
             commands,
             stop,
+            active_streams,
             worker: Some(worker),
         }
     }
@@ -101,6 +116,12 @@ impl RedisTestServer {
 impl Drop for RedisTestServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        // 主动关闭活动连接，避免连接线程干等读超时才退出；避免对已关闭端口发起 connect。
+        if let Ok(streams) = self.active_streams.lock() {
+            for stream in streams.iter() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
         if let Some(worker) = self.worker.take() {
             worker.join().expect("测试服务线程");
         }
@@ -115,8 +136,8 @@ pub fn test_config(url: &str) -> RedisConfig {
         .expect("测试连接池大小")
         .with_connection_timeout(Duration::from_millis(200))
         .expect("测试连接超时")
-        .with_pool_checkout_timeout(Duration::from_millis(500))
+        .with_pool_checkout_timeout(Duration::from_millis(200))
         .expect("测试连接池超时")
-        .with_response_timeout(Duration::from_millis(200))
+        .with_response_timeout(Duration::from_millis(100))
         .expect("测试响应超时")
 }

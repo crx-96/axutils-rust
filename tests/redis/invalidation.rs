@@ -64,8 +64,9 @@ async fn next_batch(received: &mut async_mpsc::UnboundedReceiver<Vec<String>>) -
 }
 
 async fn assert_no_more_batches(received: &mut async_mpsc::UnboundedReceiver<Vec<String>>) {
+    task::yield_now().await;
     assert!(
-        timeout(Duration::from_millis(150), received.recv())
+        timeout(Duration::from_millis(40), received.recv())
             .await
             .is_err(),
         "不应继续发送 DEL"
@@ -248,7 +249,7 @@ async fn timeouts_are_retried_only_within_the_configured_budget() {
     let queue = RedisInvalidationQueue::new(
         test_client(&server),
         RedisInvalidationConfig {
-            io_timeout: Duration::from_millis(100),
+            io_timeout: Duration::from_millis(40),
             retry_delays: vec![Duration::from_millis(5)],
             ..queue_config()
         },

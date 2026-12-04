@@ -5,7 +5,7 @@
 
 ```toml
 [dependencies]
-axutils = { version = "3.0", features = ["logging"] }
+axutils = { version = "3.1", features = ["logging"] }
 tracing = "0.1"
 ```
 

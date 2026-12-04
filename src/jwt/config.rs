@@ -458,23 +458,22 @@ impl JwtConfig {
             )?;
         }
         if let Some(minimum) = algorithm.hmac_minimum_secret_length() {
-            if let Some(key) = signing_key.as_ref() {
-                if key.backend().as_bytes().len() < minimum {
-                    return Err(JwtError::InvalidKey {
-                        kind: "hmac_secret_length",
-                    });
-                }
+            if let Some(key) = signing_key.as_ref()
+                && key.backend().as_bytes().len() < minimum
+            {
+                return Err(JwtError::InvalidKey {
+                    kind: "hmac_secret_length",
+                });
             }
-            if let Some(key) = verification_key.as_ref() {
-                if key
+            if let Some(key) = verification_key.as_ref()
+                && key
                     .backend()
                     .try_get_as_bytes()
                     .map_or(true, |bytes| bytes.len() < minimum)
-                {
-                    return Err(JwtError::InvalidKey {
-                        kind: "hmac_secret_length",
-                    });
-                }
+            {
+                return Err(JwtError::InvalidKey {
+                    kind: "hmac_secret_length",
+                });
             }
         }
         Ok(Self {
@@ -518,14 +517,13 @@ fn validate_key_for_algorithm(
             kind: "signing_key_role",
         });
     }
-    if expected_family == KeyFamily::Rsa {
-        if let Some(bits) = modulus_bits {
-            if bits < 2048 {
-                return Err(JwtError::InvalidKey {
-                    kind: "rsa_modulus_bits",
-                });
-            }
-        }
+    if expected_family == KeyFamily::Rsa
+        && let Some(bits) = modulus_bits
+        && bits < 2048
+    {
+        return Err(JwtError::InvalidKey {
+            kind: "rsa_modulus_bits",
+        });
     }
     if expected_family == KeyFamily::Ec {
         let expected_curve = match algorithm {
@@ -533,10 +531,10 @@ fn validate_key_for_algorithm(
             JwtAlgorithm::Es384 => Some(EcCurve::P384),
             _ => None,
         };
-        if let (Some(actual), Some(expected)) = (ec_curve, expected_curve) {
-            if actual != expected {
-                return Err(JwtError::InvalidKey { kind: "ec_curve" });
-            }
+        if let (Some(actual), Some(expected)) = (ec_curve, expected_curve)
+            && actual != expected
+        {
+            return Err(JwtError::InvalidKey { kind: "ec_curve" });
         }
     }
     if algorithm.backend().is_none() {

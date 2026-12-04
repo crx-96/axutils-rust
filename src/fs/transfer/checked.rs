@@ -77,10 +77,10 @@ pub(super) fn next_output_bytes<E>(
     let observed = current
         .checked_add(output_len)
         .ok_or(FsTransferError::OutputSizeOverflow)?;
-    if let Some(limit) = max_output_bytes {
-        if observed > limit {
-            return Err(FsTransferError::OutputLimitExceeded { limit, observed });
-        }
+    if let Some(limit) = max_output_bytes
+        && observed > limit
+    {
+        return Err(FsTransferError::OutputLimitExceeded { limit, observed });
     }
     Ok(observed)
 }

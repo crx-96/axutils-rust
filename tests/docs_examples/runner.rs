@@ -83,6 +83,7 @@ pub(super) fn compile_documents(documents: &[Document]) {
                 block_number,
                 fence,
                 &primary,
+                &target_dir,
                 &mut counts,
                 &mut groups,
                 &mut failures,
@@ -153,11 +154,13 @@ pub(super) fn compile_documents(documents: &[Document]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_case(
     document: &Document,
     block_number: usize,
     fence: &Fence,
     metadata: &BlockMetadata,
+    target_dir: &Path,
     counts: &mut Counts,
     groups: &mut BTreeMap<GroupKey, Vec<CompileCase>>,
     failures: &mut Vec<String>,
@@ -183,7 +186,7 @@ fn collect_case(
         }
         CompileMode::CompileFail => {
             counts.compile_fail += 1;
-            if let Err(error) = run_compile_fail_case(case, metadata, counts) {
+            if let Err(error) = run_compile_fail_case(case, metadata, target_dir, counts) {
                 failures.push(error);
             }
             return;
@@ -237,8 +240,10 @@ fn run_group(
     fs::create_dir_all(&source_dir)
         .map_err(|error| format!("failed to create group source directory: {error}"))?;
     let manifest = group_dir.join("Cargo.toml");
-    write_group_manifest(&manifest, group)
+    let manifest_text = write_group_manifest(&manifest, group)
         .map_err(|error| format!("failed to write group manifest: {error}"))?;
+    let lock_cache = cached_group_lockfile_path(target_dir, &manifest_text);
+    seed_cached_lockfile(&group_dir, &lock_cache);
     for case in cases {
         fs::write(
             source_dir.join(format!("{}.rs", bin_name(&case.key, &case.source))),
@@ -249,6 +254,7 @@ fn run_group(
 
     counts.cargo_processes += 1;
     let output = cargo_check(&manifest, target_dir, &group.axutils_features, None)?;
+    persist_cached_lockfile(&group_dir, &lock_cache);
     if output.status.success() {
         return Ok(());
     }
@@ -282,20 +288,23 @@ fn run_group(
 fn run_compile_fail_case(
     case: CompileCase,
     metadata: &BlockMetadata,
+    target_dir: &Path,
     counts: &mut Counts,
 ) -> Result<(), String> {
     let mut workspace = TempDir::new("axutils-docs-compile-fail")
         .map_err(|error| format!("{}: failed to create temporary crate: {error}", case.key))?;
-    let target_dir = workspace.path().join("target");
     let group = group_key(metadata);
     let manifest = workspace.path().join("Cargo.toml");
-    write_group_manifest(&manifest, &group)
+    let manifest_text = write_group_manifest(&manifest, &group)
         .map_err(|error| format!("{}: failed to write manifest: {error}", case.key))?;
+    let lock_cache = cached_group_lockfile_path(target_dir, &manifest_text);
+    seed_cached_lockfile(workspace.path(), &lock_cache);
+    let bin = bin_name(&case.key, &case.source);
     let source = workspace
         .path()
         .join("src")
         .join("bin")
-        .join("case_0001.rs");
+        .join(format!("{bin}.rs"));
     fs::create_dir_all(source.parent().expect("bin source parent exists"))
         .map_err(|error| format!("{}: failed to create source directory: {error}", case.key))?;
     fs::write(&source, case.source)
@@ -307,12 +316,8 @@ fn run_compile_fail_case(
             metadata.key
         )
     })?;
-    let output = cargo_check(
-        &manifest,
-        &target_dir,
-        &group.axutils_features,
-        Some("case_0001"),
-    )?;
+    let output = cargo_check(&manifest, target_dir, &group.axutils_features, Some(&bin))?;
+    persist_cached_lockfile(workspace.path(), &lock_cache);
     let result = if output.status.success() {
         Err(format!(
             "{} compile_fail case unexpectedly compiled",
@@ -332,7 +337,7 @@ fn run_compile_fail_case(
     }
 }
 
-fn write_group_manifest(manifest: &Path, group: &GroupKey) -> io::Result<()> {
+fn write_group_manifest(manifest: &Path, group: &GroupKey) -> io::Result<String> {
     let root_path = Path::new(ROOT_MANIFEST)
         .to_string_lossy()
         .replace('\\', "/");
@@ -353,7 +358,35 @@ fn write_group_manifest(manifest: &Path, group: &GroupKey) -> io::Result<()> {
         writeln!(text, "{}", dependency_manifest_line(dependency))
             .expect("writing to String cannot fail");
     }
-    fs::write(manifest, text)
+    fs::write(manifest, &text)?;
+    Ok(text)
+}
+
+fn cached_group_lockfile_path(target_dir: &Path, manifest_text: &str) -> PathBuf {
+    let root_manifest =
+        fs::read_to_string(Path::new(ROOT_MANIFEST).join("Cargo.toml")).unwrap_or_default();
+    let mut hasher = DefaultHasher::new();
+    (manifest_text, root_manifest).hash(&mut hasher);
+    target_dir
+        .join("lockfiles")
+        .join(format!("group-{:016x}.lock", hasher.finish()))
+}
+
+fn seed_cached_lockfile(group_dir: &Path, lock_cache: &Path) {
+    if lock_cache.is_file() {
+        let _ = fs::copy(lock_cache, group_dir.join("Cargo.lock"));
+    }
+}
+
+fn persist_cached_lockfile(group_dir: &Path, lock_cache: &Path) {
+    let generated = group_dir.join("Cargo.lock");
+    if lock_cache.is_file() || !generated.is_file() {
+        return;
+    }
+    if let Some(parent) = lock_cache.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::copy(generated, lock_cache);
 }
 
 fn dependency_manifest_line(dependency: &DirectDependencyKey) -> String {

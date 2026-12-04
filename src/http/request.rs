@@ -508,16 +508,16 @@ pub(super) fn validate_raw_url(value: &str) -> Result<(), HttpError> {
     }
     // HTTP(S) 的 special-scheme 解析允许省略或混用斜线，并会删除空 userinfo。
     // 因而在规范化前仅检查 authority；路径、query 中的 @ 与相对路径保持合法。
-    if let Some((scheme, rest)) = value.trim_matches(' ').split_once(':') {
-        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-            let authority = rest
-                .trim_start_matches(['/', '\\'])
-                .split(['/', '\\', '?', '#'])
-                .next()
-                .unwrap_or_default();
-            if authority.contains('@') {
-                return Err(HttpError::InvalidUrl);
-            }
+    if let Some((scheme, rest)) = value.trim_matches(' ').split_once(':')
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    {
+        let authority = rest
+            .trim_start_matches(['/', '\\'])
+            .split(['/', '\\', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if authority.contains('@') {
+            return Err(HttpError::InvalidUrl);
         }
     }
     Ok(())

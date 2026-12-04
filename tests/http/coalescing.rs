@@ -5,7 +5,7 @@ fn sync_single_flight_merges_concurrent_safe_requests() {
     let (address, server) = spawn_server(vec![TestResponse {
         status: 200,
         body: b"shared",
-        delay: Duration::from_millis(100),
+        delay: Duration::from_millis(40),
     }]);
     let client = Arc::new(client(&address));
     let mut workers = Vec::new();
@@ -30,7 +30,7 @@ fn in_flight_capacity_bypasses_new_keys_without_blocking_existing_request() {
         TestResponse {
             status: 200,
             body: b"first",
-            delay: Duration::from_millis(100),
+            delay: Duration::from_millis(40),
         },
         TestResponse {
             status: 200,
@@ -52,7 +52,7 @@ fn in_flight_capacity_bypasses_new_keys_without_blocking_existing_request() {
             .execute(HttpRequest::new(HttpMethod::Get, "/first").expect("request"))
             .expect("first response")
     });
-    thread::sleep(Duration::from_millis(20));
+    thread::sleep(Duration::from_millis(10));
     let second = client
         .execute(HttpRequest::new(HttpMethod::Get, "/second").expect("request"))
         .expect("capacity-bypassed response");
@@ -69,12 +69,12 @@ fn coalescing_key_includes_headers_and_get_bodies_are_not_default_repeatable() {
         TestResponse {
             status: 200,
             body: b"one",
-            delay: Duration::from_millis(50),
+            delay: Duration::from_millis(20),
         },
         TestResponse {
             status: 200,
             body: b"two",
-            delay: Duration::from_millis(50),
+            delay: Duration::from_millis(20),
         },
     ]);
     let shared_client = Arc::new(client(&address));
@@ -110,12 +110,12 @@ fn coalescing_key_includes_headers_and_get_bodies_are_not_default_repeatable() {
         TestResponse {
             status: 200,
             body: b"body-one",
-            delay: Duration::from_millis(50),
+            delay: Duration::from_millis(20),
         },
         TestResponse {
             status: 200,
             body: b"body-two",
-            delay: Duration::from_millis(50),
+            delay: Duration::from_millis(20),
         },
     ]);
     let client = Arc::new(client(&address));
@@ -222,7 +222,7 @@ async fn async_single_flight_merges_safe_requests() {
     let (address, server) = spawn_server(vec![TestResponse {
         status: 200,
         body: b"async-shared",
-        delay: Duration::from_millis(80),
+        delay: Duration::from_millis(40),
     }]);
     let client = Arc::new(client(&address));
     let mut tasks = Vec::new();
@@ -247,7 +247,7 @@ async fn follower_timeout_does_not_cancel_a_longer_leader() {
     let (address, server) = spawn_server(vec![TestResponse {
         status: 200,
         body: b"shared-after-follower-timeout",
-        delay: Duration::from_millis(150),
+        delay: Duration::from_millis(80),
     }]);
     let client = Arc::new(client(&address));
     let leader_client = Arc::clone(&client);
@@ -261,12 +261,12 @@ async fn follower_timeout_does_not_cancel_a_longer_leader() {
             )
             .await
     });
-    tokio_time::sleep(Duration::from_millis(20)).await;
+    tokio_time::sleep(Duration::from_millis(15)).await;
     let follower = client
         .execute_async(
             HttpRequest::new(HttpMethod::Get, "/follower-timeout")
                 .expect("request")
-                .with_timeout(Duration::from_millis(30))
+                .with_timeout(Duration::from_millis(25))
                 .expect("follower timeout"),
         )
         .await
@@ -283,7 +283,7 @@ async fn cancelled_leader_publishes_coalesced_cancellation_to_follower() {
     let (address, server) = spawn_server(vec![TestResponse {
         status: 200,
         body: b"leader-was-cancelled",
-        delay: Duration::from_millis(200),
+        delay: Duration::from_millis(80),
     }]);
     let client = Arc::new(client(&address));
     let leader_client = Arc::clone(&client);
@@ -292,14 +292,14 @@ async fn cancelled_leader_publishes_coalesced_cancellation_to_follower() {
             .execute_async(HttpRequest::new(HttpMethod::Get, "/leader-cancel").expect("request"))
             .await
     });
-    tokio_time::sleep(Duration::from_millis(20)).await;
+    tokio_time::sleep(Duration::from_millis(15)).await;
     let follower_client = Arc::clone(&client);
     let follower = tokio::spawn(async move {
         follower_client
             .execute_async(HttpRequest::new(HttpMethod::Get, "/leader-cancel").expect("request"))
             .await
     });
-    tokio_time::sleep(Duration::from_millis(20)).await;
+    tokio_time::sleep(Duration::from_millis(15)).await;
     leader.abort();
     assert!(leader
         .await

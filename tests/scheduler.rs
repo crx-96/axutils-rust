@@ -329,7 +329,7 @@ async fn slow_interval_callback_does_not_overlap() {
     assert!(scheduler.cancel(id).unwrap());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cron_task_runs_and_completion_releases_capacity() {
     let scheduler = Scheduler::new(SchedulerConfig::new(1).unwrap()).unwrap();
     let notify = Arc::new(Notify::new());

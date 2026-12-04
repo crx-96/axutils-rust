@@ -1,4 +1,4 @@
-use super::support::{assert_tree_cache_budget, has_package, tree, tree_with};
+use super::support::{assert_tree_cache_budget, has_package, prefetch_trees, tree, tree_with};
 
 pub(super) fn common_capabilities() {
     baseline();
@@ -33,6 +33,11 @@ pub(super) fn baseline() {
 }
 
 pub(super) fn phone_and_template() {
+    prefetch_trees(&[
+        ("phone-validation", "normal,build", None),
+        ("template-strfmt", "normal,build", None),
+        ("template-minijinja", "normal,build", None),
+    ]);
     let phone = tree("phone-validation");
     assert_has(&phone, "regex", "phone-validation");
     assert_has(&phone, "phonenumber", "phone-validation");
@@ -51,6 +56,11 @@ pub(super) fn phone_and_template() {
 }
 
 pub(super) fn tokio_and_scheduler() {
+    prefetch_trees(&[
+        ("tokio", "normal,build", None),
+        ("task-group", "normal,build", None),
+        ("scheduler", "normal,build,features", None),
+    ]);
     let tokio = tree("tokio");
     assert_has(&tokio, "tokio", "tokio");
     assert_absent(&tokio, "tokio-util", "tokio");
@@ -68,6 +78,12 @@ pub(super) fn tokio_and_scheduler() {
 }
 
 pub(super) fn axum_layers() {
+    prefetch_trees(&[
+        ("axum", "normal,build", None),
+        ("axum-tower", "normal,build", None),
+        ("axum-tower-http", "normal,build", None),
+        ("axum-governor", "normal,build,features", None),
+    ]);
     let core = tree("axum");
     for package in ["axum", "tokio", "tower"] {
         assert_has(&core, package, "axum");
@@ -93,6 +109,11 @@ pub(super) fn axum_layers() {
 }
 
 pub(super) fn fs_layers() {
+    prefetch_trees(&[
+        ("fs-async", "normal,build", None),
+        ("fs-temp", "normal,build", None),
+        ("fs-temp-async", "normal,build", None),
+    ]);
     let async_fs = tree("fs-async");
     assert_has(&async_fs, "tokio", "fs-async");
     assert_absent(&async_fs, "tempfile", "fs-async");
@@ -109,6 +130,13 @@ pub(super) fn fs_layers() {
 }
 
 pub(super) fn config_layers() {
+    prefetch_trees(&[
+        ("config", "normal,build", None),
+        ("config-yaml", "normal,build", None),
+        ("config-toml", "normal,build", None),
+        ("config-ini", "normal,build", None),
+        ("config-async", "normal,build", None),
+    ]);
     let config = tree("config");
     assert_has(&config, "serde", "config");
     assert_has(&config, "serde_json", "config");
@@ -133,6 +161,10 @@ pub(super) fn config_layers() {
 }
 
 pub(super) fn email_layers() {
+    prefetch_trees(&[
+        ("email", "normal,build", None),
+        ("email-async", "normal,build", None),
+    ]);
     let email = tree("email");
     assert_has(&email, "lettre", "email");
     assert_absent(&email, "tokio", "email");
@@ -144,6 +176,11 @@ pub(super) fn email_layers() {
 }
 
 pub(super) fn http_layers() {
+    prefetch_trees(&[
+        ("http", "normal,build", None),
+        ("http-async", "normal,build", None),
+        ("http-json", "normal,build", None),
+    ]);
     let http = tree("http");
     for package in ["ureq", "url"] {
         assert_has(&http, package, "http");
@@ -162,6 +199,24 @@ pub(super) fn http_layers() {
 }
 
 pub(super) fn redis_layers() {
+    prefetch_trees(&[
+        ("redis", "normal,build,features", None),
+        ("redis", "normal,build,features", Some("redis")),
+        ("redis-cluster", "normal,build,features", None),
+        ("redis-cluster", "normal,build,features", Some("redis")),
+        ("redis-async", "normal,build,features", None),
+        ("redis-async", "normal,build,features", Some("redis")),
+        (
+            "redis-cluster,redis-async",
+            "normal,build,features",
+            Some("redis"),
+        ),
+        (
+            "redis-cluster-async",
+            "normal,build,features",
+            Some("redis"),
+        ),
+    ]);
     let redis = tree_with("redis", "normal,build,features", None);
     for package in ["redis", "r2d2", "rmp-serde"] {
         assert_has(&redis, package, "redis");
@@ -200,6 +255,11 @@ pub(super) fn redis_layers() {
 }
 
 pub(super) fn redis_invalidation() {
+    prefetch_trees(&[
+        ("", "normal,build", None),
+        ("redis-invalidation", "normal,build", None),
+        ("redis-invalidation", "normal,build,features", Some("redis")),
+    ]);
     baseline();
     let invalidation = tree("redis-invalidation");
     for package in ["redis", "tokio", "r2d2", "rmp-serde"] {
@@ -222,6 +282,12 @@ pub(super) fn redis_invalidation() {
 }
 
 pub(super) fn sqlx_drivers() {
+    prefetch_trees(&[
+        ("sqlx-postgres", "normal,build,features", Some("sqlx")),
+        ("sqlx-mysql", "normal,build,features", Some("sqlx")),
+        ("sqlx-sqlite", "normal,build,features", Some("sqlx")),
+        ("sqlx", "normal,build,features", Some("sqlx")),
+    ]);
     for (feature, expected) in [
         ("sqlx-postgres", "postgres"),
         ("sqlx-mysql", "mysql"),
@@ -247,6 +313,24 @@ pub(super) fn sqlx_drivers() {
 }
 
 pub(super) fn retained_features() {
+    prefetch_trees(&[
+        ("itoa", "normal,build", None),
+        ("ryu", "normal,build", None),
+        ("zmij", "normal,build", None),
+        ("uuid", "normal,build", None),
+        ("rand", "normal,build", None),
+        ("regex", "normal,build", None),
+        ("chrono", "normal,build", None),
+        ("time", "normal,build", None),
+        ("jiff", "normal,build", None),
+        ("base64", "normal,build", None),
+        ("md5", "normal,build", None),
+        ("aes", "normal,build", None),
+        ("encoding_rs", "normal,build", None),
+        ("jwt", "normal,build,features", None),
+        ("tracing", "normal,build", None),
+        ("logging", "normal,build", None),
+    ]);
     for feature in ["itoa", "ryu", "zmij", "uuid"] {
         let tree = tree(feature);
         assert_has(&tree, feature, feature);

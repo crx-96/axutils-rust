@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -39,11 +40,13 @@ pub(super) fn run_fixture_cases(name: &str, cases: &[FixtureCase]) {
         .join("semantic_feature_matrix")
         .join("Cargo.toml");
     let target = shared_build_target();
-    let (fixture, copied_manifest) = copy_fixture_to_temporary_directory(&manifest);
+    let (fixture, copied_manifest, lock_cache) =
+        copy_fixture_to_temporary_directory(&manifest, &target, "semantic_feature_matrix");
     let source = fs::read_to_string(fixture.path().join("src/main.rs")).expect("read matrix probe");
     for case in cases {
         FIXTURE_CARGO_CALLS.fetch_add(1, Ordering::Relaxed);
         let output = run_fixture(&copied_manifest, &target, case.feature);
+        persist_cached_lockfile(fixture.path(), &lock_cache);
         assert_eq!(
             output.status.success(),
             case.expected_success,
@@ -68,7 +71,8 @@ pub(super) fn run_downstream_contract(fixture_name: &str, subcommand: &str, feat
         .join(fixture_name)
         .join("Cargo.toml");
     let target = shared_build_target();
-    let (fixture, manifest) = copy_fixture_to_temporary_directory(&manifest);
+    let (fixture, manifest, lock_cache) =
+        copy_fixture_to_temporary_directory(&manifest, &target, fixture_name);
     for &features in feature_sets {
         let mut command = Command::new("cargo");
         command
@@ -86,6 +90,7 @@ pub(super) fn run_downstream_contract(fixture_name: &str, subcommand: &str, feat
             command.args(["--", "--test-threads=1"]);
         }
         let output = command.output().expect("failed to run downstream fixture");
+        persist_cached_lockfile(fixture.path(), &lock_cache);
         assert!(
             output.status.success(),
             "fixture {fixture_name} failed for features {features:?}\nstdout: {}\nstderr: {}",
@@ -97,53 +102,80 @@ pub(super) fn run_downstream_contract(fixture_name: &str, subcommand: &str, feat
 }
 
 pub(super) fn assert_removed_provider_features(features: &[&str]) {
-    let target = TemporaryTarget::new("axutils-removed-provider-features");
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
         .to_string_lossy()
         .replace('\\', "/");
-    for feature in features {
-        let probe = TemporaryTarget::new("axutils-removed-provider-probe");
-        let manifest = probe.path().join("Cargo.toml");
-        fs::write(
-            &manifest,
-            format!(
-                "[package]\nname = \"axutils-removed-provider-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[features]\nprobe = [\"axutils/{feature}\"]\n\n[dependencies]\naxutils = {{ path = \"{repository}\", default-features = false }}\n"
-            ),
-        )
-        .unwrap_or_else(|_| panic!("failed to write provider probe for {}", feature));
-        fs::create_dir_all(probe.path().join("src"))
-            .unwrap_or_else(|_| panic!("failed to create provider probe source for {}", feature));
-        fs::write(probe.path().join("src/lib.rs"), "")
-            .unwrap_or_else(|_| panic!("failed to write provider probe source for {}", feature));
-        let output = Command::new("cargo")
-            .arg("check")
-            .arg("--manifest-path")
-            .arg(&manifest)
-            .arg("--target-dir")
-            .arg(target.path())
-            .arg("--no-default-features")
-            .arg("--offline")
-            .arg("--features")
-            .arg("probe")
-            .env("CARGO_TERM_COLOR", "never")
-            .output()
-            .unwrap_or_else(|_| panic!("failed to resolve removed provider feature {}", feature));
-        assert!(
-            !output.status.success(),
-            "removed provider feature {} unexpectedly resolved",
-            feature
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let requested = format!("with feature `{feature}`");
-        assert!(
-            stderr.lines().any(|line| {
-                line.contains(&requested) && line.contains("`axutils` does not have that feature")
-            }),
-            "removed provider feature {feature} failed for an unexpected reason: {stderr}"
-        );
-        probe.cleanup();
-    }
-    target.cleanup();
+    let next_index = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(4)
+        .min(4)
+        .min(features.len().max(1));
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next_index = &next_index;
+            let repository = &repository;
+            handles.push(scope.spawn(move || {
+                let target = TemporaryTarget::new("axutils-removed-provider-features");
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(&feature) = features.get(index) else {
+                        break;
+                    };
+                    let probe = TemporaryTarget::new("axutils-removed-provider-probe");
+                    let manifest = probe.path().join("Cargo.toml");
+                    fs::write(
+                        &manifest,
+                        format!(
+                            "[package]\nname = \"axutils-removed-provider-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[features]\nprobe = [\"axutils/{feature}\"]\n\n[dependencies]\naxutils = {{ path = \"{repository}\", default-features = false }}\n"
+                        ),
+                    )
+                    .unwrap_or_else(|_| panic!("failed to write provider probe for {}", feature));
+                    fs::create_dir_all(probe.path().join("src")).unwrap_or_else(|_| {
+                        panic!("failed to create provider probe source for {}", feature)
+                    });
+                    fs::write(probe.path().join("src/lib.rs"), "").unwrap_or_else(|_| {
+                        panic!("failed to write provider probe source for {}", feature)
+                    });
+                    let output = Command::new("cargo")
+                        .arg("check")
+                        .arg("--manifest-path")
+                        .arg(&manifest)
+                        .arg("--target-dir")
+                        .arg(target.path())
+                        .arg("--no-default-features")
+                        .arg("--offline")
+                        .arg("--features")
+                        .arg("probe")
+                        .env("CARGO_TERM_COLOR", "never")
+                        .output()
+                        .unwrap_or_else(|_| {
+                            panic!("failed to resolve removed provider feature {}", feature)
+                        });
+                    assert!(
+                        !output.status.success(),
+                        "removed provider feature {} unexpectedly resolved",
+                        feature
+                    );
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let requested = format!("with feature `{feature}`");
+                    assert!(
+                        stderr.lines().any(|line| {
+                            line.contains(&requested)
+                                && line.contains("`axutils` does not have that feature")
+                        }),
+                        "removed provider feature {feature} failed for an unexpected reason: {stderr}"
+                    );
+                    probe.cleanup();
+                }
+                target.cleanup();
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("removed provider probe thread");
+        }
+    });
 }
 
 struct TemporaryTarget(PathBuf);
@@ -210,13 +242,16 @@ fn run_fixture(manifest: &Path, target_dir: &Path, feature: &str) -> Output {
     if !feature.is_empty() {
         command.arg("--features").arg(feature);
     }
-    let output = command
+    command
         .output()
-        .unwrap_or_else(|_| panic!("failed to run cargo check for fixture feature {}", feature));
-    output
+        .unwrap_or_else(|_| panic!("failed to run cargo check for fixture feature {}", feature))
 }
 
-fn copy_fixture_to_temporary_directory(manifest: &Path) -> (TemporaryTarget, PathBuf) {
+fn copy_fixture_to_temporary_directory(
+    manifest: &Path,
+    target_dir: &Path,
+    fixture_name: &str,
+) -> (TemporaryTarget, PathBuf, PathBuf) {
     let source = manifest
         .parent()
         .unwrap_or_else(|| panic!("fixture manifest has no parent: {}", manifest.display()));
@@ -244,13 +279,44 @@ fn copy_fixture_to_temporary_directory(manifest: &Path) -> (TemporaryTarget, Pat
             &format!("path = \"{relative_root}\""),
             &format!("path = \"{repository}\""),
         );
-    fs::write(&copied_manifest, manifest_text).unwrap_or_else(|_| {
+    fs::write(&copied_manifest, &manifest_text).unwrap_or_else(|_| {
         panic!(
             "failed to write copied fixture: {}",
             copied_manifest.display()
         )
     });
-    (destination, copied_manifest)
+    let lock_cache = cached_lockfile_path(target_dir, fixture_name, &manifest_text);
+    seed_cached_lockfile(destination.path(), &lock_cache);
+    (destination, copied_manifest, lock_cache)
+}
+
+fn cached_lockfile_path(target_dir: &Path, fixture_name: &str, manifest_text: &str) -> PathBuf {
+    let root_manifest =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+            .unwrap_or_default();
+    let mut hasher = DefaultHasher::new();
+    (fixture_name, manifest_text, root_manifest).hash(&mut hasher);
+    let safe_name = fixture_name.replace(['/', '\\'], "_");
+    target_dir
+        .join("lockfiles")
+        .join(format!("{safe_name}-{:016x}.lock", hasher.finish()))
+}
+
+fn seed_cached_lockfile(fixture_dir: &Path, lock_cache: &Path) {
+    if lock_cache.is_file() {
+        let _ = fs::copy(lock_cache, fixture_dir.join("Cargo.lock"));
+    }
+}
+
+fn persist_cached_lockfile(fixture_dir: &Path, lock_cache: &Path) {
+    let generated = fixture_dir.join("Cargo.lock");
+    if lock_cache.is_file() || !generated.is_file() {
+        return;
+    }
+    if let Some(parent) = lock_cache.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::copy(generated, lock_cache);
 }
 
 fn copy_fixture_directory(source: &Path, destination: &Path) {
@@ -377,6 +443,38 @@ const MIN_TREE_CALL_REDUCTION_PERCENT: usize = 30;
 
 pub(super) fn tree(features: &str) -> String {
     tree_with(features, "normal,build", None)
+}
+
+/// 并发预热同一测试组内互不依赖的 `cargo tree` 查询，结果存入进程级 `TREE_CACHE`。
+pub(super) fn prefetch_trees(requests: &[(&str, &str, Option<&str>)]) {
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(4)
+        .min(4)
+        .min(requests.len());
+    if workers <= 1 {
+        for &(features, edges, invert) in requests {
+            let _ = tree_with(features, edges, invert);
+        }
+        return;
+    }
+    let next_index = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next_index = &next_index;
+            handles.push(scope.spawn(move || loop {
+                let index = next_index.fetch_add(1, Ordering::Relaxed);
+                let Some(&(features, edges, invert)) = requests.get(index) else {
+                    break;
+                };
+                let _ = tree_with(features, edges, invert);
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("cargo tree prefetch thread");
+        }
+    });
 }
 
 pub(super) fn tree_with(features: &str, edges: &str, invert: Option<&str>) -> String {
@@ -517,5 +615,15 @@ mod tests {
     fn tree_call_budget_matches_the_thirty_percent_contract() {
         assert!(meets_tree_call_reduction(68));
         assert!(!meets_tree_call_reduction(69));
+    }
+
+    #[test]
+    fn lockfile_cache_path_distinguishes_fixture_and_manifest_revisions() {
+        let target = std::path::Path::new("target/tmp/feature-matrix");
+        let first = super::cached_lockfile_path(target, "semantic_feature_matrix", "v1");
+        let second = super::cached_lockfile_path(target, "semantic_feature_matrix", "v2");
+        let other = super::cached_lockfile_path(target, "http_compression", "v1");
+        assert_ne!(first, second);
+        assert_ne!(first, other);
     }
 }

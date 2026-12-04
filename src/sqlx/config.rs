@@ -403,12 +403,11 @@ fn decode_filename_part(text: &str) -> Cow<'_, str> {
         if let Some(hex) = part
             .get(..2)
             .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
         {
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                bytes.push(byte);
-                bytes.extend_from_slice(&part.as_bytes()[2..]);
-                continue;
-            }
+            bytes.push(byte);
+            bytes.extend_from_slice(&part.as_bytes()[2..]);
+            continue;
         }
         bytes.push(b'%');
         bytes.extend_from_slice(part.as_bytes());

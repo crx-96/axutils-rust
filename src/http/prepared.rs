@@ -69,12 +69,12 @@ impl HttpClient {
         let deduplication_opt_in = request.deduplication_policy().is_some();
         // 转移正文所有权并应用客户端预算，确保任何网络尝试之前完成本地限制检查。
         let body = request.into_body();
-        if let Some(body) = &body {
-            if body.len() > self.config.max_request_body_bytes() {
-                return Err(HttpError::RequestBodyTooLarge {
-                    limit: self.config.max_request_body_bytes(),
-                });
-            }
+        if let Some(body) = &body
+            && body.len() > self.config.max_request_body_bytes()
+        {
+            return Err(HttpError::RequestBodyTooLarge {
+                limit: self.config.max_request_body_bytes(),
+            });
         }
         Ok(PreparedRequest {
             url,

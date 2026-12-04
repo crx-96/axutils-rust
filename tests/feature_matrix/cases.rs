@@ -166,13 +166,16 @@ fn semantic_tokio_scheduler_matrix() {
                 diagnostics: OK,
             },
             FixtureCase {
-                feature: "negative-task-group",
+                feature: "negative-task-group,negative-scheduler",
                 expected_success: false,
-                diagnostics: &[AtPath(
-                    "E0433",
-                    "TokioTaskGroup",
-                    "axutils::tokio::TokioTaskGroup::new",
-                )],
+                diagnostics: &[
+                    AtPath(
+                        "E0433",
+                        "TokioTaskGroup",
+                        "axutils::tokio::TokioTaskGroup::new",
+                    ),
+                    AtPath("E0433", "scheduler", "axutils::scheduler::Scheduler::new"),
+                ],
             },
             FixtureCase {
                 feature: "negative-tokio-isolation",
@@ -189,15 +192,6 @@ fn semantic_tokio_scheduler_matrix() {
                     AtPath("E0433", "redis", "axutils::redis::RedisClient::ping_async"),
                     AtPath("E0433", "sqlx", "axutils::sqlx::SqlxClient::connect"),
                 ],
-            },
-            FixtureCase {
-                feature: "negative-scheduler",
-                expected_success: false,
-                diagnostics: &[AtPath(
-                    "E0433",
-                    "scheduler",
-                    "axutils::scheduler::Scheduler::new",
-                )],
             },
         ],
     );
@@ -231,24 +225,14 @@ fn semantic_axum_matrix() {
                 diagnostics: OK,
             },
             FixtureCase {
-                feature: "negative-axum-facade",
+                feature: "negative-axum-facade,negative-axum-tower,negative-axum-tower-http,negative-axum-governor",
                 expected_success: false,
-                diagnostics: &[Member("AxumUtils", "create_app")],
-            },
-            FixtureCase {
-                feature: "negative-axum-tower",
-                expected_success: false,
-                diagnostics: &[Member("AxumServerBuilder", "with_concurrency_limit")],
-            },
-            FixtureCase {
-                feature: "negative-axum-tower-http",
-                expected_success: false,
-                diagnostics: &[Member("AxumServerBuilder", "with_body_limit")],
-            },
-            FixtureCase {
-                feature: "negative-axum-governor",
-                expected_success: false,
-                diagnostics: &[Member("AxumServerBuilder", "with_governor_peer")],
+                diagnostics: &[
+                    Member("AxumUtils", "create_app"),
+                    Member("AxumServerBuilder", "with_concurrency_limit"),
+                    Member("AxumServerBuilder", "with_body_limit"),
+                    Member("AxumServerBuilder", "with_governor_peer"),
+                ],
             },
         ],
     );
@@ -277,14 +261,12 @@ fn semantic_fs_matrix() {
                 diagnostics: OK,
             },
             FixtureCase {
-                feature: "negative-fs-async",
+                feature: "negative-fs-async,negative-fs-temp",
                 expected_success: false,
-                diagnostics: &[Member("FsUtils", "try_exists_async")],
-            },
-            FixtureCase {
-                feature: "negative-fs-temp",
-                expected_success: false,
-                diagnostics: &[Member("FsUtils", "create_temp_file")],
+                diagnostics: &[
+                    Member("FsUtils", "try_exists_async"),
+                    Member("FsUtils", "create_temp_file"),
+                ],
             },
             FixtureCase {
                 feature: "negative-fs-temp-async",
@@ -328,24 +310,14 @@ fn semantic_config_matrix() {
                 diagnostics: OK,
             },
             FixtureCase {
-                feature: "negative-config-yaml",
+                feature: "negative-config-yaml,negative-config-toml,negative-config-ini,negative-config-async",
                 expected_success: false,
-                diagnostics: &[Member("ConfigFormat", "Yaml")],
-            },
-            FixtureCase {
-                feature: "negative-config-toml",
-                expected_success: false,
-                diagnostics: &[Member("ConfigFormat", "Toml")],
-            },
-            FixtureCase {
-                feature: "negative-config-ini",
-                expected_success: false,
-                diagnostics: &[Member("ConfigFormat", "Ini")],
-            },
-            FixtureCase {
-                feature: "negative-config-async",
-                expected_success: false,
-                diagnostics: &[Member("ConfigLoader", "load_value_async")],
+                diagnostics: &[
+                    Member("ConfigFormat", "Yaml"),
+                    Member("ConfigFormat", "Toml"),
+                    Member("ConfigFormat", "Ini"),
+                    Member("ConfigLoader", "load_value_async"),
+                ],
             },
         ],
     );
@@ -405,14 +377,12 @@ fn semantic_http_matrix() {
                 diagnostics: OK,
             },
             FixtureCase {
-                feature: "negative-http-async",
+                feature: "negative-http-async,negative-http-json",
                 expected_success: false,
-                diagnostics: &[Member("HttpClient", "execute_async")],
-            },
-            FixtureCase {
-                feature: "negative-http-json",
-                expected_success: false,
-                diagnostics: &[Member("HttpClient", "get")],
+                diagnostics: &[
+                    Member("HttpClient", "execute_async"),
+                    Member("HttpClient", "get"),
+                ],
             },
         ],
     );
@@ -446,14 +416,12 @@ fn semantic_redis_matrix() {
                 diagnostics: OK,
             },
             FixtureCase {
-                feature: "negative-redis-cluster",
+                feature: "negative-redis-cluster,negative-redis-async",
                 expected_success: false,
-                diagnostics: &[Member("RedisConfig", "cluster")],
-            },
-            FixtureCase {
-                feature: "negative-redis-async",
-                expected_success: false,
-                diagnostics: &[Member("RedisClient", "ping_async")],
+                diagnostics: &[
+                    Member("RedisConfig", "cluster"),
+                    Member("RedisClient", "ping_async"),
+                ],
             },
         ],
     );
@@ -660,31 +628,37 @@ fn semantic_retained_feature_negative_matrix() {
         "retained-feature-negatives",
         &[
             FixtureCase {
-                feature: "negative-convert-integer",
+                feature: "negative-convert-integer,negative-convert-float,negative-convert-uuid,negative-rand,negative-aes,negative-jwt",
                 expected_success: false,
-                diagnostics: &[AtPath(
-                    "E0433",
-                    "IntegerBuffer",
-                    "axutils::convert::IntegerBuffer::new",
-                )],
+                diagnostics: &[
+                    AtPath(
+                        "E0433",
+                        "IntegerBuffer",
+                        "axutils::convert::IntegerBuffer::new",
+                    ),
+                    AtPath("E0433", "FloatBuffer", "axutils::convert::FloatBuffer::new"),
+                    AtPath("E0433", "UuidBuffer", "axutils::convert::UuidBuffer::new"),
+                    AtPath(
+                        "E0433",
+                        "RandomUtils",
+                        "axutils::utils::RandomUtils::numeric_string",
+                    ),
+                    AtPath(
+                        "E0433",
+                        "AesCipher",
+                        "axutils::crypto::AesCipher::from_key_bytes",
+                    ),
+                    AtPath("E0433", "jwt", "axutils::jwt::JwtCodec::new"),
+                ],
             },
             FixtureCase {
-                feature: "negative-convert-float",
+                feature: "negative-base64,negative-md5,negative-encoding-rs",
                 expected_success: false,
-                diagnostics: &[AtPath(
-                    "E0433",
-                    "FloatBuffer",
-                    "axutils::convert::FloatBuffer::new",
-                )],
-            },
-            FixtureCase {
-                feature: "negative-convert-uuid",
-                expected_success: false,
-                diagnostics: &[AtPath(
-                    "E0433",
-                    "UuidBuffer",
-                    "axutils::convert::UuidBuffer::new",
-                )],
+                diagnostics: &[
+                    Member("CryptoUtils", "base64_encode"),
+                    Member("CryptoUtils", "md5"),
+                    Member("TextEncoding", "Gbk"),
+                ],
             },
             FixtureCase {
                 feature: "negative-convert-ryu",
@@ -706,15 +680,6 @@ fn semantic_retained_feature_negative_matrix() {
                 )],
             },
             FixtureCase {
-                feature: "negative-rand",
-                expected_success: false,
-                diagnostics: &[AtPath(
-                    "E0433",
-                    "RandomUtils",
-                    "axutils::utils::RandomUtils::numeric_string",
-                )],
-            },
-            FixtureCase {
                 feature: "negative-redis-random",
                 expected_success: false,
                 diagnostics: &[AtPath(
@@ -724,38 +689,9 @@ fn semantic_retained_feature_negative_matrix() {
                 )],
             },
             FixtureCase {
-                feature: "negative-base64",
-                expected_success: false,
-                diagnostics: &[Member("CryptoUtils", "base64_encode")],
-            },
-            FixtureCase {
-                feature: "negative-md5",
-                expected_success: false,
-                diagnostics: &[Member("CryptoUtils", "md5")],
-            },
-            FixtureCase {
-                feature: "negative-aes",
-                expected_success: false,
-                diagnostics: &[AtPath(
-                    "E0433",
-                    "AesCipher",
-                    "axutils::crypto::AesCipher::from_key_bytes",
-                )],
-            },
-            FixtureCase {
-                feature: "negative-encoding-rs",
-                expected_success: false,
-                diagnostics: &[Member("TextEncoding", "Gbk")],
-            },
-            FixtureCase {
                 feature: "negative-aes-base64",
                 expected_success: false,
                 diagnostics: &[Member("AesCipher", "encrypt_base64")],
-            },
-            FixtureCase {
-                feature: "negative-jwt",
-                expected_success: false,
-                diagnostics: &[AtPath("E0433", "jwt", "axutils::jwt::JwtCodec::new")],
             },
             FixtureCase {
                 feature: "negative-jwt-config",

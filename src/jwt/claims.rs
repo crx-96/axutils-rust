@@ -155,15 +155,15 @@ pub(crate) fn validate_standard_claims(
         None => None,
         Some(value) => Some(numeric_date(value, "exp")?),
     };
-    if validation.validate_exp {
-        if let Some(exp) = exp {
-            let now = now.ok_or(JwtError::InvalidClaim { claim: "exp" })?;
-            let latest = exp
-                .checked_add(validation.leeway)
-                .ok_or(JwtError::InvalidClaim { claim: "exp" })?;
-            if latest < now {
-                return Err(JwtError::InvalidClaim { claim: "exp" });
-            }
+    if validation.validate_exp
+        && let Some(exp) = exp
+    {
+        let now = now.ok_or(JwtError::InvalidClaim { claim: "exp" })?;
+        let latest = exp
+            .checked_add(validation.leeway)
+            .ok_or(JwtError::InvalidClaim { claim: "exp" })?;
+        if latest < now {
+            return Err(JwtError::InvalidClaim { claim: "exp" });
         }
     }
 
@@ -175,15 +175,15 @@ pub(crate) fn validate_standard_claims(
         None => None,
         Some(value) => Some(numeric_date(value, "nbf")?),
     };
-    if validation.validate_nbf {
-        if let Some(nbf) = nbf {
-            let now = now.ok_or(JwtError::InvalidClaim { claim: "nbf" })?;
-            let earliest = now
-                .checked_add(validation.leeway)
-                .ok_or(JwtError::InvalidClaim { claim: "nbf" })?;
-            if nbf > earliest {
-                return Err(JwtError::InvalidClaim { claim: "nbf" });
-            }
+    if validation.validate_nbf
+        && let Some(nbf) = nbf
+    {
+        let now = now.ok_or(JwtError::InvalidClaim { claim: "nbf" })?;
+        let earliest = now
+            .checked_add(validation.leeway)
+            .ok_or(JwtError::InvalidClaim { claim: "nbf" })?;
+        if nbf > earliest {
+            return Err(JwtError::InvalidClaim { claim: "nbf" });
         }
     }
 
@@ -195,10 +195,10 @@ pub(crate) fn validate_standard_claims(
         None => None,
         Some(value) => Some(audience_values(value)?),
     };
-    if let (Some(values), Some(expected)) = (&audience, &validation.audience) {
-        if !values.iter().any(|value| expected.contains(value)) {
-            return Err(JwtError::InvalidClaim { claim: "aud" });
-        }
+    if let (Some(values), Some(expected)) = (&audience, &validation.audience)
+        && !values.iter().any(|value| expected.contains(value))
+    {
+        return Err(JwtError::InvalidClaim { claim: "aud" });
     }
 
     // issuer 和 subject 分别检查存在性、字符串约束与配置的精确匹配。
@@ -209,10 +209,10 @@ pub(crate) fn validate_standard_claims(
         None => None,
         Some(value) => Some(string_claim(value, "iss")?),
     };
-    if let (Some(issuer), Some(expected)) = (issuer, &validation.issuers) {
-        if !expected.contains(&issuer) {
-            return Err(JwtError::InvalidClaim { claim: "iss" });
-        }
+    if let (Some(issuer), Some(expected)) = (issuer, &validation.issuers)
+        && !expected.contains(&issuer)
+    {
+        return Err(JwtError::InvalidClaim { claim: "iss" });
     }
 
     let subject = match object.get("sub") {
@@ -222,10 +222,10 @@ pub(crate) fn validate_standard_claims(
         None => None,
         Some(value) => Some(string_claim(value, "sub")?),
     };
-    if let (Some(subject), Some(expected)) = (subject, validation.subject.as_deref()) {
-        if subject != expected {
-            return Err(JwtError::InvalidClaim { claim: "sub" });
-        }
+    if let (Some(subject), Some(expected)) = (subject, validation.subject.as_deref())
+        && subject != expected
+    {
+        return Err(JwtError::InvalidClaim { claim: "sub" });
     }
 
     Ok(())

@@ -50,7 +50,7 @@ fn spawn_tls_server() -> (String, String, thread::JoinHandle<()>) {
                         Instant::now() < deadline,
                         "TLS fixture server did not receive a client connection"
                     );
-                    thread::sleep(Duration::from_millis(5));
+                    thread::sleep(Duration::from_millis(1));
                 }
                 Err(error) => panic!("accept TLS fixture connection: {error}"),
             }

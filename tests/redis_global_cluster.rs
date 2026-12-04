@@ -12,17 +12,24 @@ use redis_server::{test_config, RedisTestServer};
 fn cluster_init_checks_connectivity_before_installing_the_global_client() {
     let unavailable = RedisTestServer::start(|_| None);
     let url = format!("redis://{}/0", unavailable.address);
-    assert!(RedisUtils::init(test_config(&url)).is_err());
+    let unavailable_single = test_config(&url)
+        .with_connection_timeout(Duration::from_millis(50))
+        .unwrap()
+        .with_pool_checkout_timeout(Duration::from_millis(80))
+        .unwrap()
+        .with_response_timeout(Duration::from_millis(50))
+        .unwrap();
+    assert!(RedisUtils::init(unavailable_single).is_err());
     assert!(!RedisUtils::is_initialized());
     let unavailable_cluster = RedisConfig::cluster([url])
         .unwrap()
         .with_pool_size(1)
         .unwrap()
-        .with_connection_timeout(Duration::from_millis(200))
+        .with_connection_timeout(Duration::from_millis(50))
         .unwrap()
-        .with_pool_checkout_timeout(Duration::from_millis(500))
+        .with_pool_checkout_timeout(Duration::from_millis(80))
         .unwrap()
-        .with_response_timeout(Duration::from_millis(200))
+        .with_response_timeout(Duration::from_millis(50))
         .unwrap();
     assert!(RedisUtils::init(unavailable_cluster).is_err());
     assert!(!RedisUtils::is_initialized());

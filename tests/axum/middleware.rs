@@ -382,10 +382,11 @@ async fn timeout_and_catch_panic_responses_keep_internal_request_id() {
             .unwrap();
     let timeout_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let timeout_addr = timeout_listener.local_addr().unwrap();
+    let (timeout_tx, timeout_rx) = oneshot::channel();
     let timeout_task = tokio::spawn(async move {
         timeout_server
-            .serve_with_shutdown(timeout_listener, async {
-                tokio_time::sleep(Duration::from_millis(100)).await;
+            .serve_with_shutdown(timeout_listener, async move {
+                let _ = timeout_rx.await;
                 AxumShutdownReason::Programmatic
             })
             .await
@@ -393,6 +394,7 @@ async fn timeout_and_catch_panic_responses_keep_internal_request_id() {
     let response = http_request(timeout_addr, "/slow", "").await;
     assert!(response.starts_with("HTTP/1.1 408"));
     assert!(response.to_ascii_lowercase().contains("x-request-id:"));
+    timeout_tx.send(()).unwrap();
     timeout_task.await.unwrap().unwrap();
 
     async fn panic_handler() -> &'static str {
@@ -406,10 +408,11 @@ async fn timeout_and_catch_panic_responses_keep_internal_request_id() {
         .unwrap();
     let panic_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let panic_addr = panic_listener.local_addr().unwrap();
+    let (panic_tx, panic_rx) = oneshot::channel();
     let panic_task = tokio::spawn(async move {
         panic_server
-            .serve_with_shutdown(panic_listener, async {
-                tokio_time::sleep(Duration::from_millis(100)).await;
+            .serve_with_shutdown(panic_listener, async move {
+                let _ = panic_rx.await;
                 AxumShutdownReason::Programmatic
             })
             .await
@@ -417,6 +420,7 @@ async fn timeout_and_catch_panic_responses_keep_internal_request_id() {
     let response = http_request(panic_addr, "/panic", "").await;
     assert!(response.starts_with("HTTP/1.1 500"));
     assert!(response.to_ascii_lowercase().contains("x-request-id:"));
+    panic_tx.send(()).unwrap();
     panic_task.await.unwrap().unwrap();
 }
 

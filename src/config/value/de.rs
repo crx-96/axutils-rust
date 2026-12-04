@@ -52,15 +52,13 @@ pub(in crate::config) fn classify_marker(message: &str) -> ErrorMarker<'_> {
         let rest = &message[start + DUPLICATE_KEY_MARKER_PREFIX.len()..];
         if let Some(separator) = rest.find(':') {
             let key_start = separator + 1;
-            if let Ok(key_length) = rest[..separator].parse::<usize>() {
-                if let Some(key_end) = key_start.checked_add(key_length) {
-                    if key_end <= rest.len()
-                        && rest.is_char_boundary(key_end)
-                        && rest[key_end..].starts_with(DUPLICATE_KEY_MARKER_SUFFIX)
-                    {
-                        return ErrorMarker::DuplicateKey(&rest[key_start..key_end]);
-                    }
-                }
+            if let Ok(key_length) = rest[..separator].parse::<usize>()
+                && let Some(key_end) = key_start.checked_add(key_length)
+                && key_end <= rest.len()
+                && rest.is_char_boundary(key_end)
+                && rest[key_end..].starts_with(DUPLICATE_KEY_MARKER_SUFFIX)
+            {
+                return ErrorMarker::DuplicateKey(&rest[key_start..key_end]);
             }
         }
     }

@@ -40,8 +40,15 @@ fn global_entry_reports_state_without_exposing_a_client() {
             }
         });
         let url = format!("redis://{}/0", server.address);
+        let config = if expected == RedisTransportErrorKind::Timeout {
+            test_config(&url)
+                .with_response_timeout(std::time::Duration::from_millis(50))
+                .unwrap()
+        } else {
+            test_config(&url)
+        };
         assert_eq!(
-            RedisUtils::init(test_config(&url)),
+            RedisUtils::init(config),
             Err(RedisError::Transport(expected))
         );
         assert!(!RedisUtils::is_initialized());

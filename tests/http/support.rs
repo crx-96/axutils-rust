@@ -24,7 +24,7 @@ pub(super) fn spawn_server(responses: Vec<TestResponse>) -> (String, thread::Joi
                             Instant::now() < deadline,
                             "test server received {received} of {expected} expected requests"
                         );
-                        thread::sleep(Duration::from_millis(5));
+                        thread::sleep(Duration::from_millis(1));
                     }
                     Err(error) => panic!("accept test request: {error}"),
                 }
@@ -151,7 +151,7 @@ pub(super) fn spawn_observing_server(
                 Ok((stream, _)) => break stream,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     assert!(Instant::now() < deadline, "observing server timed out");
-                    thread::sleep(Duration::from_millis(5));
+                    thread::sleep(Duration::from_millis(1));
                 }
                 Err(error) => panic!("accept observing request: {error}"),
             }

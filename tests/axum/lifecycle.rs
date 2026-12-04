@@ -90,13 +90,18 @@ async fn shutdown_is_idempotent_and_first_reason_wins() {
         let server = server.clone();
         tokio::spawn(async move { server.serve(listener).await })
     };
-    tokio_time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(
-        handle
-            .shutdown(AxumShutdownReason::Programmatic)
-            .expect("first"),
-        AxumShutdownReason::Programmatic
-    );
+    let first = tokio_time::timeout(Duration::from_secs(1), async {
+        loop {
+            match handle.shutdown(AxumShutdownReason::Programmatic) {
+                Ok(reason) => break reason,
+                Err(AxumError::NotRunning) => tokio_task::yield_now().await,
+                Err(other) => panic!("unexpected shutdown error: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("server should enter running state");
+    assert_eq!(first, AxumShutdownReason::Programmatic);
     assert_eq!(
         handle
             .shutdown(AxumShutdownReason::Custom("late".into()))
@@ -122,11 +127,18 @@ async fn programmatic_shutdown_stops_custom_serve_and_preserves_first_reason() {
                 .await
         })
     };
-    tokio_time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(
-        handle.shutdown(AxumShutdownReason::Programmatic).unwrap(),
-        AxumShutdownReason::Programmatic
-    );
+    let first = tokio_time::timeout(Duration::from_secs(1), async {
+        loop {
+            match handle.shutdown(AxumShutdownReason::Programmatic) {
+                Ok(reason) => break reason,
+                Err(AxumError::NotRunning) => tokio_task::yield_now().await,
+                Err(other) => panic!("unexpected shutdown error: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("server should enter running state");
+    assert_eq!(first, AxumShutdownReason::Programmatic);
     let outcome = tokio_time::timeout(Duration::from_secs(1), running)
         .await
         .unwrap()
@@ -149,7 +161,7 @@ async fn concurrent_serve_is_rejected_and_aborted_future_is_abandoned() {
                 .await
         })
     };
-    tokio_time::sleep(Duration::from_millis(20)).await;
+    tokio_task::yield_now().await;
     let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .expect("bind other");

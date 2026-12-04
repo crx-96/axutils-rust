@@ -63,13 +63,13 @@ impl Drop for TempDir {
         let Some(path) = self.path.take() else {
             return;
         };
-        if let Err(error) = fs::remove_dir_all(&path) {
-            if error.kind() != io::ErrorKind::NotFound {
-                eprintln!(
-                    "test environment cleanup failed for {}: {error}",
-                    path.display()
-                );
-            }
+        if let Err(error) = fs::remove_dir_all(&path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "test environment cleanup failed for {}: {error}",
+                path.display()
+            );
         }
     }
 }

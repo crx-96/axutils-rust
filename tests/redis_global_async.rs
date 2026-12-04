@@ -177,8 +177,15 @@ async fn async_init_checks_before_installing_and_can_retry_after_failure_or_canc
             }
         });
         let url = format!("redis://{}/0", server.address);
+        let config = if expected == RedisTransportErrorKind::Timeout {
+            test_config(&url)
+                .with_response_timeout(Duration::from_millis(50))
+                .unwrap()
+        } else {
+            test_config(&url)
+        };
         assert_eq!(
-            RedisUtils::init_async(test_config(&url)).await,
+            RedisUtils::init_async(config).await,
             Err(RedisError::Transport(expected))
         );
         assert!(!RedisUtils::is_initialized());
