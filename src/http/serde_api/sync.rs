@@ -1,6 +1,6 @@
 //! 同步 Serde HTTP 便捷方法。
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::super::options::HttpRequestOptions;
 use super::super::{HttpClient, HttpError, HttpMethod};

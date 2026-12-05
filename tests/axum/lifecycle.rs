@@ -7,10 +7,12 @@ fn factories_create_empty_router_and_app() {
 
     let router: Router<String> = AxumApp::<String>::create_router();
     assert!(!router.has_routes());
-    assert!(AxumApp::from_router(router)
-        .with_state("app-state".to_owned())
-        .build()
-        .is_ok());
+    assert!(
+        AxumApp::from_router(router)
+            .with_state("app-state".to_owned())
+            .build()
+            .is_ok()
+    );
 
     let app: AxumApp = AxumApp::new();
     assert!(app.into_server_builder().build().is_ok());

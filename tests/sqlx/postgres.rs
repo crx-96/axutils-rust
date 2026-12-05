@@ -4,8 +4,8 @@ use std::fmt;
 use std::io;
 
 use axutils::sqlx as axutils_sqlx;
-use sqlx::error::{DatabaseError, ErrorKind};
 use sqlx::Error as BackendError;
+use sqlx::error::{DatabaseError, ErrorKind};
 
 #[derive(Debug)]
 struct CodedDatabaseError {

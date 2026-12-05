@@ -1,6 +1,6 @@
 //! 有界任务登记、取消与完成清理；实际时间策略由 schedule 模块负责。
 
-use super::{schedule, SchedulerConfig, SchedulerError, TaskSchedule};
+use super::{SchedulerConfig, SchedulerError, TaskSchedule, schedule};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,

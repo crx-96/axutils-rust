@@ -3,14 +3,14 @@
 use std::time::Duration;
 
 use lettre::{
+    SmtpTransport, Transport,
     message::Mailbox,
     transport::smtp::{
+        PoolConfig,
         authentication::Credentials,
         client::{Tls, TlsParameters},
         response::{Response, Severity},
-        PoolConfig,
     },
-    SmtpTransport, Transport,
 };
 
 #[cfg(feature = "email-async")]

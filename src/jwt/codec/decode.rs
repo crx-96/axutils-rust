@@ -2,7 +2,7 @@ use jsonwebtoken::Validation as BackendValidation;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use super::super::{claims, clock, header};
-use super::{ensure_crypto_provider, error_map, JwtCodec, MAX_TOKEN_BYTES};
+use super::{JwtCodec, MAX_TOKEN_BYTES, ensure_crypto_provider, error_map};
 use crate::jwt::JwtError;
 
 impl JwtCodec {

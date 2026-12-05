@@ -1,7 +1,7 @@
 //! AES-CBC + PKCS#7 加解密原语。
 
 use ::aes::{Aes128, Aes192, Aes256};
-use ::cbc::cipher::{block_padding::Pkcs7, BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
+use ::cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use ::zeroize::Zeroize;
 
 use crate::crypto::CryptoError;

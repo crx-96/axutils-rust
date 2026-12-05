@@ -12,14 +12,14 @@ use axutils::http::{
 #[cfg(feature = "http-async")]
 use reqwest::{Certificate as ReqwestCertificate, Client as ReqwestClient, StatusCode};
 use rustls::crypto::ring as rustls_ring;
-use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, PrivateSec1KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivateSec1KeyDer, pem::PemObject};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use ureq::{
+    Agent as UreqAgent, Error as UreqError,
     tls::{
         Certificate as UreqCertificate, RootCerts as UreqRootCerts, TlsConfig as UreqTlsConfig,
         TlsProvider as UreqTlsProvider,
     },
-    Agent as UreqAgent, Error as UreqError,
 };
 
 const FIXTURE_CERT_PEM: &[u8] = include_bytes!("fixtures/http_tls/server.crt");

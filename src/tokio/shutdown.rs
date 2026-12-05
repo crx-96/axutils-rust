@@ -1,6 +1,6 @@
 #[cfg(unix)]
 use std::{
-    future::{poll_fn, Future},
+    future::{Future, poll_fn},
     pin::pin,
     task::Poll,
 };
@@ -47,7 +47,7 @@ pub enum TokioShutdownReason {
 pub async fn wait_for_shutdown() -> Result<TokioShutdownReason, TokioError> {
     #[cfg(unix)]
     {
-        use ::tokio::signal::unix::{signal, SignalKind};
+        use ::tokio::signal::unix::{SignalKind, signal};
         super::facade::TokioUtils::try_current_handle()?;
         let mut term = signal(SignalKind::terminate()).map_err(TokioError::Signal)?;
         let ctrl_c = signal::ctrl_c();

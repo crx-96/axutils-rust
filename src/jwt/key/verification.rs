@@ -1,12 +1,13 @@
 use std::fmt;
 
-use jsonwebtoken::{crypto::rust_crypto, Algorithm, DecodingKey};
+use jsonwebtoken::{Algorithm, DecodingKey, crypto::rust_crypto};
 
 use super::{
     super::{EcCurve, JwtError, KeyFamily},
     shared::{
-        ec_curve_from_public_point, map_backend_key_error, rsa_der_kind, rsa_modulus_bits,
-        validate_key_size, validate_pem_label, RsaDerKind, MAX_HMAC_SECRET_BYTES, MAX_KEY_BYTES,
+        MAX_HMAC_SECRET_BYTES, MAX_KEY_BYTES, RsaDerKind, ec_curve_from_public_point,
+        map_backend_key_error, rsa_der_kind, rsa_modulus_bits, validate_key_size,
+        validate_pem_label,
     },
 };
 

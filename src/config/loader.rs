@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 
-use super::{load, parse, ConfigError, ConfigFormat, ConfigValue};
+use super::{ConfigError, ConfigFormat, ConfigValue, load, parse};
 
 /// 默认文件读取及 `.env` 展开预算，单位为字节。
 const DEFAULT_MAX_BYTES: usize = 1024 * 1024;

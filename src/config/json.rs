@@ -12,9 +12,9 @@ use serde::de::{
 use serde_json::{Deserializer as JsonDeserializer, Error as JsonError};
 
 use super::{
+    ConfigValue,
     error::ConfigError,
     value::{self as config_value, ErrorMarker},
-    ConfigValue,
 };
 
 /// 读取一个完整的 JSON 值，只对实际出现的数组和对象应用加载器深度预算。

@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use super::super::{
-    ops, transfer, FsChunkProcessor, FsError, FsTransferError, FsTransferOptions, FsTransferStats,
+    FsChunkProcessor, FsError, FsTransferError, FsTransferOptions, FsTransferStats, ops, transfer,
 };
 use super::FsUtils;
 
 #[cfg(any(feature = "fs-temp", feature = "fs-temp-async"))]
-use super::super::{temp, FsTempConfig, FsUtilsContext};
+use super::super::{FsTempConfig, FsUtilsContext, temp};
 
 #[cfg(feature = "fs-temp")]
 use super::super::{FsTempDir, FsTempError, FsTempFile};

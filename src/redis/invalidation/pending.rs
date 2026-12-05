@@ -1,7 +1,7 @@
 //! 待处理键的短临界区状态转换；网络与定时等待均由外层 worker 执行。
 
 use std::{
-    collections::{btree_map::Entry, BTreeMap},
+    collections::{BTreeMap, btree_map::Entry},
     sync::{Mutex, PoisonError},
 };
 

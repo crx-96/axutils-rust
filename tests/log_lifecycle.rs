@@ -26,7 +26,7 @@ use axutils::{
 use axutils::{sqlx::SqlxConfig, utils::SqlxUtils};
 #[cfg(any(feature = "sqlx", feature = "sqlx-sqlite"))]
 use tokio::runtime::Builder as RuntimeBuilder;
-use tracing::{subscriber, Level};
+use tracing::{Level, subscriber};
 use tracing_subscriber::fmt::writer::MakeWriter;
 
 #[cfg(feature = "redis")]
@@ -172,18 +172,22 @@ fn captures_redis_init_without_credentials_or_url() {
         RedisUtils::init(redis_server::test_config(&url)).expect("Redis utility init");
     });
     assert_single_success_event(&output, "axutils::redis", "client_init");
-    assert!(server
-        .commands
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|name| name == "AUTH"));
-    assert!(server
-        .commands
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|name| name == "PING"));
+    assert!(
+        server
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "AUTH")
+    );
+    assert!(
+        server
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "PING")
+    );
     assert!(!output.contains(PASSWORD_SENTINEL));
     assert!(!output.contains(&url));
 }

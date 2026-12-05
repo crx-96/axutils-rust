@@ -160,11 +160,13 @@ fn toml_datetimes_use_scalar_depth_and_containers_keep_the_depth_budget() {
             loader.parse_value(text, ConfigFormat::Toml),
             Err(ConfigError::DepthLimitExceeded { limit: 1 })
         ));
-        assert!(ConfigLoader::new()
-            .with_max_depth(2)
-            .unwrap()
-            .parse_value(text, ConfigFormat::Toml)
-            .is_ok());
+        assert!(
+            ConfigLoader::new()
+                .with_max_depth(2)
+                .unwrap()
+                .parse_value(text, ConfigFormat::Toml)
+                .is_ok()
+        );
     }
 }
 
@@ -210,14 +212,16 @@ fn toml_numeric_conversion_retains_radices_bounds_and_error_categories() {
         ));
     }
     for number in ["inf", "+inf", "-inf", "nan"] {
-        assert!(!loader
-            .parse_value(&format!("ratio = {number}\n"), ConfigFormat::Toml)
-            .unwrap()
-            .get("ratio")
-            .unwrap()
-            .as_f64()
-            .unwrap()
-            .is_finite());
+        assert!(
+            !loader
+                .parse_value(&format!("ratio = {number}\n"), ConfigFormat::Toml)
+                .unwrap()
+                .get("ratio")
+                .unwrap()
+                .as_f64()
+                .unwrap()
+                .is_finite()
+        );
     }
 }
 

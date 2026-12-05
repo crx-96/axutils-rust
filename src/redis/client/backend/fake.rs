@@ -1,8 +1,8 @@
 //! 仅单元测试使用的无网络后端；记录 checkout 和命令次数。
 
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use ::redis::Value;

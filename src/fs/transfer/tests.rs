@@ -1,13 +1,13 @@
 use super::{
+    FsChunkProcessor, FsTransferError, FsTransferOptions, FsTransferStats,
     checked::{next_chunks, next_input_bytes, next_output_bytes},
     sync_pipeline::process as process_sync,
-    FsChunkProcessor, FsTransferError, FsTransferOptions, FsTransferStats,
 };
 use crate::fs::FsError;
 use std::io::{self, Read, Write};
 
 #[cfg(feature = "fs-async")]
-use super::{async_pipeline::process as process_async, FsAsyncChunkProcessor};
+use super::{FsAsyncChunkProcessor, async_pipeline::process as process_async};
 #[cfg(feature = "fs-async")]
 use std::{
     pin::Pin,

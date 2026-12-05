@@ -3,12 +3,12 @@
 use std::fmt;
 use std::time::Duration;
 
+use super::DeduplicationPolicy;
+use super::HttpError;
 use super::headers::HttpHeaders;
 #[cfg(feature = "http-json")]
 use super::request::HttpRequest;
 use super::retry::RetryPolicy;
-use super::DeduplicationPolicy;
-use super::HttpError;
 
 /// 单次便捷 HTTP 调用的可选配置。
 ///

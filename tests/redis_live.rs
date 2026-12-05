@@ -113,13 +113,17 @@ fn exercises_sync_redis_api_against_local_service() {
     client.sadd(&set, "member").expect("sadd");
     assert!(client.sismember(&set, "member").unwrap());
     assert!(client.set_bytes_nx(&nx_key, b"first").expect("set nx"));
-    assert!(!client
-        .set_bytes_nx(&nx_key, b"second")
-        .expect("set nx second"));
+    assert!(
+        !client
+            .set_bytes_nx(&nx_key, b"second")
+            .expect("set nx second")
+    );
     client.set_bytes(&expiring, b"ttl").expect("set expiring");
-    assert!(client
-        .expire(&expiring, Duration::from_secs(10))
-        .expect("expire"));
+    assert!(
+        client
+            .expire(&expiring, Duration::from_secs(10))
+            .expect("expire")
+    );
     assert!(client.pttl(&expiring).expect("pttl after expire") > 0);
     assert!(client.persist(&expiring).expect("persist"));
     assert_eq!(client.pttl(&expiring).expect("pttl after persist"), -1);
@@ -221,10 +225,12 @@ fn exercises_sync_single_key_lock_ownership_and_ttl() {
         .expect("old lock should be available");
     assert!(format!("{old:?}").contains("RedisLockGuard"));
     assert!(!format!("{old:?}").contains(&key));
-    assert!(client_a
-        .try_lock(&key, Duration::from_secs(1))
-        .unwrap()
-        .is_none());
+    assert!(
+        client_a
+            .try_lock(&key, Duration::from_secs(1))
+            .unwrap()
+            .is_none()
+    );
     std::thread::sleep(Duration::from_millis(180));
 
     let mut replacement = client_a
@@ -244,9 +250,11 @@ fn exercises_sync_single_key_lock_ownership_and_ttl() {
         .try_lock(&key, Duration::from_secs(1))
         .expect("second replacement lock acquisition")
         .expect("second replacement lock should be available after TTL");
-    assert!(!old_renew
-        .renew(Duration::from_secs(1))
-        .expect("stale renew"));
+    assert!(
+        !old_renew
+            .renew(Duration::from_secs(1))
+            .expect("stale renew")
+    );
     assert!(replacement.release().expect("second replacement release"));
 
     let drop_ttl = Duration::from_millis(120);
@@ -256,10 +264,12 @@ fn exercises_sync_single_key_lock_ownership_and_ttl() {
             .expect("drop lock acquisition")
             .expect("drop lock should be available");
     }
-    assert!(client_b
-        .try_lock(&key, Duration::from_secs(1))
-        .expect("post-drop busy lock attempt")
-        .is_none());
+    assert!(
+        client_b
+            .try_lock(&key, Duration::from_secs(1))
+            .expect("post-drop busy lock attempt")
+            .is_none()
+    );
     std::thread::sleep(Duration::from_millis(180));
     let mut after_drop = client_b
         .try_lock(&key, Duration::from_secs(1))
@@ -292,9 +302,10 @@ fn exercises_redis_utils_client_access_lock_lifetime() {
         .try_lock(&key, Duration::from_secs(1))
         .expect("RedisUtils lock acquisition")
         .expect("RedisUtils lock should be available");
-    assert!(lock
-        .renew(Duration::from_secs(1))
-        .expect("RedisUtils renew"));
+    assert!(
+        lock.renew(Duration::from_secs(1))
+            .expect("RedisUtils renew")
+    );
     assert!(lock.release().expect("RedisUtils release"));
 }
 
@@ -349,15 +360,18 @@ async fn exercises_async_single_key_lock_and_ttl_fallback() {
         .await
         .expect("async lock acquisition")
         .expect("async lock should be available");
-    assert!(other
-        .try_lock_async(&key, Duration::from_secs(1))
-        .await
-        .expect("busy lock attempt")
-        .is_none());
-    assert!(lock
-        .renew(Duration::from_secs(1))
-        .await
-        .expect("async renew"));
+    assert!(
+        other
+            .try_lock_async(&key, Duration::from_secs(1))
+            .await
+            .expect("busy lock attempt")
+            .is_none()
+    );
+    assert!(
+        lock.renew(Duration::from_secs(1))
+            .await
+            .expect("async renew")
+    );
     assert!(lock.release().await.expect("async release"));
     assert!(!lock.release().await.expect("repeated async release"));
 
@@ -367,11 +381,13 @@ async fn exercises_async_single_key_lock_and_ttl_fallback() {
         .expect("short async lock acquisition")
         .expect("short async lock should be available");
     drop(short_lock);
-    assert!(other
-        .try_lock_async(&key, Duration::from_secs(1))
-        .await
-        .expect("async Drop busy attempt")
-        .is_none());
+    assert!(
+        other
+            .try_lock_async(&key, Duration::from_secs(1))
+            .await
+            .expect("async Drop busy attempt")
+            .is_none()
+    );
     tokio_time::sleep(Duration::from_millis(180)).await;
     let mut after_ttl = other
         .try_lock_async(&key, Duration::from_secs(1))

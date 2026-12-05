@@ -235,16 +235,20 @@ fn sync_serde_methods_encode_queries_bodies_and_decode_json_or_bytes() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     assert_eq!(requests.len(), 8);
-    assert!(request_line(&requests[0])
-        .starts_with("GET /get?fixed=1&page=2&keyword=rust+lang HTTP/1.1"));
+    assert!(
+        request_line(&requests[0])
+            .starts_with("GET /get?fixed=1&page=2&keyword=rust+lang HTTP/1.1")
+    );
     assert!(request_line(&requests[1]).starts_with("POST /post HTTP/1.1"));
     assert!(
         request_line(&requests[2]).starts_with("DELETE /delete?page=2&keyword=rust+lang HTTP/1.1")
     );
     assert!(request_line(&requests[3]).starts_with("PATCH /patch HTTP/1.1"));
     assert!(request_line(&requests[4]).starts_with("PUT /put HTTP/1.1"));
-    assert!(request_line(&requests[5])
-        .starts_with("OPTIONS /options?page=2&keyword=rust+lang HTTP/1.1"));
+    assert!(
+        request_line(&requests[5])
+            .starts_with("OPTIONS /options?page=2&keyword=rust+lang HTTP/1.1")
+    );
     assert!(
         request_line(&requests[6]).starts_with("GET /bytes-get?page=2&keyword=rust+lang HTTP/1.1")
     );
@@ -442,10 +446,12 @@ fn head_shortcuts_preserve_empty_body_and_json_error_contract() {
             .unwrap_err(),
         HttpError::JsonDeserialize
     );
-    assert!(client
-        .head_bytes("/head", None::<()>, None)
-        .unwrap()
-        .is_empty());
+    assert!(
+        client
+            .head_bytes("/head", None::<()>, None)
+            .unwrap()
+            .is_empty()
+    );
     let response = client
         .execute(HttpRequest::new(HttpMethod::Head, "/head").unwrap())
         .unwrap();
@@ -453,11 +459,13 @@ fn head_shortcuts_preserve_empty_body_and_json_error_contract() {
     assert!(response.headers().contains("content-length"));
     assert!(response.body().is_empty());
     server.join().unwrap();
-    assert!(requests
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|request| request_line(request).starts_with("HEAD /head HTTP/1.1")));
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| request_line(request).starts_with("HEAD /head HTTP/1.1"))
+    );
 }
 
 #[cfg(feature = "http-async")]
@@ -474,11 +482,13 @@ async fn async_head_shortcuts_preserve_empty_body_and_json_error_contract() {
             .unwrap_err(),
         HttpError::JsonDeserialize
     );
-    assert!(client
-        .head_bytes_async("/head", None::<()>, None)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        client
+            .head_bytes_async("/head", None::<()>, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let response = client
         .execute_async(HttpRequest::new(HttpMethod::Head, "/head").unwrap())
         .await
@@ -487,11 +497,13 @@ async fn async_head_shortcuts_preserve_empty_body_and_json_error_contract() {
     assert!(response.headers().contains("content-length"));
     assert!(response.body().is_empty());
     server.join().unwrap();
-    assert!(requests
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|request| request_line(request).starts_with("HEAD /head HTTP/1.1")));
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| request_line(request).starts_with("HEAD /head HTTP/1.1"))
+    );
 }
 
 #[cfg(feature = "http-async")]

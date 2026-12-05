@@ -2,8 +2,8 @@ use std::sync::{Mutex, OnceLock};
 
 use tracing::subscriber;
 use tracing_subscriber::{
-    fmt::writer::{BoxMakeWriter, MakeWriterExt},
     EnvFilter,
+    fmt::writer::{BoxMakeWriter, MakeWriterExt},
 };
 
 use super::{LogConfig, LogError};
@@ -124,7 +124,7 @@ fn normalize_directives(value: &str) -> Result<String, ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_filter, normalize_directives, LogConfig, LogError};
+    use super::{LogConfig, LogError, build_filter, normalize_directives};
     use tracing_subscriber::EnvFilter;
 
     #[test]

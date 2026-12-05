@@ -180,17 +180,21 @@ async fn deferred_layers_keep_declaration_order_and_matched_scope() {
             })
             .await
     });
-    assert!(http_request(addr, "/ok", "")
-        .await
-        .starts_with("HTTP/1.1 200"));
+    assert!(
+        http_request(addr, "/ok", "")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
     assert_eq!(
         &*events.lock().expect("events"),
         &["a", "b", "m", "M", "B", "A"]
     );
     events.lock().expect("events").clear();
-    assert!(http_request(addr, "/missing", "")
-        .await
-        .starts_with("HTTP/1.1 404"));
+    assert!(
+        http_request(addr, "/missing", "")
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
     assert_eq!(&*events.lock().expect("events"), &["a", "b", "B", "A"]);
     tx.send(()).expect("stop");
     serving.await.expect("join").expect("serve");
@@ -217,70 +221,88 @@ fn matched_layer_on_empty_router_returns_error_instead_of_panicking() {
 fn tower_http_config_rejects_unbounded_or_unsafe_values() {
     use axum::http::HeaderValue;
     use axutils::axum::{AxumCorsConfig, AxumCorsOrigin, AxumTimeoutStatus};
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_timeout(Duration::ZERO, AxumTimeoutStatus::GatewayTimeout)
-        .is_err());
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_body_limit(0)
-        .is_err());
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_body_limit(64 * 1024 * 1024 + 1)
-        .is_err());
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_timeout(Duration::ZERO, AxumTimeoutStatus::GatewayTimeout)
+            .is_err()
+    );
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_body_limit(0)
+            .is_err()
+    );
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_body_limit(64 * 1024 * 1024 + 1)
+            .is_err()
+    );
     let unsafe_cors = AxumCorsConfig {
         origins: AxumCorsOrigin::Any,
         allow_credentials: true,
         ..Default::default()
     };
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_cors(unsafe_cors)
-        .is_err());
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_cors(unsafe_cors)
+            .is_err()
+    );
     let wildcard_list = AxumCorsConfig {
         origins: AxumCorsOrigin::List(vec![HeaderValue::from_static("*")]),
         ..Default::default()
     };
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_cors(wildcard_list)
-        .is_err());
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_cors(wildcard_list)
+            .is_err()
+    );
     let wildcard_method = AxumCorsConfig {
         methods: vec![Method::from_bytes(b"*").unwrap()],
         allow_credentials: true,
         ..Default::default()
     };
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_cors(wildcard_method)
-        .is_err());
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_cors(wildcard_method)
+            .is_err()
+    );
     let wildcard_header = AxumCorsConfig {
         headers: vec![HeaderName::from_bytes(b"*").unwrap()],
         allow_credentials: true,
         ..Default::default()
     };
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_cors(wildcard_header)
-        .is_err());
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_cors(wildcard_header)
+            .is_err()
+    );
     let wildcard_expose = AxumCorsConfig {
         expose_headers: vec![HeaderName::from_bytes(b"*").unwrap()],
         allow_credentials: true,
         ..Default::default()
     };
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_cors(wildcard_expose)
-        .is_err());
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_cors(wildcard_expose)
+            .is_err()
+    );
     let too_many = AxumCorsConfig {
         origins: AxumCorsOrigin::List(vec![HeaderValue::from_static("https://example.com"); 65]),
         ..Default::default()
     };
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_cors(too_many)
-        .is_err());
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_cors(too_many)
+            .is_err()
+    );
 }
 
 #[cfg(feature = "axum-tower-http")]
@@ -311,9 +333,11 @@ async fn catch_panic_returns_sanitized_500() {
     let response = http_request(addr, "/panic", "").await;
     assert!(response.starts_with("HTTP/1.1 500"));
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-    assert!(headers
-        .lines()
-        .any(|line| line.eq_ignore_ascii_case("content-type: text/plain; charset=utf-8")));
+    assert!(
+        headers
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("content-type: text/plain; charset=utf-8"))
+    );
     assert_eq!(body, "Service panicked");
     assert!(!response.contains("sensitive-panic-payload"));
     tx.send(()).unwrap();
@@ -323,13 +347,15 @@ async fn catch_panic_returns_sanitized_500() {
 #[cfg(feature = "axum-governor")]
 #[test]
 fn governor_rejects_excessive_burst() {
-    assert!(AxumApp::new()
-        .into_server_builder()
-        .with_governor_peer(
-            Duration::from_secs(1),
-            std::num::NonZeroU32::new(65_537).unwrap()
-        )
-        .is_err());
+    assert!(
+        AxumApp::new()
+            .into_server_builder()
+            .with_governor_peer(
+                Duration::from_secs(1),
+                std::num::NonZeroU32::new(65_537).unwrap()
+            )
+            .is_err()
+    );
 }
 
 #[cfg(feature = "axum-governor")]
@@ -358,9 +384,11 @@ async fn governor_peer_limits_loopback_and_sanitizes_429() {
             })
             .await
     });
-    assert!(http_request(addr, "/", "")
-        .await
-        .starts_with("HTTP/1.1 200"));
+    assert!(
+        http_request(addr, "/", "")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
     let limited = http_request(addr, "/", "").await;
     assert!(limited.starts_with("HTTP/1.1 429"));
     assert!(limited.ends_with("rate limit exceeded"));
@@ -519,15 +547,21 @@ async fn unchecked_forwarded_governor_uses_forwarded_client_key() {
             })
             .await
     });
-    assert!(http_request(addr, "/g", "x-forwarded-for: 192.0.2.1\r\n")
-        .await
-        .starts_with("HTTP/1.1 200"));
-    assert!(http_request(addr, "/g", "x-forwarded-for: 192.0.2.2\r\n")
-        .await
-        .starts_with("HTTP/1.1 200"));
-    assert!(http_request(addr, "/g", "x-forwarded-for: 192.0.2.1\r\n")
-        .await
-        .starts_with("HTTP/1.1 429"));
+    assert!(
+        http_request(addr, "/g", "x-forwarded-for: 192.0.2.1\r\n")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    assert!(
+        http_request(addr, "/g", "x-forwarded-for: 192.0.2.2\r\n")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    assert!(
+        http_request(addr, "/g", "x-forwarded-for: 192.0.2.1\r\n")
+            .await
+            .starts_with("HTTP/1.1 429")
+    );
     tx.send(()).unwrap();
     task.await.unwrap().unwrap();
 }
@@ -588,19 +622,25 @@ async fn panic_and_enabled_request_traces_redact_sensitive_data() {
             })
             .await
     });
-    assert!(http_request(
-        addr,
-        "/items/42?query-secret=hidden",
-        "x-secret: header-secret\r\n"
-    )
-    .await
-    .starts_with("HTTP/1.1 200"));
-    assert!(http_request(addr, "/panic", "")
+    assert!(
+        http_request(
+            addr,
+            "/items/42?query-secret=hidden",
+            "x-secret: header-secret\r\n"
+        )
         .await
-        .starts_with("HTTP/1.1 500"));
-    assert!(http_request(addr, "/missing?query-secret=hidden", "")
-        .await
-        .starts_with("HTTP/1.1 404"));
+        .starts_with("HTTP/1.1 200")
+    );
+    assert!(
+        http_request(addr, "/panic", "")
+            .await
+            .starts_with("HTTP/1.1 500")
+    );
+    assert!(
+        http_request(addr, "/missing?query-secret=hidden", "")
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
     tx.send(()).unwrap();
     task.await.unwrap().unwrap();
     let output = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
@@ -621,8 +661,8 @@ async fn panic_and_enabled_request_traces_redact_sensitive_data() {
 async fn concurrency_permit_is_released_when_request_is_cancelled() {
     use axum::extract::State;
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     };
     struct DropFlag(Arc<AtomicBool>);
     impl Drop for DropFlag {
@@ -674,9 +714,11 @@ async fn concurrency_permit_is_released_when_request_is_cancelled() {
     })
     .await
     .unwrap();
-    assert!(http_request(addr, "/ok", "")
-        .await
-        .starts_with("HTTP/1.1 200"));
+    assert!(
+        http_request(addr, "/ok", "")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
     tx.send(()).unwrap();
     task.await.unwrap().unwrap();
 }

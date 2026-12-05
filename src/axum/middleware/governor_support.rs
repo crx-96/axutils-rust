@@ -2,7 +2,7 @@
 
 use futures_timer::Delay;
 use tokio::{
-    sync::watch::{channel as watch_channel, Sender as WatchSender},
+    sync::watch::{Sender as WatchSender, channel as watch_channel},
     task::JoinHandle,
 };
 
@@ -13,12 +13,12 @@ use super::super::{AxumError, AxumServerBuilder};
 use axum::body;
 use axum::{
     body::Body,
-    http::{header::RETRY_AFTER, HeaderValue, Response, StatusCode},
+    http::{HeaderValue, Response, StatusCode, header::RETRY_AFTER},
 };
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 use tower_governor::{
-    errors::GovernorError, governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor,
-    GovernorLayer,
+    GovernorLayer, errors::GovernorError, governor::GovernorConfigBuilder,
+    key_extractor::SmartIpKeyExtractor,
 };
 
 impl AxumServerBuilder {
@@ -237,10 +237,10 @@ impl Drop for GovernorCleanupGuard {
 mod tests {
     use super::*;
     use axum::{
+        Router,
         body::Body,
         http::{Request, StatusCode},
         routing::get,
-        Router,
     };
     use tower::ServiceExt;
 

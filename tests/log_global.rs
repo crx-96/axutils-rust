@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc, Barrier,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use axutils::logging::{LogConfig, LogError, LogFileConfig, LogLevel, LogRotation};
@@ -76,12 +76,14 @@ fn global_tracing_behaviors_are_isolated_in_child_processes() {
         for _ in 0..workers {
             let next_index = &next_index;
             let cases = &cases;
-            handles.push(scope.spawn(move || loop {
-                let index = next_index.fetch_add(1, Ordering::Relaxed);
-                let Some(&case) = cases.get(index) else {
-                    break;
-                };
-                verify_isolated_child_case(case);
+            handles.push(scope.spawn(move || {
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(&case) = cases.get(index) else {
+                        break;
+                    };
+                    verify_isolated_child_case(case);
+                }
             }));
         }
         for handle in handles {
@@ -341,11 +343,13 @@ fn invalid_case() {
     );
     assert!(matches!(&result, Err(LogError::InvalidPath)));
     assert!(!LogUtils::is_initialized());
-    assert!(!result
-        .as_ref()
-        .expect_err("invalid path should fail")
-        .to_string()
-        .contains(PATH_SENTINEL));
+    assert!(
+        !result
+            .as_ref()
+            .expect_err("invalid path should fail")
+            .to_string()
+            .contains(PATH_SENTINEL)
+    );
     LogUtils::init(LogConfig::default()).expect("valid init after invalid path");
     assert!(LogUtils::is_initialized());
 }

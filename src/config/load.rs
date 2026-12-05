@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 
-use super::{parse, source, ConfigError, ConfigLoader, ConfigValue};
+use super::{ConfigError, ConfigLoader, ConfigValue, parse, source};
 
 pub(super) fn load_value(loader: &ConfigLoader, path: &Path) -> Result<ConfigValue, ConfigError> {
     let format = loader.resolve_format(path)?;

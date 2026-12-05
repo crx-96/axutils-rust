@@ -2,7 +2,7 @@ use std::{fs, io, path::Path};
 
 use crate::fs::FsError;
 
-use super::{error::FsTransferError, OP_COPY_FILE_WITH};
+use super::{OP_COPY_FILE_WITH, error::FsTransferError};
 
 pub(super) fn source_io<E>(path: &Path, error: io::Error) -> FsTransferError<E> {
     FsTransferError::SourceIo {

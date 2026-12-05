@@ -607,13 +607,17 @@ fn sync_remove_dir_all_does_not_remove_final_symlink_target() {
 
     match create_dir_symlink(&outside, &link) {
         Ok(()) => {
-            assert!(FsUtils::metadata(&link)
-                .expect("metadata should follow directory symlink")
-                .is_dir());
-            assert!(FsUtils::symlink_metadata(&link)
-                .expect("symlink_metadata should inspect link itself")
-                .file_type()
-                .is_symlink());
+            assert!(
+                FsUtils::metadata(&link)
+                    .expect("metadata should follow directory symlink")
+                    .is_dir()
+            );
+            assert!(
+                FsUtils::symlink_metadata(&link)
+                    .expect("symlink_metadata should inspect link itself")
+                    .file_type()
+                    .is_symlink()
+            );
             FsUtils::remove_dir_all(&link).expect("remove final symlink");
             assert!(outside.is_dir(), "symlink removal must not remove target");
             assert!(
@@ -720,16 +724,20 @@ async fn public_paths_cover_all_async_methods() {
         .expect("write file");
     assert!(FsUtils::is_file_async(&file).await.expect("file query"));
     assert!(!FsUtils::is_dir_async(&file).await.expect("directory query"));
-    assert!(FsUtils::is_dir_async(&nested)
-        .await
-        .expect("directory query"));
+    assert!(
+        FsUtils::is_dir_async(&nested)
+            .await
+            .expect("directory query")
+    );
     let _ = FsUtils::metadata_async(&file).await.expect("metadata");
     let _ = FsUtils::symlink_metadata_async(&file)
         .await
         .expect("symlink metadata");
-    assert!(FsUtils::try_exists_async(&file)
-        .await
-        .expect("query after write"));
+    assert!(
+        FsUtils::try_exists_async(&file)
+            .await
+            .expect("query after write")
+    );
     assert_eq!(
         FsUtils::read_bytes_async(&file, 5)
             .await
@@ -792,9 +800,11 @@ async fn public_paths_cover_all_async_methods() {
     FsUtils::move_path_async(&copy, &moved)
         .await
         .expect("move file");
-    assert!(!FsUtils::try_exists_async(&copy)
-        .await
-        .expect("source query after move"));
+    assert!(
+        !FsUtils::try_exists_async(&copy)
+            .await
+            .expect("source query after move")
+    );
     FsUtils::append_async(&moved, b"!")
         .await
         .expect("append file");
@@ -834,27 +844,35 @@ async fn public_paths_cover_all_async_methods() {
     FsUtils::remove_file_async(&moved)
         .await
         .expect("remove moved file");
-    assert!(!FsUtils::try_exists_async(&moved)
-        .await
-        .expect("moved file should be absent"));
+    assert!(
+        !FsUtils::try_exists_async(&moved)
+            .await
+            .expect("moved file should be absent")
+    );
     FsUtils::remove_file_async(&empty)
         .await
         .expect("remove empty file");
-    assert!(!FsUtils::try_exists_async(&empty)
-        .await
-        .expect("empty file should be absent"));
+    assert!(
+        !FsUtils::try_exists_async(&empty)
+            .await
+            .expect("empty file should be absent")
+    );
     FsUtils::remove_dir_async(&nested)
         .await
         .expect("remove empty directory");
-    assert!(!FsUtils::try_exists_async(&nested)
-        .await
-        .expect("nested directory should be absent"));
+    assert!(
+        !FsUtils::try_exists_async(&nested)
+            .await
+            .expect("nested directory should be absent")
+    );
     FsUtils::remove_dir_all_async(root.join("tree"))
         .await
         .expect("remove directory tree");
-    assert!(!FsUtils::try_exists_async(root.join("tree"))
-        .await
-        .expect("directory tree should be absent"));
+    assert!(
+        !FsUtils::try_exists_async(root.join("tree"))
+            .await
+            .expect("directory tree should be absent")
+    );
     temp.cleanup();
 }
 
@@ -980,15 +998,19 @@ async fn async_copy_and_remove_dir_all_respect_final_symlinks() {
     let dir_link = root.join("outside-link");
     match create_dir_symlink(&outside, &dir_link) {
         Ok(()) => {
-            assert!(FsUtils::metadata_async(&dir_link)
-                .await
-                .expect("metadata should follow directory symlink")
-                .is_dir());
-            assert!(FsUtils::symlink_metadata_async(&dir_link)
-                .await
-                .expect("symlink_metadata should inspect link itself")
-                .file_type()
-                .is_symlink());
+            assert!(
+                FsUtils::metadata_async(&dir_link)
+                    .await
+                    .expect("metadata should follow directory symlink")
+                    .is_dir()
+            );
+            assert!(
+                FsUtils::symlink_metadata_async(&dir_link)
+                    .await
+                    .expect("symlink_metadata should inspect link itself")
+                    .file_type()
+                    .is_symlink()
+            );
             FsUtils::remove_dir_all_async(&dir_link)
                 .await
                 .expect("remove directory symlink");
@@ -1039,10 +1061,12 @@ async fn async_facade_owns_arguments_before_returning_future() {
     let path_only = temp.path().join("path-only.txt");
     let path_only_future = FsUtils::try_exists_async(&path_only);
     drop(path_only);
-    assert!(!tokio::spawn(path_only_future)
-        .await
-        .expect("spawn path-only future")
-        .expect("query path-only future"));
+    assert!(
+        !tokio::spawn(path_only_future)
+            .await
+            .expect("spawn path-only future")
+            .expect("query path-only future")
+    );
     temp.cleanup();
 }
 

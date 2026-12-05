@@ -6,8 +6,8 @@ use std::sync::Arc;
 #[cfg(feature = "http-json")]
 use serde::de::DeserializeOwned;
 
-use super::headers::HttpHeaders;
 use super::HttpError;
+use super::headers::HttpHeaders;
 
 /// 已读取并受大小限制的 HTTP 响应。
 #[derive(Clone)]

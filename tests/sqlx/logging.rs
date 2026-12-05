@@ -2,7 +2,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use axutils::sqlx::{SqlxClient, SqlxConfig};
-use tracing::{subscriber, Level};
+use tracing::{Level, subscriber};
 use tracing_subscriber::fmt::writer::MakeWriter;
 
 #[derive(Clone)]

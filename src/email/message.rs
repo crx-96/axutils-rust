@@ -2,7 +2,7 @@
 
 use std::{fmt, str::FromStr};
 
-use lettre::{message::header::ContentType, message::Mailbox, Message as LettreMessage};
+use lettre::{Message as LettreMessage, message::Mailbox, message::header::ContentType};
 
 use super::error::EmailError;
 
@@ -194,7 +194,7 @@ fn contains_control(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        EmailBody, EmailMessage, MAX_BODY_BYTES, MAX_RECIPIENTS, MAX_RECIPIENT_BYTES,
+        EmailBody, EmailMessage, MAX_BODY_BYTES, MAX_RECIPIENT_BYTES, MAX_RECIPIENTS,
         MAX_SUBJECT_BYTES,
     };
     use crate::email::{EmailConfig, EmailError, EmailSecurity};
@@ -214,12 +214,14 @@ mod tests {
     #[test]
     fn accepts_text_html_empty_values_and_display_name_recipients() {
         assert!(EmailMessage::text(vec!["receiver@example.com".to_owned()], "", "").is_ok());
-        assert!(EmailMessage::html(
-            vec!["Receiver <receiver@example.com>".to_owned()],
-            "subject",
-            "<p>body</p>",
-        )
-        .is_ok());
+        assert!(
+            EmailMessage::html(
+                vec!["Receiver <receiver@example.com>".to_owned()],
+                "subject",
+                "<p>body</p>",
+            )
+            .is_ok()
+        );
     }
 
     #[test]

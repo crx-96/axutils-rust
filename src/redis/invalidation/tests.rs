@@ -118,9 +118,11 @@ fn concurrent_producers_share_one_capacity_and_deduplicate() {
         reports.iter().map(|report| report.rejected).sum::<usize>(),
         6
     );
-    assert!(reports
-        .iter()
-        .all(|report| report.worker_error == Some(RedisError::RuntimeRequired)));
+    assert!(
+        reports
+            .iter()
+            .all(|report| report.worker_error == Some(RedisError::RuntimeRequired))
+    );
     let mut config = config();
     config.batch_items = 10;
     config.batch_bytes = 100;
@@ -240,9 +242,11 @@ async fn notification_between_empty_check_and_wait_is_not_lost() {
     assert!(pending.take_batch(&config(), Instant::now()).0.is_empty());
     let _ = pending.enqueue(["a".into()], 1);
     pending.ready.notify_one();
-    assert!(time::timeout(Duration::ZERO, pending.ready.notified())
-        .await
-        .is_ok());
+    assert!(
+        time::timeout(Duration::ZERO, pending.ready.notified())
+            .await
+            .is_ok()
+    );
     assert_eq!(
         keys(&pending.take_batch(&config(), Instant::now()).0),
         ["a"]
@@ -346,7 +350,7 @@ fn missing_time_driver_finishes_worker_and_loses_only_taken_batch() {
 
 #[tokio::test]
 async fn immediate_failures_yield_before_exhausting_retry_budget() {
-    use std::{future::poll_fn, future::Future, task::Poll};
+    use std::{future::Future, future::poll_fn, task::Poll};
 
     let queue = queue(RedisInvalidationConfig {
         retry_delays: vec![Duration::ZERO; 1024],

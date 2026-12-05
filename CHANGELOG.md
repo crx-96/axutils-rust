@@ -8,7 +8,7 @@
 
 ### Changed
 
-- 将 crate `edition` 更新为 `2024`（`rust-version = "1.95"` 保持不变），新增 `rustfmt.toml` 保留 `style_edition = "2021"` 排版风格，并同步适配源码与测试中的 `let` 链及测试环境变量 `unsafe` 块；公共 API 与运行时语义不变。
+- 将 crate `edition` 与 `rustfmt.toml` 排版风格统一更新为 `2024`（`rust-version = "1.95"` 保持不变），并同步适配源码与测试中的 `let` 链、测试环境变量 `unsafe` 块及对应排版重排；公共 API 与运行时语义不变。
 
 ### Refactored
 

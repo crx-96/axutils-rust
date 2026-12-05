@@ -2,10 +2,10 @@ use std::io;
 
 use jsonwebtoken::Header as BackendHeader;
 use serde::Serialize;
-use serde_json::{value::RawValue, Serializer as JsonSerializer};
+use serde_json::{Serializer as JsonSerializer, value::RawValue};
 
 use super::super::claims::{self, MAX_CLAIMS_BYTES};
-use super::{ensure_crypto_provider, error_map, JwtCodec, MAX_TOKEN_BYTES};
+use super::{JwtCodec, MAX_TOKEN_BYTES, ensure_crypto_provider, error_map};
 use crate::jwt::JwtError;
 
 impl JwtCodec {

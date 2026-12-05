@@ -6,9 +6,9 @@ use std::future::Future;
 use tokio::fs as async_fs;
 
 #[cfg(feature = "fs-temp-async")]
-use super::{asynchronous as async_temp, FsAsyncTempDir, FsAsyncTempFile};
+use super::{FsAsyncTempDir, FsAsyncTempFile, asynchronous as async_temp};
 #[cfg(feature = "fs-temp")]
-use super::{sync as sync_temp, FsTempDir, FsTempFile};
+use super::{FsTempDir, FsTempFile, sync as sync_temp};
 
 /// 临时文件/目录创建配置。
 ///

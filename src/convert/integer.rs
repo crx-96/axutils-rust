@@ -114,7 +114,9 @@ macro_rules! impl_integer_value {
     };
 }
 
-impl_integer_value!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+impl_integer_value!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
 
 impl ConvertUtils {
     /// 把一个内建整数格式化到调用方持有的 buffer 中，并返回借用 buffer 的字符串切片。

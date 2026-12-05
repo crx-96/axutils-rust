@@ -1,10 +1,10 @@
 use super::facade::TimeUtils;
 use ::time::{Date, PrimitiveDateTime};
 
-use super::template::{
-    render, Fields, TimeFormatError, TimeValueKind, DATETIME_TEMPLATE, DATE_TEMPLATE,
-};
 use super::TimeZoneOffset;
+use super::template::{
+    DATE_TEMPLATE, DATETIME_TEMPLATE, Fields, TimeFormatError, TimeValueKind, render,
+};
 
 impl TimeUtils {
     /// 使用统一模板格式化 `time::Date`；`None` 使用 `yyyy-MM-dd`。

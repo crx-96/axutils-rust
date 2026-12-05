@@ -1,10 +1,10 @@
 //! Server 构造和监听编排；状态迁移与 provider 后台任务由各自模块管理。
 
+#[cfg(feature = "axum-tower-http")]
+use super::AxumTimeoutStatus;
 #[cfg(feature = "axum-governor")]
 use super::middleware::GovernorCleanupGuard;
 use super::shutdown::{self, ActiveGuard, Phase, Shared, StartGuard};
-#[cfg(feature = "axum-tower-http")]
-use super::AxumTimeoutStatus;
 use super::{AxumConfig, AxumError, AxumServeOutcome, AxumShutdownHandle, AxumShutdownReason};
 use axum::Router;
 use std::{future::Future, net::SocketAddr, sync::Arc};

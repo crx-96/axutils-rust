@@ -3,11 +3,11 @@
 use std::convert::Infallible;
 
 use axum::{
+    Router,
     extract::Request,
     handler::Handler,
     response::IntoResponse,
     routing::{MethodRouter, Route},
-    Router,
 };
 use tower::{Layer, Service};
 

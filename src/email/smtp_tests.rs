@@ -10,9 +10,9 @@ use std::{
 
 use lettre::transport::smtp::client::{Certificate, TlsParameters};
 use rustls::{
-    crypto::ring,
-    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, PrivateSec1KeyDer},
     ServerConfig, ServerConnection, StreamOwned,
+    crypto::ring,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivateSec1KeyDer, pem::PemObject},
 };
 
 use super::{

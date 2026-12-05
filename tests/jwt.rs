@@ -21,13 +21,15 @@ fn ec_private_curve_comes_from_algorithm_identifier_not_scalar_bytes() {
                 JwtSigningKey::from_ec_der(&der).unwrap()
             }
         };
-        assert!(JwtConfig::new(
-            JwtAlgorithm::Es256,
-            Some(signing_key()),
-            None,
-            JwtValidation::new(),
-        )
-        .is_err());
+        assert!(
+            JwtConfig::new(
+                JwtAlgorithm::Es256,
+                Some(signing_key()),
+                None,
+                JwtValidation::new(),
+            )
+            .is_err()
+        );
         let codec = JwtCodec::new(
             JwtConfig::new(
                 JwtAlgorithm::Es384,

@@ -1,8 +1,8 @@
 use std::fmt;
 
-use super::{aes, hex, AesKey, AesKeyBits, AesMode, CryptoError};
+use super::{AesKey, AesKeyBits, AesMode, CryptoError, aes, hex};
 #[cfg(feature = "base64")]
-use super::{base64 as base64_codec, Base64Options};
+use super::{Base64Options, base64 as base64_codec};
 use ::zeroize::Zeroize;
 
 /// 可独立构建和销毁的 AES 加解密实例。

@@ -5,7 +5,7 @@
 //! 直接作为 MessagePack 值交给 Redis。
 
 use rmp_serde::Serializer as MessagePackSerializer;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::error::RedisError;
 
@@ -83,7 +83,7 @@ impl std::io::Write for LimitedWriter {
 mod tests {
     use serde::{Deserialize, Serialize};
 
-    use super::{decode, encode, raw, RedisError};
+    use super::{RedisError, decode, encode, raw};
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     enum Kind {

@@ -1,6 +1,6 @@
 use std::{
     future::Future,
-    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     time::Duration,
 };
 
@@ -11,7 +11,7 @@ use ::tokio::{
     time::timeout as await_timeout,
 };
 
-use super::{wait_for_shutdown, TokioConfig, TokioError, TokioShutdownReason};
+use super::{TokioConfig, TokioError, TokioShutdownReason, wait_for_shutdown};
 
 /// 无状态 Tokio facade；普通方法使用调用方 runtime，只有显式 build/run 创建 runtime。
 pub struct TokioUtils;

@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Mutex;
 
 #[cfg(feature = "http-async")]
-use reqwest::{redirect::Policy as RedirectPolicy, retry as reqwest_retry, Client as AsyncClient};
+use reqwest::{Client as AsyncClient, redirect::Policy as RedirectPolicy, retry as reqwest_retry};
 use ureq::Agent as SyncAgent;
 
 #[cfg(feature = "http-async")]
@@ -125,7 +125,7 @@ impl fmt::Debug for HttpClient {
 mod tests {
     use super::HttpClient;
     use crate::http::{
-        policy, DeduplicationPolicy, HttpConfig, HttpHeaders, HttpMethod, HttpRequest, HttpResponse,
+        DeduplicationPolicy, HttpConfig, HttpHeaders, HttpMethod, HttpRequest, HttpResponse, policy,
     };
 
     #[test]

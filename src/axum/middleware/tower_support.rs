@@ -18,11 +18,11 @@ impl AxumServerBuilder {
     /// # }
     /// ```
     pub fn with_concurrency_limit(mut self, max: usize) -> Result<Self, AxumError> {
-        use axum::{error_handling::HandleErrorLayer, http::StatusCode, BoxError};
+        use axum::{BoxError, error_handling::HandleErrorLayer, http::StatusCode};
         use tower::{
-            limit::GlobalConcurrencyLimitLayer,
-            load_shed::{error::Overloaded, LoadShedLayer},
             ServiceBuilder,
+            limit::GlobalConcurrencyLimitLayer,
+            load_shed::{LoadShedLayer, error::Overloaded},
         };
         // 在安装 layer 前检查配额；错误不会返回已部分修改的 builder。
         if !(1..=65_536).contains(&max) {
@@ -54,10 +54,10 @@ mod tests {
     async fn regression_global_concurrency_limit_covers_routes_methods_and_fallback() {
         use crate::axum::AxumApp;
         use axum::{
+            Router,
             body::Body,
             http::{Request, StatusCode},
             routing::get,
-            Router,
         };
         use tokio::sync::Notify;
         use tower::ServiceExt;

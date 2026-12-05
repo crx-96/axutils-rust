@@ -10,7 +10,7 @@ use ::tokio::{task, time::Instant};
 
 #[cfg(feature = "tracing")]
 use crate::telemetry::redis_invalidation as invalidation_trace;
-use crate::tokio::{facade::TokioUtils, TokioTaskGuard};
+use crate::tokio::{TokioTaskGuard, facade::TokioUtils};
 
 use super::{RedisClient, RedisError};
 

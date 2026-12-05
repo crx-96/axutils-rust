@@ -1,6 +1,6 @@
 //! 森林关系校验、确定性排序及显式栈后序组装。
 
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use super::{TreeBuildError, TreeNode};
 

@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, fmt};
 
 use serde::{
-    de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor},
     Deserialize,
+    de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor},
 };
 
 use super::ConfigValue;
@@ -251,7 +251,7 @@ impl<'de> Visitor<'de> for ConfigValueVisitor<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_marker, ConfigValue, ErrorMarker};
+    use super::{ConfigValue, ErrorMarker, classify_marker};
 
     #[test]
     fn serde_array_elements_borrow_the_nearest_field_for_range_errors() {

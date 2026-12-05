@@ -3,7 +3,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use sqlx::{any::AnyConnectOptions, ConnectOptions};
+use sqlx::{ConnectOptions, any::AnyConnectOptions};
 
 use super::SqlxError;
 
@@ -108,7 +108,7 @@ impl SqlxConfig {
             _ => {
                 return Err(SqlxError::InvalidConfig {
                     field: "url_scheme",
-                })
+                });
             }
         };
 
@@ -493,9 +493,11 @@ mod tests {
             ));
         }
         // SQLx 解码一层后仍是字面 %00，后续 file: URI 解码遵循 SQLite 的截断规则。
-        assert!(SqlxConfig::new("sqlite:file:%3Amemory%3A%2500suffix")
-            .unwrap()
-            .sqlite_memory());
+        assert!(
+            SqlxConfig::new("sqlite:file:%3Amemory%3A%2500suffix")
+                .unwrap()
+                .sqlite_memory()
+        );
     }
 
     #[test]
@@ -519,10 +521,12 @@ mod tests {
         assert!(config.clone().with_acquire_timeout(Duration::ZERO).is_err());
         assert!(config.clone().with_max_rows(0).is_err());
         assert!(config.clone().with_max_rows(100_001).is_err());
-        assert!(config
-            .with_max_connections(2)
-            .unwrap()
-            .with_min_connections(2)
-            .is_ok());
+        assert!(
+            config
+                .with_max_connections(2)
+                .unwrap()
+                .with_min_connections(2)
+                .is_ok()
+        );
     }
 }

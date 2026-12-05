@@ -211,7 +211,7 @@ impl std::error::Error for EmailError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_response_status, EmailError, EmailTransportErrorKind};
+    use super::{EmailError, EmailTransportErrorKind, classify_response_status};
 
     #[test]
     fn regression_smtp_negative_replies_keep_their_public_classification() {

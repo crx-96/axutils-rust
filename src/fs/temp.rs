@@ -10,11 +10,11 @@ pub(crate) use config::context;
 pub use config::{FsTempConfig, FsTempError, FsUtilsContext};
 
 #[cfg(feature = "fs-temp")]
-pub(crate) use sync::{create_temp_dir, create_temp_file};
-#[cfg(feature = "fs-temp")]
 pub use sync::{FsTempDir, FsTempFile};
+#[cfg(feature = "fs-temp")]
+pub(crate) use sync::{create_temp_dir, create_temp_file};
 
 #[cfg(feature = "fs-temp-async")]
-pub(crate) use asynchronous::{create_temp_dir_async, create_temp_file_async};
-#[cfg(feature = "fs-temp-async")]
 pub use asynchronous::{FsAsyncTempDir, FsAsyncTempFile};
+#[cfg(feature = "fs-temp-async")]
+pub(crate) use asynchronous::{create_temp_dir_async, create_temp_file_async};

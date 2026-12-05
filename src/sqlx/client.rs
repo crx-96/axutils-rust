@@ -2,10 +2,10 @@
 
 use std::fmt;
 
-use sqlx::{any::AnyPoolOptions, AnyPool};
+use sqlx::{AnyPool, any::AnyPoolOptions};
 use tokio::runtime::Handle;
 
-use super::{driver, SqlxConfig, SqlxError, SqlxTransaction};
+use super::{SqlxConfig, SqlxError, SqlxTransaction, driver};
 #[cfg(feature = "tracing")]
 use crate::telemetry::sqlx as sqlx_trace;
 

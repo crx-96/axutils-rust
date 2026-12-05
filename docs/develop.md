@@ -31,6 +31,64 @@ Windows 受限执行环境可能分别限制系统临时目录的重命名及 lo
 到仓库 `target/` 下独立的任务临时目录，或按工具权限流程运行本机网络 fixture。不要修改全局
 环境、关闭断言或增加超时来掩盖权限限制；验证完成后只清理本任务创建且不再使用的临时材料。
 
+## Docker 隔离验证（推荐）
+
+Windows 或精简本机环境若缺少 `cmake`、`nasm`、`clang`、`perl` 等原生构建依赖，编译
+`aws-lc-sys` 等 `-sys` crate 时可能出现本机报错但 GitHub Actions Linux CI 通过的差异。
+仓库提供统一的 Linux 验证镜像与本地封装脚本，使常用检查、测试、矩阵和自定义 `cargo` 命令
+都能在隔离容器中复现 CI 环境：
+
+- 镜像定义：[docker/verify.Dockerfile](../docker/verify.Dockerfile) 与
+  [docker/verify-entrypoint.sh](../docker/verify-entrypoint.sh)
+- 封装入口：Windows PowerShell 使用 [scripts/docker-verify.ps1](../scripts/docker-verify.ps1)，
+  Linux/macOS/Git Bash 使用 [scripts/docker-verify.sh](../scripts/docker-verify.sh)
+- 隔离与缓存：除 `fmt-fix` 外一律以只读方式挂载宿主机仓库，并增量同步至容器工作区
+  （自动排除 `target/`、`.codegraph/`、`config/`、`Cargo.lock`）；Cargo 下载缓存与编译产物
+  保存在带 `managed-by=axutils-docker-verify` 标签的独立 Docker 命名卷中，二次运行复用增量缓存，
+  不会污染宿主机 `target/` 或读取本地 `config/` 凭据。
+
+常用封装命令（PowerShell 示例；Bash 下替换为 `./scripts/docker-verify.sh`）：
+
+```powershell
+# 查看容器工具链与原生构建工具
+.\scripts\docker-verify.ps1 env
+
+# 快速检查（fmt / check / test / clippy / tree / git diff --check）
+.\scripts\docker-verify.ps1 quick
+
+# 对齐 CI 的四个独立任务
+.\scripts\docker-verify.ps1 quality          # Format and Clippy
+.\scripts\docker-verify.ps1 test             # 无默认与全部 feature 的单元、集成和 Rustdoc 测试
+.\scripts\docker-verify.ps1 test-msrv        # 自动读取 Cargo.toml 的 MSRV 镜像执行 test
+.\scripts\docker-verify.ps1 matrix           # Feature and API matrix（含依赖预取与完整 ignored）
+.\scripts\docker-verify.ps1 docs             # API 文档、Markdown 示例编译与本地 package 检查
+
+# 完整非 live CI 验证（依次执行 quality + test + matrix + docs）
+.\scripts\docker-verify.ps1 ci
+
+# 局部矩阵、单文档示例、规范补充检查与发布前检查
+.\scripts\docker-verify.ps1 matrix common_capability_matrix
+.\scripts\docker-verify.ps1 docs-examples docs/examples/http.md
+.\scripts\docker-verify.ps1 rustdoc-lint
+.\scripts\docker-verify.ps1 package
+
+# 使用容器 rustfmt 原地格式化宿主机代码
+.\scripts\docker-verify.ps1 fmt-fix
+
+# 透传任意 cargo 命令（适用于下文所有领域验证命令）
+.\scripts\docker-verify.ps1 cargo test --no-default-features --features http --test http --test http_tls --test http_global
+.\scripts\docker-verify.ps1 cargo test --no-default-features --features sqlx-sqlite --test sqlx
+
+# 仅清理本脚本创建的缓存卷（不影响其他 Docker 容器与卷）
+.\scripts\docker-verify.ps1 clean-cache
+```
+
+可选前置参数：`-Toolchain stable|msrv`、`-RustImage <image>`、`-Rebuild`（重建镜像）、
+`-Isolated`（不复用 work 卷，使用一次性容器临时目录）、`-Jobs <N>`、`-TestThreads <N>`。
+默认使用 Docker 自身网络配置，不注入宿主机代理环境变量；PowerShell 中直接透传包含 `--` 的
+`cargo` 参数时，为避免 pwsh 吞掉第一个 `--`，可写成 `'--'` 或优先使用 `matrix` / `docs-examples`
+等内置子命令。
+
 ## GitHub Actions CI
 
 [CI 工作流](../.github/workflows/ci.yml) 在 push、pull request 和手动触发时运行；同一 PR 或分支有
@@ -311,6 +369,9 @@ git diff --check
 
 - `tests/**`
 - `config/**`
+- `docker/**`
+- `scripts/**`
+- `.dockerignore`
 - `AGENTS.md`
 - `docs/architecture.md`
 - `docs/develop.md`

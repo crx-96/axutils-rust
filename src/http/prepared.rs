@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use url::Url;
 
+use super::DeduplicationPolicy;
 use super::headers::HttpHeaders;
 use super::request::{HttpMethod, HttpRequest};
 use super::retry::RetryPolicy;
-use super::DeduplicationPolicy;
 use super::{HttpClient, HttpError, HttpTransportErrorKind};
 
 /// 已完成本地校验、可交给传输层执行的请求。

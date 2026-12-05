@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::de::{self, DeserializeSeed, Deserializer as _, MapAccess, SeqAccess, Visitor};
-use serde_json::{value::RawValue, Deserializer as JsonDeserializer};
+use serde_json::{Deserializer as JsonDeserializer, value::RawValue};
 
 use super::config::{JwtValidation, MAX_ALLOWLIST_ITEMS, MAX_CLAIM_STRING_BYTES};
-use super::{header, JwtError};
+use super::{JwtError, header};
 
 /// Base64URL 解码后的 claims 字节上限。
 pub(crate) const MAX_CLAIMS_BYTES: usize = 32 * 1024;

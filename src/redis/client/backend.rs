@@ -2,13 +2,13 @@
 
 use std::{fmt, sync::Arc};
 
+use ::redis::Client as UpstreamClient;
 #[cfg(feature = "redis-async")]
 use ::redis::aio::{ConnectionManager, MultiplexedConnection};
 #[cfg(feature = "redis-cluster")]
 use ::redis::cluster::ClusterClient;
 #[cfg(feature = "redis-cluster-async")]
 use ::redis::cluster_async::ClusterConnection as AsyncClusterConnection;
-use ::redis::Client as UpstreamClient;
 use r2d2::Pool;
 #[cfg(feature = "redis-async")]
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
@@ -18,12 +18,12 @@ use crate::redis::{RedisConfig, RedisError};
 mod pool;
 #[cfg(feature = "redis-async")]
 pub(super) use pool::should_discard_multiplexed_transaction_connection;
-pub(super) use pool::{
-    pool_error, should_discard_connection, should_discard_transaction_connection,
-};
 #[cfg(feature = "redis-cluster")]
 use pool::{ClusterManager, ClusterPool};
 use pool::{SingleManager, SinglePool};
+pub(super) use pool::{
+    pool_error, should_discard_connection, should_discard_transaction_connection,
+};
 
 #[cfg(test)]
 mod fake;

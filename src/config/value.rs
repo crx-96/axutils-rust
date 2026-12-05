@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 mod de;
 
-pub(super) use de::{classify_marker, duplicate_key_error_for_deserializer, ErrorMarker};
+pub(super) use de::{ErrorMarker, classify_marker, duplicate_key_error_for_deserializer};
 
 /// 配置文件解析后的无类型值树。
 ///

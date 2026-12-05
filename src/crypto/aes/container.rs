@@ -4,7 +4,7 @@ use ::zeroize::Zeroize;
 
 use crate::crypto::CryptoError;
 
-use super::{cbc, gcm, random, AesKey, AesMode};
+use super::{AesKey, AesMode, cbc, gcm, random};
 
 /// 使用系统随机 IV/nonce 加密，返回带前缀的容器。
 pub(crate) fn encrypt(

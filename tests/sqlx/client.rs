@@ -45,18 +45,15 @@ fn remote_scheme_construction_is_offline_and_redacted() {
             "postgresql://user:secret@example.invalid/db?sslmode=disable",
             "PostgreSql",
         ),
-        (
-            "mysql://user:secret@example.invalid/db",
-            "MySql",
-        ),
-        (
-            "mariadb://user:secret@example.invalid/db",
-            "MySql",
-        ),
+        ("mysql://user:secret@example.invalid/db", "MySql"),
+        ("mariadb://user:secret@example.invalid/db", "MySql"),
     ] {
         let config = SqlxConfig::new(url).expect("supported URL scheme should parse locally");
         let debug = format!("{config:?}");
-        assert!(debug.contains(driver), "Debug should identify the driver: {debug}");
+        assert!(
+            debug.contains(driver),
+            "Debug should identify the driver: {debug}"
+        );
         assert!(!debug.contains(url));
         for secret in ["user", "secret", "example.invalid", "hidden-query"] {
             assert!(!debug.contains(secret), "Debug leaked `{secret}`: {debug}");
@@ -104,16 +101,22 @@ async fn client_covers_query_families_limits_errors_and_close() {
         .unwrap();
     assert_eq!(mapped, (1, "one".to_owned()));
 
-    assert!(client
-        .fetch_optional_as_async::<(i64,)>(client.query_as("SELECT id FROM items WHERE id = 99"))
-        .await
-        .unwrap()
-        .is_none());
-    assert!(client
-        .fetch_optional_async(client.query("SELECT id FROM items WHERE id = 99"))
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        client
+            .fetch_optional_as_async::<(i64,)>(
+                client.query_as("SELECT id FROM items WHERE id = 99")
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        client
+            .fetch_optional_async(client.query("SELECT id FROM items WHERE id = 99"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         client
             .fetch_one_async(client.query("SELECT id FROM items WHERE id = 99"))

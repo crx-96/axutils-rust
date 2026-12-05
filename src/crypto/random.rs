@@ -1,6 +1,6 @@
 //! 系统安全随机生成；缓冲区和随机源失败均以脱敏错误传播。
 
-use super::{facade::CryptoUtils, hex, CryptoError};
+use super::{CryptoError, facade::CryptoUtils, hex};
 
 /// 数字拒绝采样每次读取的最大字节数；限制临时栈空间，不限制业务输出长度。
 const DIGIT_BATCH_SIZE: usize = 64;

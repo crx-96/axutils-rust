@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::validation;
-use super::{RedisConfig, MAX_POOL_SIZE};
+use super::{MAX_POOL_SIZE, RedisConfig};
 use crate::redis::RedisError;
 
 impl RedisConfig {

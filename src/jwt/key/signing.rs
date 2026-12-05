@@ -5,8 +5,8 @@ use jsonwebtoken::EncodingKey;
 use super::{
     super::{EcCurve, JwtError, KeyFamily},
     shared::{
-        ec_curve_from_private_der, map_backend_key_error, rsa_der_kind, rsa_modulus_bits,
-        validate_key_size, validate_pem_label, RsaDerKind, MAX_HMAC_SECRET_BYTES,
+        MAX_HMAC_SECRET_BYTES, RsaDerKind, ec_curve_from_private_der, map_backend_key_error,
+        rsa_der_kind, rsa_modulus_bits, validate_key_size, validate_pem_label,
     },
 };
 

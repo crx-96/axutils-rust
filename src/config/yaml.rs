@@ -7,12 +7,12 @@
 
 use serde::de::DeserializeOwned;
 use serde_saphyr::{
-    self as yaml, budget::BudgetBreach, granit_parser::ErrorKind, options::DuplicateKeyPolicy,
-    Budget, Error as YamlError, ExternalMessageSource, Options,
+    self as yaml, Budget, Error as YamlError, ExternalMessageSource, Options, budget::BudgetBreach,
+    granit_parser::ErrorKind, options::DuplicateKeyPolicy,
 };
 
 use super::value as config_value;
-use super::{error::ConfigError, value::ErrorMarker, ConfigValue};
+use super::{ConfigValue, error::ConfigError, value::ErrorMarker};
 
 /// 单次解析允许回放的别名事件总数。
 const MAX_ALIAS_REPLAYED_EVENTS: usize = 1_000_000;
@@ -110,7 +110,7 @@ mod tests {
 
     use super::{self as yaml_config, MAX_ALIAS_EXPANSIONS_PER_ANCHOR};
     use crate::config::{ConfigError, ConfigFormat, ConfigLoader, ConfigValue};
-    use serde::{de::DeserializeOwned, Deserialize};
+    use serde::{Deserialize, de::DeserializeOwned};
 
     #[test]
     fn parses_typed_and_untyped_yaml() {

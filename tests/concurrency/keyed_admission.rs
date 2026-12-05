@@ -114,11 +114,13 @@ fn early_error_and_unwind_release_the_key_without_poisoning_state() {
     let admission = KeyedAdmission::new(1);
     assert_eq!(failing_operation(&admission), Err("operation failed"));
     assert!(admission.try_enter("operation").is_ok());
-    assert!(catch_unwind(|| {
-        let _permit = admission.try_enter("operation").unwrap();
-        panic!("operation panicked");
-    })
-    .is_err());
+    assert!(
+        catch_unwind(|| {
+            let _permit = admission.try_enter("operation").unwrap();
+            panic!("operation panicked");
+        })
+        .is_err()
+    );
     assert!(admission.try_enter("operation").is_ok());
 }
 

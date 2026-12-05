@@ -30,7 +30,7 @@ use axutils::sqlx::{SqlxClient, SqlxConfig, SqlxError};
     feature = "sqlx-sqlite"
 ))]
 use tokio::runtime::Builder as RuntimeBuilder;
-use tracing::{subscriber, Level};
+use tracing::{Level, subscriber};
 use tracing_subscriber::fmt::writer::MakeWriter;
 
 #[cfg(feature = "http")]
@@ -241,15 +241,19 @@ fn captures_sync_config_events_without_sensitive_context() {
             value.get("value").and_then(|value| value.as_str()),
             Some(CONFIG_SENTINEL)
         );
-        assert!(ConfigLoader::new()
-            .parse_value("{", ConfigFormat::Json)
-            .is_err());
-        assert!(ConfigLoader::new()
-            .parse::<u16>(
-                "PORT=\"${AXUTILS_LOG_OBSERVABILITY_MISSING_VARIABLE}\"",
-                ConfigFormat::Env,
-            )
-            .is_err());
+        assert!(
+            ConfigLoader::new()
+                .parse_value("{", ConfigFormat::Json)
+                .is_err()
+        );
+        assert!(
+            ConfigLoader::new()
+                .parse::<u16>(
+                    "PORT=\"${AXUTILS_LOG_OBSERVABILITY_MISSING_VARIABLE}\"",
+                    ConfigFormat::Env,
+                )
+                .is_err()
+        );
         let missing_path = unique_config_path("missing");
         let _ = std::fs::remove_file(&missing_path);
         assert!(ConfigLoader::new().load_value(missing_path).is_err());
@@ -306,9 +310,11 @@ fn info_filter_hides_success_events_but_keeps_failures() {
         ConfigLoader::new()
             .parse_value("{}", ConfigFormat::Json)
             .expect("valid JSON");
-        assert!(ConfigLoader::new()
-            .parse_value("{", ConfigFormat::Json)
-            .is_err());
+        assert!(
+            ConfigLoader::new()
+                .parse_value("{", ConfigFormat::Json)
+                .is_err()
+        );
     });
 
     let output = captured(&capture);

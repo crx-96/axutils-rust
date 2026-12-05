@@ -2,7 +2,7 @@
 
 use std::{fmt, net::IpAddr, str::FromStr, time::Duration};
 
-use lettre::{message::Mailbox, Address};
+use lettre::{Address, message::Mailbox};
 
 use super::error::EmailError;
 
@@ -307,28 +307,32 @@ mod tests {
     #[test]
     fn accepts_valid_security_modes_and_defaults() {
         assert!(config().is_ok());
-        assert!(EmailConfig::new(
-            "smtp.example.com",
-            587,
-            EmailSecurity::StartTls,
-            "sender@example.com",
-            "secret-password",
-            "sender@example.com",
-        )
-        .is_ok());
+        assert!(
+            EmailConfig::new(
+                "smtp.example.com",
+                587,
+                EmailSecurity::StartTls,
+                "sender@example.com",
+                "secret-password",
+                "sender@example.com",
+            )
+            .is_ok()
+        );
 
         let label = "a".repeat(63);
         let valid_max_host = format!("{label}.{label}.{label}.{}", "a".repeat(61));
         assert_eq!(valid_max_host.len(), 253);
-        assert!(EmailConfig::new(
-            valid_max_host,
-            465,
-            EmailSecurity::ImplicitTls,
-            "sender@example.com",
-            "secret-password",
-            "sender@example.com",
-        )
-        .is_ok());
+        assert!(
+            EmailConfig::new(
+                valid_max_host,
+                465,
+                EmailSecurity::ImplicitTls,
+                "sender@example.com",
+                "secret-password",
+                "sender@example.com",
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -477,15 +481,17 @@ mod tests {
 
         let max_username = "u".repeat(MAX_CREDENTIAL_BYTES);
         let max_password = "p".repeat(MAX_CREDENTIAL_BYTES);
-        assert!(EmailConfig::new(
-            "smtp.example.com",
-            465,
-            EmailSecurity::ImplicitTls,
-            max_username,
-            max_password,
-            "sender@example.com",
-        )
-        .is_ok());
+        assert!(
+            EmailConfig::new(
+                "smtp.example.com",
+                465,
+                EmailSecurity::ImplicitTls,
+                max_username,
+                max_password,
+                "sender@example.com",
+            )
+            .is_ok()
+        );
 
         assert!(matches!(
             EmailConfig::new(
@@ -517,10 +523,12 @@ mod tests {
 
     #[test]
     fn validates_display_name_and_timeout_boundaries() {
-        assert!(config()
-            .unwrap_or_else(|_| unreachable!())
-            .with_from_name("Axutils")
-            .is_ok());
+        assert!(
+            config()
+                .unwrap_or_else(|_| unreachable!())
+                .with_from_name("Axutils")
+                .is_ok()
+        );
         for name in [
             "",
             " Axutils",
@@ -544,19 +552,25 @@ mod tests {
                 .with_from_name(long_name),
             Err(EmailError::InvalidConfig { field: "from_name" })
         ));
-        assert!(config()
-            .unwrap_or_else(|_| unreachable!())
-            .with_from_name("x".repeat(MAX_FROM_NAME_BYTES))
-            .is_ok());
+        assert!(
+            config()
+                .unwrap_or_else(|_| unreachable!())
+                .with_from_name("x".repeat(MAX_FROM_NAME_BYTES))
+                .is_ok()
+        );
 
-        assert!(config()
-            .unwrap_or_else(|_| unreachable!())
-            .with_timeout(Duration::from_secs(1))
-            .is_ok());
-        assert!(config()
-            .unwrap_or_else(|_| unreachable!())
-            .with_timeout(Duration::from_secs(300))
-            .is_ok());
+        assert!(
+            config()
+                .unwrap_or_else(|_| unreachable!())
+                .with_timeout(Duration::from_secs(1))
+                .is_ok()
+        );
+        assert!(
+            config()
+                .unwrap_or_else(|_| unreachable!())
+                .with_timeout(Duration::from_secs(300))
+                .is_ok()
+        );
         assert!(matches!(
             config()
                 .unwrap_or_else(|_| unreachable!())

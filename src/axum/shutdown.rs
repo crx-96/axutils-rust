@@ -258,7 +258,7 @@ pub(super) async fn default_shutdown(shared: Arc<Shared>) -> Result<AxumShutdown
 #[cfg(unix)]
 /// Unix 上同时监听 Ctrl+C 和 SIGTERM，返回先到达的信号类别。
 async fn wait_os_signal() -> Result<AxumShutdownReason, AxumError> {
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate()).map_err(AxumError::Signal)?;
     tokio::select! {
         result = signal::ctrl_c() => { result.map_err(AxumError::Signal)?; Ok(AxumShutdownReason::CtrlC) },
@@ -274,17 +274,17 @@ async fn wait_os_signal() -> Result<AxumShutdownReason, AxumError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{coordinated_custom_shutdown, ActiveGuard};
+    use super::{ActiveGuard, coordinated_custom_shutdown};
     use crate::axum::{
-        shutdown::{Phase, Shared},
         AxumShutdownReason,
+        shutdown::{Phase, Shared},
     };
     use std::{
         future::Future,
         pin::Pin,
         sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         },
         task::{Context, Poll},
         time::Duration,

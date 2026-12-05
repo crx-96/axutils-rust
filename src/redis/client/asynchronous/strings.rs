@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::super::super::{
     codec, commands,

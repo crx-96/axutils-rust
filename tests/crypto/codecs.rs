@@ -262,14 +262,18 @@ fn error_display_and_debug_never_echo_sentinel_secrets() {
     let err = cipher.decrypt(&tampered).unwrap_err();
     let rendered_display = format!("{err}");
     let rendered_debug = format!("{err:?}");
-    assert!(!rendered_display
-        .as_bytes()
-        .windows(SENTINEL_PLAINTEXT.len())
-        .any(|w| w == SENTINEL_PLAINTEXT));
-    assert!(!rendered_debug
-        .as_bytes()
-        .windows(SENTINEL_PLAINTEXT.len())
-        .any(|w| w == SENTINEL_PLAINTEXT));
+    assert!(
+        !rendered_display
+            .as_bytes()
+            .windows(SENTINEL_PLAINTEXT.len())
+            .any(|w| w == SENTINEL_PLAINTEXT)
+    );
+    assert!(
+        !rendered_debug
+            .as_bytes()
+            .windows(SENTINEL_PLAINTEXT.len())
+            .any(|w| w == SENTINEL_PLAINTEXT)
+    );
 
     let bad_hex_err = CryptoUtils::hex_decode("zz").unwrap_err();
     assert!(!format!("{bad_hex_err}").contains("SENTINEL"));

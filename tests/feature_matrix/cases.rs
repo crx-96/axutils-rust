@@ -1,9 +1,9 @@
 use super::{
     dependencies,
     support::{
-        self, run_fixture_cases,
+        self,
         ExpectedDiagnostic::{self, AtPath, Import, Member},
-        FixtureCase,
+        FixtureCase, run_fixture_cases,
     },
 };
 

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use ::redis::{
-    aio::{ConnectionManager, ConnectionManagerConfig},
     AsyncConnectionConfig, Client as UpstreamClient,
+    aio::{ConnectionManager, ConnectionManagerConfig},
 };
 #[cfg(feature = "redis-cluster-async")]
 use ::redis::{cluster::ClusterConfig, cluster_async::ClusterConnection};

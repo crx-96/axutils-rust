@@ -7,9 +7,9 @@ use std::time::Instant;
 #[cfg(feature = "http-async")]
 use tokio::{sync::Notify, time as tokio_time};
 
+use super::DeduplicationPolicy;
 use super::headers::HeaderEntry;
 use super::request::HttpMethod;
-use super::DeduplicationPolicy;
 use super::{HttpError, HttpResponse, RetryPolicy};
 
 /// 单个合并键允许复制的 header 名和值总字节数。

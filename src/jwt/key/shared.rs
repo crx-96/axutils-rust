@@ -214,7 +214,7 @@ fn der_length(input: &[u8]) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ec_curve_from_private_der, EcCurve};
+    use super::{EcCurve, ec_curve_from_private_der};
 
     fn private_key_envelope() -> Vec<u8> {
         vec![

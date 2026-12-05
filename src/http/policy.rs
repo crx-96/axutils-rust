@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "http-async")]
 use super::coalesce::AsyncFlight;
 use super::coalesce::{
-    RequestKey, SyncFlight, MAX_COALESCE_KEY_BODY_BYTES, MAX_COALESCE_KEY_HEADERS_BYTES,
+    MAX_COALESCE_KEY_BODY_BYTES, MAX_COALESCE_KEY_HEADERS_BYTES, RequestKey, SyncFlight,
 };
-use super::prepared::{transport_error, PreparedRequest};
+use super::prepared::{PreparedRequest, transport_error};
 use super::{HttpClient, HttpError, HttpMethod, HttpResponse, HttpTransportErrorKind};
 
 /// 返回本次调用在总 deadline 前仍可使用的传输时间。

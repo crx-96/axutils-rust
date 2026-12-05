@@ -7,11 +7,11 @@ use std::path::Path;
 
 #[cfg(feature = "fs-async")]
 use super::super::{
-    ops, transfer, FsAsyncChunkProcessor, FsError, FsTransferError, FsTransferOptions,
-    FsTransferStats,
+    FsAsyncChunkProcessor, FsError, FsTransferError, FsTransferOptions, FsTransferStats, ops,
+    transfer,
 };
 #[cfg(feature = "fs-temp-async")]
-use super::super::{temp, FsAsyncTempDir, FsAsyncTempFile, FsTempConfig, FsTempError};
+use super::super::{FsAsyncTempDir, FsAsyncTempFile, FsTempConfig, FsTempError, temp};
 use super::FsUtils;
 
 impl FsUtils {
@@ -111,8 +111,8 @@ impl FsUtils {
     ///     Ok(())
     /// }
     /// ```
-    pub fn create_temp_file_async(
-    ) -> impl Future<Output = Result<FsAsyncTempFile, FsTempError>> + 'static {
+    pub fn create_temp_file_async()
+    -> impl Future<Output = Result<FsAsyncTempFile, FsTempError>> + 'static {
         temp::create_temp_file_async(FsTempConfig::default())
     }
 
@@ -133,8 +133,8 @@ impl FsUtils {
     ///     Ok(())
     /// }
     /// ```
-    pub fn create_temp_dir_async(
-    ) -> impl Future<Output = Result<FsAsyncTempDir, FsTempError>> + 'static {
+    pub fn create_temp_dir_async()
+    -> impl Future<Output = Result<FsAsyncTempDir, FsTempError>> + 'static {
         temp::create_temp_dir_async(FsTempConfig::default())
     }
 }

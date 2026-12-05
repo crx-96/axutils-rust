@@ -7,7 +7,7 @@ use std::{fmt, time::Duration};
 use super::super::{client::RedisClient, error::RedisError};
 #[cfg(feature = "redis-async")]
 use super::common::{
-    finish_release, finish_renew, lock_ttl_duration, lock_ttl_millis, TOKEN_BYTES,
+    TOKEN_BYTES, finish_release, finish_renew, lock_ttl_duration, lock_ttl_millis,
 };
 
 #[cfg(feature = "redis-async")]

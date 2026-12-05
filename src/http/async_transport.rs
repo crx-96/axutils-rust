@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::{
-    header::{HeaderName, HeaderValue},
     Method as AsyncMethod,
+    header::{HeaderName, HeaderValue},
 };
 use tokio::runtime::Handle;
 use tokio::time;

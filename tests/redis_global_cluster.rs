@@ -6,7 +6,7 @@ use std::time::Duration;
 
 #[path = "support/redis_server.rs"]
 mod redis_server;
-use redis_server::{test_config, RedisTestServer};
+use redis_server::{RedisTestServer, test_config};
 
 #[test]
 fn cluster_init_checks_connectivity_before_installing_the_global_client() {

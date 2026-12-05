@@ -2,11 +2,11 @@ use super::TokioError;
 use ::tokio::{runtime::Handle, task::JoinHandle};
 use ::tokio_util::{
     sync::CancellationToken,
-    task::{task_tracker::TaskTrackerToken, TaskTracker},
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
 };
 use futures_timer::Delay;
 use std::{
-    future::{poll_fn, Future},
+    future::{Future, poll_fn},
     pin::pin,
     sync::{Arc, Mutex},
     task::Poll,

@@ -1,4 +1,4 @@
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::super::super::{commands, error::RedisError};
 use super::super::{backend::RedisClient, decode, input};

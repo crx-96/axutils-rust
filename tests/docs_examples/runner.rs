@@ -716,7 +716,7 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        bin_name, redact_diagnostic, referenced_cfg_features, validate_cfg_features, CompileCase,
+        CompileCase, bin_name, redact_diagnostic, referenced_cfg_features, validate_cfg_features,
     };
 
     #[test]

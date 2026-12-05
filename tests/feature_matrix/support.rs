@@ -6,8 +6,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -463,12 +463,14 @@ pub(super) fn prefetch_trees(requests: &[(&str, &str, Option<&str>)]) {
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             let next_index = &next_index;
-            handles.push(scope.spawn(move || loop {
-                let index = next_index.fetch_add(1, Ordering::Relaxed);
-                let Some(&(features, edges, invert)) = requests.get(index) else {
-                    break;
-                };
-                let _ = tree_with(features, edges, invert);
+            handles.push(scope.spawn(move || {
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(features, edges, invert)) = requests.get(index) else {
+                        break;
+                    };
+                    let _ = tree_with(features, edges, invert);
+                }
             }));
         }
         for handle in handles {

@@ -4,9 +4,11 @@ use std::error::Error;
 
 #[test]
 fn zero_lengths_never_touch_source() {
-    assert!(bytes_with(0, |_| panic!("source accessed"))
-        .unwrap()
-        .is_empty());
+    assert!(
+        bytes_with(0, |_| panic!("source accessed"))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(digits_with(0, |_| panic!("source accessed")).unwrap(), "");
     assert_eq!(hex_with(0, |_| panic!("source accessed")).unwrap(), "");
 }

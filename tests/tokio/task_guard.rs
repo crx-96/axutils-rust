@@ -1,7 +1,7 @@
 use axutils::tokio::TokioTaskGuard;
 use std::{
     future::pending,
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 use tokio::{
@@ -35,10 +35,12 @@ async fn only_the_last_arc_owner_requests_abort_and_drop_does_not_wait() {
     drop(last_owner);
     assert!(!completion.is_finished());
     assert!(matches!(released.try_recv(), Err(TryRecvError::Empty)));
-    assert!(timeout(Duration::from_secs(2), released)
-        .await
-        .unwrap()
-        .is_err());
+    assert!(
+        timeout(Duration::from_secs(2), released)
+            .await
+            .unwrap()
+            .is_err()
+    );
     assert!(completion.is_finished());
 }
 
@@ -63,10 +65,12 @@ async fn finished_state_observes_natural_completion_with_generic_output() {
     assert!(format!("{guard:?}").contains("is_finished: true"));
     assert!(matches!(released.try_recv(), Err(TryRecvError::Empty)));
     drop(guard);
-    assert!(timeout(Duration::from_secs(2), released)
-        .await
-        .unwrap()
-        .is_err());
+    assert!(
+        timeout(Duration::from_secs(2), released)
+            .await
+            .unwrap()
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -101,8 +105,10 @@ async fn started_blocking_closure_finishes_only_after_its_own_release() {
     })
     .await
     .unwrap();
-    assert!(timeout(Duration::from_secs(2), output_released)
-        .await
-        .unwrap()
-        .is_err());
+    assert!(
+        timeout(Duration::from_secs(2), output_released)
+            .await
+            .unwrap()
+            .is_err()
+    );
 }

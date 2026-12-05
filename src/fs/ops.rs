@@ -138,7 +138,7 @@ fn validate_copy_paths(source: &Path, destination: &Path) -> Result<(), FsError>
 
 #[cfg(test)]
 mod tests {
-    use super::{read_budget, validate_max_entries, FsError};
+    use super::{FsError, read_budget, validate_max_entries};
 
     #[test]
     fn validates_limits_without_io() {

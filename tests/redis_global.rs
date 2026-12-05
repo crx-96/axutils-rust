@@ -5,7 +5,7 @@ use axutils::utils::RedisUtils;
 
 #[path = "support/redis_server.rs"]
 mod redis_server;
-use redis_server::{test_config, RedisTestServer};
+use redis_server::{RedisTestServer, test_config};
 
 #[test]
 fn global_entry_reports_state_without_exposing_a_client() {
@@ -52,12 +52,14 @@ fn global_entry_reports_state_without_exposing_a_client() {
             Err(RedisError::Transport(expected))
         );
         assert!(!RedisUtils::is_initialized());
-        assert!(server
-            .commands
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|name| name == "PING"));
+        assert!(
+            server
+                .commands
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|name| name == "PING")
+        );
     }
 
     let rejected = RedisTestServer::start(|command| {
@@ -113,12 +115,14 @@ fn global_entry_reports_state_without_exposing_a_client() {
         7
     );
     assert!(RedisUtils::is_initialized());
-    assert!(server
-        .commands
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|name| name == "PING"));
+    assert!(
+        server
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "PING")
+    );
     let unused = RedisTestServer::start(|_| panic!("重复初始化不应连接新目标"));
     assert!(matches!(
         RedisUtils::init(test_config(&format!("redis://{}/0", unused.address))),

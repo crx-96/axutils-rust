@@ -1,6 +1,6 @@
+use super::RedisClient;
 #[cfg(feature = "redis-async")]
 use super::backend::should_discard_multiplexed_transaction_connection;
-use super::RedisClient;
 use super::{
     backend::{should_discard_connection, should_discard_transaction_connection},
     decode::{check_hash_entries, check_optional_values, decode_collection},
@@ -48,9 +48,11 @@ fn cluster_multi_key_input_preserves_tags_values_and_validation_priority() {
         collect_keys(keys, &config).unwrap(),
         keys.map(<[u8]>::to_vec)
     );
-    assert!(collect_keys(std::iter::empty::<&str>(), &config)
-        .unwrap()
-        .is_empty());
+    assert!(
+        collect_keys(std::iter::empty::<&str>(), &config)
+            .unwrap()
+            .is_empty()
+    );
     assert!(collect_keys(["one"], &config).is_ok());
     assert_eq!(
         collect_raw_pairs([("{same}:a", "{first}"), ("{same}:b", "{second}")], &config).unwrap(),
@@ -186,10 +188,12 @@ fn hgetall_maps_resp2_and_resp3_in_wire_order() {
         );
     }
     for empty in [b"*0\r\n", b"%0\r\n"] {
-        assert!(hash_reply_client(empty)
-            .hgetall_bytes("k")
-            .unwrap()
-            .is_empty());
+        assert!(
+            hash_reply_client(empty)
+                .hgetall_bytes("k")
+                .unwrap()
+                .is_empty()
+        );
     }
     assert_eq!(
         hash_reply_client(b"*1\r\n$1\r\nf\r\n").hgetall_bytes("k"),

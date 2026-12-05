@@ -5,13 +5,13 @@ use axutils::utils::RedisUtils;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::{
-    sync::{oneshot, Barrier},
+    sync::{Barrier, oneshot},
     time as tokio_time,
 };
 
 #[path = "support/redis_server.rs"]
 mod redis_server;
-use redis_server::{test_config, RedisTestServer};
+use redis_server::{RedisTestServer, test_config};
 
 #[tokio::test]
 async fn concurrent_first_commands_share_failure_and_later_commands_can_retry() {
@@ -44,12 +44,14 @@ async fn concurrent_first_commands_share_failure_and_later_commands_can_retry() 
         RedisTransportErrorKind::Authentication,
     ));
     assert_eq!(first.await, rejected);
-    assert!(!server
-        .commands
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|cmd| cmd == "PING"));
+    assert!(
+        !server
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd == "PING")
+    );
 
     accepting.store(true, Ordering::Release);
     // 故意延迟旧等待者，使新一轮在它取走失败之前就完成。

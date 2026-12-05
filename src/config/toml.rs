@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::de::DeserializeOwned;
 use toml::de::{DeTable, DeValue, Error as TomlError};
 
-use super::{error as config_error, ConfigError, ConfigValue};
+use super::{ConfigError, ConfigValue, error as config_error};
 
 /// 先完成 TOML 语法校验，再按真实节点类型转换无类型值并施加容器深度预算。
 ///

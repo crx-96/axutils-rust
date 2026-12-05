@@ -332,11 +332,13 @@ fn url_entry_points_reject_empty_userinfo_before_normalization() {
         "https://example.com/?email=user@example.com",
     ] {
         assert!(HttpRequest::new(HttpMethod::Get, url).is_ok());
-        assert!(HttpRequest::builder()
-            .method(HttpMethod::Get)
-            .url(url)
-            .build()
-            .is_ok());
+        assert!(
+            HttpRequest::builder()
+                .method(HttpMethod::Get)
+                .url(url)
+                .build()
+                .is_ok()
+        );
         assert!(HttpConfig::builder().base_url(url).is_ok());
     }
     assert!(HttpRequest::new(HttpMethod::Get, "@me").is_ok());

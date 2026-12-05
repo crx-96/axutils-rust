@@ -8,7 +8,7 @@ mod task_guard;
 mod tasks;
 pub use config::{TokioConfig, TokioRuntimeFlavor};
 pub use error::TokioError;
-pub use shutdown::{wait_for_shutdown, TokioShutdownReason};
+pub use shutdown::{TokioShutdownReason, wait_for_shutdown};
 pub use task_guard::TokioTaskGuard;
 #[cfg(feature = "task-group")]
 pub use tasks::TokioTaskGroup;

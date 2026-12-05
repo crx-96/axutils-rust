@@ -3,9 +3,8 @@ use std::time::Duration;
 use redis_test::{MockCmd, MockRedisConnection};
 
 use super::{
-    acquire_command, finish_release, finish_renew, lock_ttl_duration, lock_ttl_millis,
-    release_command, renew_command, script_result, token, token_with_rng, RELEASE_SCRIPT,
-    RENEW_SCRIPT,
+    RELEASE_SCRIPT, RENEW_SCRIPT, acquire_command, finish_release, finish_renew, lock_ttl_duration,
+    lock_ttl_millis, release_command, renew_command, script_result, token, token_with_rng,
 };
 #[cfg(feature = "redis-async")]
 use crate::redis::RedisAsyncLockGuard;

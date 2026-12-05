@@ -2,7 +2,7 @@
 
 #[cfg(feature = "axum-tower-http")]
 use axum::http::{HeaderName, Method};
-use axum::{extract::Request, middleware, routing::get, Router};
+use axum::{Router, extract::Request, middleware, routing::get};
 #[cfg(feature = "axum-tower-http")]
 use axutils::axum::AxumTimeoutStatus;
 use axutils::axum::{AxumApp, AxumConfig, AxumError, AxumServer, AxumShutdownReason};

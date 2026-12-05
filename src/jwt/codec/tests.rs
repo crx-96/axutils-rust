@@ -3,10 +3,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use jsonwebtoken::{
     Algorithm as BackendAlgorithm, EncodingKey as BackendEncodingKey, Header as BackendHeader,
 };
-use serde::{ser::SerializeMap, Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-use super::super::claims::{preflight_claims, MAX_CLAIMS_BYTES};
+use super::super::claims::{MAX_CLAIMS_BYTES, preflight_claims};
 use super::super::{JwtAlgorithm, JwtError};
 use super::{JwtCodec, MAX_TOKEN_BYTES};
 use crate::jwt::{JwtConfig, JwtSigningKey, JwtValidation, JwtVerificationKey};
@@ -285,9 +285,11 @@ fn standard_claims_use_strict_types_and_checked_time_boundaries() {
     let at_boundary = exp_codec
         .encode(&serde_json::json!({ "exp": 1_900_000_000 - 60 }))
         .unwrap();
-    assert!(exp_codec
-        .decode_at::<serde_json::Value>(&at_boundary, 1_900_000_000)
-        .is_ok());
+    assert!(
+        exp_codec
+            .decode_at::<serde_json::Value>(&at_boundary, 1_900_000_000)
+            .is_ok()
+    );
     let past_boundary = exp_codec
         .encode(&serde_json::json!({ "exp": 1_900_000_000 - 61 }))
         .unwrap();
@@ -312,9 +314,11 @@ fn standard_claims_use_strict_types_and_checked_time_boundaries() {
     let nbf_at_boundary = nbf_codec
         .encode(&serde_json::json!({ "nbf": 1_900_000_000 + 60 }))
         .unwrap();
-    assert!(nbf_codec
-        .decode_at::<serde_json::Value>(&nbf_at_boundary, 1_900_000_000)
-        .is_ok());
+    assert!(
+        nbf_codec
+            .decode_at::<serde_json::Value>(&nbf_at_boundary, 1_900_000_000)
+            .is_ok()
+    );
     let nbf_outside = nbf_codec
         .encode(&serde_json::json!({ "nbf": 1_900_000_000 + 61 }))
         .unwrap();
@@ -385,9 +389,11 @@ fn audience_issuer_and_subject_rules_are_independent() {
             "sub": "user-a"
         }))
         .unwrap();
-    assert!(configured_codec
-        .decode_at::<serde_json::Value>(&valid, 1)
-        .is_ok());
+    assert!(
+        configured_codec
+            .decode_at::<serde_json::Value>(&valid, 1)
+            .is_ok()
+    );
 
     let wrong_audience = configured_codec
         .encode(&serde_json::json!({

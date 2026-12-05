@@ -1,7 +1,7 @@
 //! Serde HTTP 便捷 API 的共享请求构造和响应解码。
 
-use serde::{de::DeserializeOwned, Serialize};
-use url::{form_urlencoded, Url};
+use serde::{Serialize, de::DeserializeOwned};
+use url::{Url, form_urlencoded};
 
 use super::super::options::HttpRequestOptions;
 use super::super::request;
@@ -123,7 +123,7 @@ pub(super) fn decode_bytes(response: HttpResponse) -> Result<Vec<u8>, HttpError>
 
 #[cfg(test)]
 mod tests {
-    use super::{build_query_request, HttpError, HttpMethod, HttpRequest};
+    use super::{HttpError, HttpMethod, HttpRequest, build_query_request};
 
     #[test]
     fn regression_query_shortcuts_reject_raw_input_before_normalization() {

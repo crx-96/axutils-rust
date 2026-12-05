@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use url::Url;
 
-use super::headers::HttpHeaders;
-use super::retry::RetryPolicy;
 use super::DeduplicationPolicy;
 use super::HttpError;
+use super::headers::HttpHeaders;
+use super::retry::RetryPolicy;
 
 /// 原始 URL 输入与最终规范化绝对 URL 各自的字节上限。
 const MAX_URL_BYTES: usize = 8 * 1024;

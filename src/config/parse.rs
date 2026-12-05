@@ -14,7 +14,7 @@ use super::ini;
 use super::toml;
 #[cfg(feature = "config-yaml")]
 use super::yaml;
-use super::{de, env, json, ConfigError, ConfigFormat, ConfigLoader, ConfigValue};
+use super::{ConfigError, ConfigFormat, ConfigLoader, ConfigValue, de, env, json};
 
 pub(super) fn parse_value(
     loader: &ConfigLoader,

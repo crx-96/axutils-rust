@@ -4,7 +4,7 @@ use std::{fmt, time::Duration};
 
 use super::super::{client::RedisClient, error::RedisError};
 use super::common::{
-    finish_release, finish_renew, lock_ttl_duration, lock_ttl_millis, TOKEN_BYTES,
+    TOKEN_BYTES, finish_release, finish_renew, lock_ttl_duration, lock_ttl_millis,
 };
 
 /// 同步 Redis 单键租约锁 guard。

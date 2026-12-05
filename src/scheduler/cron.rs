@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeDelta, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use croner::{
-    parser::{CronParser, Seconds, Year},
     Cron,
+    parser::{CronParser, Seconds, Year},
 };
 
 use super::SchedulerError;
@@ -355,9 +355,11 @@ mod tests {
                 .unwrap(),
             Duration::from_millis(500)
         );
-        assert!(schedule
-            .delay_from(UNIX_EPOCH - Duration::from_secs(1))
-            .is_err());
+        assert!(
+            schedule
+                .delay_from(UNIX_EPOCH - Duration::from_secs(1))
+                .is_err()
+        );
     }
 
     #[test]

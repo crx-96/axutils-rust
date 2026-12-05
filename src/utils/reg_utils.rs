@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 #[cfg(feature = "phone-validation")]
-use libphonenumber::{self as phone, metadata::DATABASE, Type};
+use libphonenumber::{self as phone, Type, metadata::DATABASE};
 
 const EMAIL_PATTERN: &str = r"^[^\s@.]+(?:\.[^\s@.]+)*@[^\s@.]+(?:\.[^\s@.]+)+$";
 const EMAIL_STRICT_LOCAL_PATTERN: &str =
@@ -206,7 +206,7 @@ fn is_strict_email_domain_label(label: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{RegUtils, EMAIL_MAX_LENGTH};
+    use super::{EMAIL_MAX_LENGTH, RegUtils};
 
     #[test]
     fn accepts_common_email_addresses() {

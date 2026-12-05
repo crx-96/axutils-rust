@@ -1,7 +1,7 @@
 //! 异步 Serde HTTP 便捷方法。
 
 #[cfg(feature = "http-async")]
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 
 #[cfg(feature = "http-async")]
 use super::super::options::HttpRequestOptions;

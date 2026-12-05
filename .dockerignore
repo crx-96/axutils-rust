@@ -1,0 +1,4 @@
+# 仅将验证镜像构建所需的入口脚本送入 Docker build context，
+# 避免上传宿主机 target/、.git/、.codegraph/ 与本地配置目录。
+*
+!docker/verify-entrypoint.sh

@@ -184,7 +184,7 @@ fn parse_line(line: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_line, parse_live_config, parse_security, LiveConfig, LiveConfigError};
+    use super::{LiveConfig, LiveConfigError, parse_line, parse_live_config, parse_security};
     use axutils::email::EmailSecurity;
 
     const VALID_CONFIG: &str = r#"

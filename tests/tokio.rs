@@ -46,31 +46,45 @@ fn public_paths_and_config_boundaries_are_stable() {
     assert!(TokioConfig::new().with_worker_threads(Some(1_025)).is_err());
     assert!(TokioConfig::new().with_max_blocking_threads(4_096).is_ok());
     assert!(TokioConfig::new().with_max_blocking_threads(4_097).is_err());
-    assert!(TokioConfig::new()
-        .with_thread_name(Some("a".repeat(64)))
-        .is_ok());
-    assert!(TokioConfig::new()
-        .with_thread_name(Some(String::new()))
-        .is_err());
-    assert!(TokioConfig::new()
-        .with_thread_name(Some("a\0b".into()))
-        .is_err());
-    assert!(TokioConfig::new()
-        .with_shutdown_timeout(Duration::from_secs(300))
-        .is_ok());
-    assert!(TokioConfig::new()
-        .with_shutdown_timeout(Duration::from_secs(301))
-        .is_err());
-    assert!(TokioConfig::new()
-        .with_flavor(TokioRuntimeFlavor::CurrentThread)
-        .builder()
-        .is_ok());
-    assert!(TokioConfig::new()
-        .with_flavor(TokioRuntimeFlavor::CurrentThread)
-        .with_worker_threads(Some(1))
-        .unwrap()
-        .builder()
-        .is_err());
+    assert!(
+        TokioConfig::new()
+            .with_thread_name(Some("a".repeat(64)))
+            .is_ok()
+    );
+    assert!(
+        TokioConfig::new()
+            .with_thread_name(Some(String::new()))
+            .is_err()
+    );
+    assert!(
+        TokioConfig::new()
+            .with_thread_name(Some("a\0b".into()))
+            .is_err()
+    );
+    assert!(
+        TokioConfig::new()
+            .with_shutdown_timeout(Duration::from_secs(300))
+            .is_ok()
+    );
+    assert!(
+        TokioConfig::new()
+            .with_shutdown_timeout(Duration::from_secs(301))
+            .is_err()
+    );
+    assert!(
+        TokioConfig::new()
+            .with_flavor(TokioRuntimeFlavor::CurrentThread)
+            .builder()
+            .is_ok()
+    );
+    assert!(
+        TokioConfig::new()
+            .with_flavor(TokioRuntimeFlavor::CurrentThread)
+            .with_worker_threads(Some(1))
+            .unwrap()
+            .builder()
+            .is_err()
+    );
 }
 
 #[cfg(unix)]

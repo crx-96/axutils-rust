@@ -7,7 +7,7 @@ use std::{
 };
 
 #[cfg(feature = "fs-async")]
-use super::super::{ops, FsError};
+use super::super::{FsError, ops};
 use super::FsUtils;
 
 impl FsUtils {

@@ -6,7 +6,7 @@ use axum::extract::MatchedPath;
 use axum::{
     extract::Request,
     http::{HeaderName, HeaderValue, Method, StatusCode},
-    middleware::{from_fn, Next},
+    middleware::{Next, from_fn},
     response::{IntoResponse, Response},
 };
 use std::{any::Any as PanicPayload, time::Duration};

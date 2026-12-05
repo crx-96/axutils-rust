@@ -12,9 +12,10 @@ fn public_system_random_outputs_have_requested_lengths_and_alphabets() {
         assert!(digits.bytes().all(|byte| byte.is_ascii_digit()));
         let hex = CryptoUtils::secure_random_hex(length).unwrap();
         assert_eq!(hex.len(), length * 2);
-        assert!(hex
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+        assert!(
+            hex.bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
         assert_eq!(CryptoUtils::hex_decode(&hex).unwrap().len(), length);
     }
 }

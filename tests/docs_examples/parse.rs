@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 
 use super::{
-    BlockMetadata, CompileMode, CompileSettings, Document, Fence, DOCUMENT_METADATA, MODULE_MAP,
+    BlockMetadata, CompileMode, CompileSettings, DOCUMENT_METADATA, Document, Fence, MODULE_MAP,
     ROOT_MANIFEST, VALID_AXUTILS_FEATURES,
 };
 

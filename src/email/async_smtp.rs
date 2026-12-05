@@ -7,13 +7,13 @@ use std::{
 };
 
 use lettre::{
+    Message,
     transport::smtp::{
         authentication::{Credentials, DEFAULT_MECHANISMS},
         client::{AsyncSmtpConnection, TlsParameters},
         commands::Noop,
         extension::ClientId,
     },
-    Message,
 };
 use tokio::{
     runtime::Handle,
@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use super::{
-    client::{require_completion, POOL_IDLE_TIMEOUT, POOL_MAX_IDLE_CONNECTIONS},
+    client::{POOL_IDLE_TIMEOUT, POOL_MAX_IDLE_CONNECTIONS, require_completion},
     config::EmailSecurity,
     error::{EmailError, EmailTransportErrorKind},
 };

@@ -143,10 +143,12 @@ fn cluster_live_fixture_covers_routing_and_cross_slot_boundaries() {
         .try_lock(&lock_key, std::time::Duration::from_secs(10))
         .expect("cluster lock acquisition")
         .expect("cluster lock should be available");
-    assert!(client
-        .try_lock(&lock_key, std::time::Duration::from_secs(10))
-        .expect("cluster busy lock attempt")
-        .is_none());
+    assert!(
+        client
+            .try_lock(&lock_key, std::time::Duration::from_secs(10))
+            .expect("cluster busy lock attempt")
+            .is_none()
+    );
     assert!(lock.release().expect("cluster lock release"));
 
     client
@@ -192,10 +194,11 @@ async fn cluster_async_fixture_covers_routing() {
         .await
         .expect("cluster async lock acquisition")
         .expect("cluster async lock should be available");
-    assert!(lock
-        .renew(std::time::Duration::from_secs(10))
-        .await
-        .expect("cluster async lock renew"));
+    assert!(
+        lock.renew(std::time::Duration::from_secs(10))
+            .await
+            .expect("cluster async lock renew")
+    );
     assert!(lock.release().await.expect("cluster async lock release"));
     let _ = client
         .delete_async(&key)

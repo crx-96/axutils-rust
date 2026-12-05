@@ -301,10 +301,12 @@ async fn cancelled_leader_publishes_coalesced_cancellation_to_follower() {
     });
     tokio_time::sleep(Duration::from_millis(15)).await;
     leader.abort();
-    assert!(leader
-        .await
-        .expect_err("leader should be cancelled")
-        .is_cancelled());
+    assert!(
+        leader
+            .await
+            .expect_err("leader should be cancelled")
+            .is_cancelled()
+    );
     assert_eq!(
         follower
             .await

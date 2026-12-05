@@ -2,12 +2,12 @@
 
 use futures_util::StreamExt;
 use sqlx::{
+    Any, FromRow, SqlSafeStr,
     any::{AnyArguments, AnyQueryResult},
     query::{Query, QueryAs, QueryScalar},
-    Any, FromRow, SqlSafeStr,
 };
 
-use super::{ensure_runtime, SqlxClient};
+use super::{SqlxClient, ensure_runtime};
 use crate::sqlx::{SqlxError, SqlxRow};
 #[cfg(feature = "tracing")]
 use crate::telemetry::sqlx as sqlx_trace;

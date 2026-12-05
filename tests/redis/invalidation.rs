@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    sync::{atomic::AtomicUsize, atomic::Ordering, mpsc, Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicUsize, atomic::Ordering, mpsc},
     time::Duration,
 };
 
@@ -12,7 +12,7 @@ use tokio::{runtime::Builder, sync::mpsc as async_mpsc, task, time::timeout};
 
 #[path = "../support/redis_server.rs"]
 mod redis_server;
-use redis_server::{test_config, RedisTestServer};
+use redis_server::{RedisTestServer, test_config};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(3);
 

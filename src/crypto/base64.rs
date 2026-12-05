@@ -2,9 +2,8 @@
 
 use crate::crypto::CryptoError;
 use base64::{
-    self as base64_backend, alphabet,
+    self as base64_backend, DecodeError, DecodeSliceError, Engine, alphabet,
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
-    DecodeError, DecodeSliceError, Engine,
 };
 
 /// Base64 字母表选择。

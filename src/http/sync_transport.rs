@@ -6,11 +6,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ureq::{
+    Body as SyncBody, Error as SyncError, RequestExt,
     http::{
         HeaderName as SyncHeaderName, HeaderValue as SyncHeaderValue, Method as SyncMethod,
         Request as SyncRequest, Response as SyncResponse,
     },
-    Body as SyncBody, Error as SyncError, RequestExt,
 };
 use url::Url;
 

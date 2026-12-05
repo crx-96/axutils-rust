@@ -5,11 +5,13 @@ use std::panic::catch_unwind;
 fn poison_rejects_admission_but_does_not_prevent_permit_cleanup() {
     let admission = KeyedAdmission::new(1);
     let permit = admission.try_enter("held").unwrap();
-    assert!(catch_unwind(|| {
-        let _locked = admission.active.lock().unwrap();
-        panic!("poison admission state");
-    })
-    .is_err());
+    assert!(
+        catch_unwind(|| {
+            let _locked = admission.active.lock().unwrap();
+            panic!("poison admission state");
+        })
+        .is_err()
+    );
 
     assert_eq!(
         admission.try_enter("held").unwrap_err(),
