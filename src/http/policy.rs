@@ -8,6 +8,7 @@ use super::coalesce::AsyncFlight;
 use super::coalesce::{
     MAX_COALESCE_KEY_BODY_BYTES, MAX_COALESCE_KEY_HEADERS_BYTES, RequestKey, SyncFlight,
 };
+use super::headers::MAX_HEADER_BYTES;
 use super::prepared::{PreparedRequest, transport_error};
 use super::{HttpClient, HttpError, HttpMethod, HttpResponse, HttpTransportErrorKind};
 
@@ -32,38 +33,39 @@ pub(super) fn deadline_error(prepared: &PreparedRequest, attempts: u32) -> HttpE
 }
 
 impl HttpClient {
-    /// 为满足安全和容量条件的请求构造 single-flight/cache key。
-    pub(super) fn coalesce_key(&self, prepared: &PreparedRequest) -> Option<RequestKey> {
+    /// 为满足安全和容量条件的请求构造共享的 single-flight/cache key。
+    pub(super) fn coalesce_key(&self, prepared: &PreparedRequest) -> Option<Arc<RequestKey>> {
         // 默认只合并无正文的安全方法；其他请求需要请求级显式选择，不能由全局策略误启用。
-        let safe_repeatable = prepared.method.is_idempotent_safe() && prepared.body.is_none();
+        let safe_repeatable = prepared.method.is_idempotent_safe() && !prepared.has_body;
         if !prepared.deduplication_policy.is_enabled()
             || (!safe_repeatable && !prepared.deduplication_opt_in)
         {
             return None;
         }
-        // 键复制本身也有容量预算；超出预算只绕过去重，不改变请求能否执行。
-        if prepared.headers.total_bytes() > MAX_COALESCE_KEY_HEADERS_BYTES
-            || prepared
-                .body
-                .as_ref()
-                .is_some_and(|body| body.len() > MAX_COALESCE_KEY_BODY_BYTES)
+        // HttpHeaders 硬上限与合并键 header 上限对齐，编译期锁死不变量避免运行期恒假分支。
+        const { assert!(MAX_HEADER_BYTES <= MAX_COALESCE_KEY_HEADERS_BYTES) };
+        // 正文键复制仍有独立容量预算；超出预算只绕过去重，不改变请求能否执行。
+        if prepared
+            .body
+            .as_ref()
+            .is_some_and(|body| body.len() > MAX_COALESCE_KEY_BODY_BYTES)
         {
             return None;
         }
-        Some(RequestKey {
+        Some(Arc::new(RequestKey {
             method: prepared.method.clone(),
             url: prepared.url.as_str().to_owned(),
             headers: prepared.headers.entries().to_vec(),
             body: prepared.body.clone(),
             retry_policy: prepared.retry_policy.clone(),
             deduplication_policy: prepared.deduplication_policy.clone(),
-        })
+        }))
     }
 
     /// 发布同步 leader 的结果，并在满足策略时写入完成缓存。
     fn finish_sync(
         &self,
-        key: &RequestKey,
+        key: &Arc<RequestKey>,
         flight: &Arc<SyncFlight>,
         prepared: &PreparedRequest,
         result: &Result<HttpResponse, HttpError>,
@@ -71,14 +73,11 @@ impl HttpClient {
         // 同一状态锁下完成缓存写入和在途删除，使新请求不会落在两个状态之间。
         let mut state = recover_lock(&self.sync_state);
         if prepared.deduplication_policy.cache_enabled()
-            && result
-                .as_ref()
-                .ok()
-                .is_some_and(|response| cache_eligible(prepared, response))
+            && let Ok(response) = result
+            && cache_eligible(prepared, response)
         {
-            let response = result.as_ref().expect("successful response checked above");
             state.cache.insert(
-                key.clone(),
+                Arc::clone(key),
                 response.clone(),
                 Instant::now() + prepared.deduplication_policy.ttl(),
                 prepared.deduplication_policy.max_completed_entries(),
@@ -94,7 +93,7 @@ impl HttpClient {
     #[cfg(feature = "http-async")]
     fn finish_async(
         &self,
-        key: &RequestKey,
+        key: &Arc<RequestKey>,
         flight: &Arc<AsyncFlight>,
         prepared: &PreparedRequest,
         result: &Result<HttpResponse, HttpError>,
@@ -102,14 +101,11 @@ impl HttpClient {
         // 异步网络阶段不持锁；只有发布时短暂同步修改索引、缓存和完成槽。
         let mut state = recover_lock(&self.async_state);
         if prepared.deduplication_policy.cache_enabled()
-            && result
-                .as_ref()
-                .ok()
-                .is_some_and(|response| cache_eligible(prepared, response))
+            && let Ok(response) = result
+            && cache_eligible(prepared, response)
         {
-            let response = result.as_ref().expect("successful response checked above");
             state.cache.insert(
-                key.clone(),
+                Arc::clone(key),
                 response.clone(),
                 Instant::now() + prepared.deduplication_policy.ttl(),
                 prepared.deduplication_policy.max_completed_entries(),
@@ -126,8 +122,8 @@ impl HttpClient {
 pub(super) struct SyncLeaderGuard<'a> {
     /// 借用拥有 in-flight 索引和缓存的客户端。
     client: &'a HttpClient,
-    /// 本次 leader 已占用的请求键。
-    key: RequestKey,
+    /// 本次 leader 已占用的共享请求键。
+    key: Arc<RequestKey>,
     /// 所有 follower 等待的共享完成槽。
     flight: Arc<SyncFlight>,
     /// 本次 leader 独占的已验证请求，供传输与缓存策略读取。
@@ -140,7 +136,7 @@ impl<'a> SyncLeaderGuard<'a> {
     /// 接管已经登记的同步 leader，占位清理责任由返回的守卫持有。
     pub(super) fn new(
         client: &'a HttpClient,
-        key: RequestKey,
+        key: Arc<RequestKey>,
         flight: Arc<SyncFlight>,
         prepared: PreparedRequest,
     ) -> Self {
@@ -184,8 +180,8 @@ impl Drop for SyncLeaderGuard<'_> {
 pub(super) struct AsyncLeaderGuard<'a> {
     /// 借用拥有异步 in-flight 索引和缓存的客户端。
     client: &'a HttpClient,
-    /// 本次异步 leader 已占用的请求键。
-    key: RequestKey,
+    /// 本次异步 leader 已占用的共享请求键。
+    key: Arc<RequestKey>,
     /// 异步 follower 共享的完成槽。
     flight: Arc<AsyncFlight>,
     /// leader 独占的已验证请求。
@@ -199,7 +195,7 @@ impl<'a> AsyncLeaderGuard<'a> {
     /// 接管异步 leader；守卫随执行 future 一起被取消或正常完成。
     pub(super) fn new(
         client: &'a HttpClient,
-        key: RequestKey,
+        key: Arc<RequestKey>,
         flight: Arc<AsyncFlight>,
         prepared: PreparedRequest,
     ) -> Self {
@@ -243,71 +239,45 @@ impl Drop for AsyncLeaderGuard<'_> {
 pub(super) fn cache_eligible(prepared: &PreparedRequest, response: &HttpResponse) -> bool {
     // 仅缓存无正文 GET/HEAD 的成功响应，不把写请求、错误响应或任意 opt-in 直接视为可缓存。
     if !matches!(prepared.method, HttpMethod::Get | HttpMethod::Head)
-        || prepared.body.is_some()
+        || prepared.has_body
         || !response.is_success()
     {
         return false;
     }
-    // 认证、cookie、范围与条件请求有额外上下文语义，不进入完成缓存。
-    if prepared.headers.iter().any(|(name, _)| {
-        name == "authorization"
+    // 单遍扫描请求头：认证、cookie、范围、条件请求及禁止缓存指令均不进入完成缓存。
+    for (name, value) in prepared.headers.iter() {
+        if name == "authorization"
             || name == "cookie"
             || name == "range"
             || name.starts_with("if-")
             || name == "pragma"
-    }) {
-        return false;
+            || (name == "cache-control"
+                && (contains_header_token(value, b"no-store")
+                    || contains_header_token(value, b"no-cache")))
+        {
+            return false;
+        }
     }
-    if prepared.headers.iter().any(|(name, value)| {
-        name == "cache-control"
-            && (contains_header_token(value, b"no-store")
-                || contains_header_token(value, b"no-cache"))
-    }) {
-        return false;
+    // 单遍扫描响应头：尊重 Set-Cookie、Vary: * 及响应禁止缓存指令。
+    for (name, value) in response.headers().iter() {
+        if name == "set-cookie"
+            || (name == "vary" && contains_header_token(value, b"*"))
+            || (name == "cache-control"
+                && (contains_header_token(value, b"no-store")
+                    || contains_header_token(value, b"no-cache")))
+        {
+            return false;
+        }
     }
-    // 尊重响应禁止缓存指令和不可复用标记，尤其不能重复传播服务端设置的 cookie。
-    if response.headers().contains("set-cookie") {
-        return false;
-    }
-    if response
-        .headers()
-        .iter()
-        .any(|(name, value)| name == "vary" && contains_header_token(value, b"*"))
-    {
-        return false;
-    }
-    !response.headers().iter().any(|(name, value)| {
-        name == "cache-control"
-            && (contains_header_token(value, b"no-store")
-                || contains_header_token(value, b"no-cache"))
-    })
+    true
 }
 
-/// 在逗号分隔的 header 指令中查找忽略大小写的 token，忽略其可选参数与周围空白。
+/// 在逗号分隔的 header 指令中查找忽略大小写的 token，零分配忽略可选参数与周围 ASCII 空白。
 fn contains_header_token(value: &[u8], expected: &[u8]) -> bool {
     // Cache-Control 的 no-cache 可带字段参数；只比较等号之前的指令名称。
     value.split(|byte| *byte == b',').any(|part| {
-        let token = part
-            .iter()
-            .copied()
-            .map(|byte| byte.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        let end = token
-            .iter()
-            .position(|byte| *byte == b'=')
-            .unwrap_or(token.len());
-        let mut start = 0;
-        let mut stop = end;
-        while start < stop && token[start].is_ascii_whitespace() {
-            start += 1;
-        }
-        while stop > start && token[stop - 1].is_ascii_whitespace() {
-            stop -= 1;
-        }
-        token[start..stop]
-            .iter()
-            .copied()
-            .eq(expected.iter().copied())
+        let directive = part.split(|byte| *byte == b'=').next().unwrap_or(part);
+        directive.trim_ascii().eq_ignore_ascii_case(expected)
     })
 }
 

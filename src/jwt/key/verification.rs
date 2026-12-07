@@ -6,7 +6,7 @@ use super::{
     super::{EcCurve, JwtError, KeyFamily},
     shared::{
         MAX_HMAC_SECRET_BYTES, MAX_KEY_BYTES, RsaDerKind, ec_curve_from_public_point,
-        map_backend_key_error, rsa_der_kind, rsa_modulus_bits, validate_key_size,
+        inspect_rsa_der, map_backend_key_error, rsa_modulus_bits, validate_key_size,
         validate_pem_label,
     },
 };
@@ -128,13 +128,13 @@ impl JwtVerificationKey {
         let bytes = input.as_ref();
         validate_key_size(bytes, "rsa_der")?;
         let backend = DecodingKey::from_rsa_der(bytes);
-        let rsa_modulus_bits = rsa_modulus_bits(bytes);
+        let (rsa_modulus_bits, rsa_der_kind) = inspect_rsa_der(bytes);
         Ok(Self {
             family: KeyFamily::Rsa,
             backend,
             rsa_modulus_bits,
             ec_curve: None,
-            rsa_der_kind: rsa_der_kind(bytes),
+            rsa_der_kind,
         })
     }
 
@@ -278,10 +278,6 @@ impl JwtVerificationKey {
 
     pub(crate) fn ec_curve(&self) -> Option<EcCurve> {
         self.ec_curve
-    }
-
-    pub(crate) fn is_public_rsa_der(&self) -> bool {
-        self.family == KeyFamily::Rsa && self.rsa_der_kind == RsaDerKind::Public
     }
 
     /// 在 decode 的验签阶段检查公钥格式，区分配置的密钥错误和 token 签名错误。

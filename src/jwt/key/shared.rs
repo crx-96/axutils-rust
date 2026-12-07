@@ -64,6 +64,13 @@ pub(super) fn map_backend_key_error(error: &Error, kind: &'static str) -> JwtErr
     }
 }
 
+/// 计算 DER 编码正整数去除前导零后的有效位宽；全零或空切片返回 `None`。
+fn der_positive_integer_bits(bytes: &[u8]) -> Option<usize> {
+    let first_nonzero = bytes.iter().position(|byte| *byte != 0)?;
+    let significant = &bytes[first_nonzero..];
+    Some((significant.len() - 1) * 8 + (8 - significant[0].leading_zeros() as usize))
+}
+
 /// 读取 PKCS#1 公钥或私钥的有效模数位数；截断或空模数返回 `None`。
 pub(super) fn rsa_modulus_bits(bytes: &[u8]) -> Option<usize> {
     // 外层只能包含一个完整 SEQUENCE；私钥先越过版本整数，再读取模数。
@@ -77,32 +84,32 @@ pub(super) fn rsa_modulus_bits(bytes: &[u8]) -> Option<usize> {
     } else {
         first
     };
-    // 去掉 DER 正整数的前导零，按首个有效字节计算实际位宽。
-    let first_nonzero = modulus.iter().position(|byte| *byte != 0)?;
-    let significant = &modulus[first_nonzero..];
-    Some((significant.len() - 1) * 8 + (8 - significant[0].leading_zeros() as usize))
+    der_positive_integer_bits(modulus)
 }
 
-/// 区分 RSA 公私钥外形，供配置拒绝误作签名密钥的公钥；不替代后端验钥。
-pub(super) fn rsa_der_kind(bytes: &[u8]) -> RsaDerKind {
-    // 只检查完整顶层序列及最前面的整数，避免越界读取或扫描任意密钥载荷。
+/// 单遍解析 PKCS#1 RSA DER 的模数位数与公私钥外形，避免对同一密钥重复解码。
+pub(super) fn inspect_rsa_der(bytes: &[u8]) -> (Option<usize>, RsaDerKind) {
+    // 只检查完整顶层序列及最前面的两个整数，避免越界读取或扫描任意密钥载荷。
     let Some((sequence, remainder)) = read_der_value_and_rest(bytes, 0x30) else {
-        return RsaDerKind::Unknown;
+        return (None, RsaDerKind::Unknown);
     };
     if !remainder.is_empty() {
-        return RsaDerKind::Unknown;
+        return (None, RsaDerKind::Unknown);
     }
     let Some((first, rest)) = read_der_value_and_rest(sequence, 0x02) else {
-        return RsaDerKind::Unknown;
-    };
-    let Some((second, remainder)) = read_der_value_and_rest(rest, 0x02) else {
-        return RsaDerKind::Unknown;
+        return (None, RsaDerKind::Unknown);
     };
     if first.len() == 1 && (first[0] == 0 || first[0] == 1) {
-        return RsaDerKind::Private;
+        // 私钥版本标记后紧跟模数整数；缺少第二个整数则视为未知且无有效模数。
+        let Some((modulus, _)) = read_der_value_and_rest(rest, 0x02) else {
+            return (None, RsaDerKind::Unknown);
+        };
+        return (der_positive_integer_bits(modulus), RsaDerKind::Private);
     }
-    let Some(modulus_bits) = rsa_modulus_bits(bytes) else {
-        return RsaDerKind::Unknown;
+
+    let modulus_bits = der_positive_integer_bits(first);
+    let Some((second, remainder)) = read_der_value_and_rest(rest, 0x02) else {
+        return (modulus_bits, RsaDerKind::Unknown);
     };
     // 公钥必须恰有模数和指数，指数为大于 2 的奇数，模数至少 2048 位。
     let exponent = second
@@ -112,11 +119,12 @@ pub(super) fn rsa_der_kind(bytes: &[u8]) -> RsaDerKind {
     let exponent_is_usable = exponent.is_some_and(|exponent| {
         exponent.last().is_some_and(|byte| byte & 1 == 1) && (exponent.len() > 1 || exponent[0] > 2)
     }) && remainder.is_empty();
-    if modulus_bits >= 2048 && exponent_is_usable {
+    let kind = if modulus_bits.is_some_and(|bits| bits >= 2048) && exponent_is_usable {
         RsaDerKind::Public
     } else {
         RsaDerKind::Unknown
-    }
+    };
+    (modulus_bits, kind)
 }
 
 /// 从 PKCS#8 AlgorithmIdentifier 读取受支持的命名曲线，忽略私钥载荷中的相同字节。

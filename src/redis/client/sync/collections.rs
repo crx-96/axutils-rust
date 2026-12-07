@@ -16,7 +16,7 @@ impl RedisClient {
     /// let _ = RedisClient::expire::<&str>;
     /// ```
     pub fn expire<K: AsRef<[u8]>>(&self, key_value: K, ttl: Duration) -> Result<bool, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let seconds = commands::duration_seconds(ttl)?;
         let mut command = ::redis::cmd("EXPIRE");
         command.arg(key_value).arg(seconds);
@@ -36,7 +36,7 @@ impl RedisClient {
     /// let _ = RedisClient::pexpire::<&str>;
     /// ```
     pub fn pexpire<K: AsRef<[u8]>>(&self, key_value: K, ttl: Duration) -> Result<bool, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let millis = commands::duration_millis(ttl)?;
         let mut command = ::redis::cmd("PEXPIRE");
         command.arg(key_value).arg(millis);
@@ -53,7 +53,7 @@ impl RedisClient {
     /// let _ = RedisClient::persist::<&str>;
     /// ```
     pub fn persist<K: AsRef<[u8]>>(&self, key_value: K) -> Result<bool, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("PERSIST", [key_value]);
         self.execute_sync(&command)
     }
@@ -68,7 +68,7 @@ impl RedisClient {
     /// let _ = RedisClient::ttl::<&str>;
     /// ```
     pub fn ttl<K: AsRef<[u8]>>(&self, key_value: K) -> Result<i64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("TTL", [key_value]);
         self.execute_sync(&command)
     }
@@ -83,7 +83,7 @@ impl RedisClient {
     /// let _ = RedisClient::pttl::<&str>;
     /// ```
     pub fn pttl<K: AsRef<[u8]>>(&self, key_value: K) -> Result<i64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("PTTL", [key_value]);
         self.execute_sync(&command)
     }
@@ -111,7 +111,7 @@ impl RedisClient {
     /// let _ = RedisClient::incr_by::<&str>;
     /// ```
     pub fn incr_by<K: AsRef<[u8]>>(&self, key_value: K, amount: i64) -> Result<i64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let mut command = ::redis::cmd("INCRBY");
         command.arg(key_value).arg(amount);
         self.execute_sync(&command)
@@ -140,7 +140,7 @@ impl RedisClient {
     /// let _ = RedisClient::decr_by::<&str>;
     /// ```
     pub fn decr_by<K: AsRef<[u8]>>(&self, key_value: K, amount: i64) -> Result<i64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let mut command = ::redis::cmd("DECRBY");
         command.arg(key_value).arg(amount);
         self.execute_sync(&command)
@@ -160,9 +160,9 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("LPUSH", [key_value, value]);
+        let command = commands::command("LPUSH", [key_value, value.as_slice()]);
         self.execute_sync(&command)
     }
 
@@ -180,9 +180,9 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("RPUSH", [key_value, value]);
+        let command = commands::command("RPUSH", [key_value, value.as_slice()]);
         self.execute_sync(&command)
     }
 
@@ -199,7 +199,7 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Option<T>, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("LPOP", [key_value]);
         let value: Option<Vec<u8>> = self.execute_sync(&command)?;
         value
@@ -220,7 +220,7 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Option<T>, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("RPOP", [key_value]);
         let value: Option<Vec<u8>> = self.execute_sync(&command)?;
         value
@@ -243,7 +243,7 @@ impl RedisClient {
         start: isize,
         stop: isize,
     ) -> Result<Vec<T>, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         commands::check_lrange_request(start, stop, &self.inner.config)?;
         let mut command = ::redis::cmd("LRANGE");
         command.arg(key_value).arg(start).arg(stop);
@@ -265,9 +265,9 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("SADD", [key_value, value]);
+        let command = commands::command("SADD", [key_value, value.as_slice()]);
         self.execute_sync(&command)
     }
 
@@ -285,9 +285,9 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("SREM", [key_value, value]);
+        let command = commands::command("SREM", [key_value, value.as_slice()]);
         self.execute_sync(&command)
     }
 
@@ -305,9 +305,9 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<bool, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("SISMEMBER", [key_value, value]);
+        let command = commands::command("SISMEMBER", [key_value, value.as_slice()]);
         self.execute_sync(&command)
     }
 
@@ -324,7 +324,7 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Vec<T>, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("SMEMBERS", [key_value]);
         let values: Vec<Vec<u8>> = self.execute_sync(&command)?;
         decode::decode_collection(values, &self.inner.config)

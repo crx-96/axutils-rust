@@ -9,7 +9,6 @@ pub(crate) fn record_command<T>(
     connection_discarded: bool,
     started: Instant,
 ) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(_) => ::tracing::debug!(
             target: "axutils::redis",
@@ -18,7 +17,7 @@ pub(crate) fn record_command<T>(
             backend,
             outcome = "success",
             connection_discarded,
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::redis",
@@ -28,7 +27,7 @@ pub(crate) fn record_command<T>(
             outcome = "error",
             error_kind = error_kind(error),
             connection_discarded,
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }
@@ -41,7 +40,6 @@ pub(crate) fn record_connection(
     error: Option<&RedisError>,
     started: Instant,
 ) {
-    let duration_ms = super::duration_ms(started);
     match error {
         Some(error) => ::tracing::warn!(
             target: "axutils::redis",
@@ -49,14 +47,14 @@ pub(crate) fn record_connection(
             backend,
             outcome,
             error_kind = error_kind(error),
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         None => ::tracing::debug!(
             target: "axutils::redis",
             operation,
             backend,
             outcome,
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }
@@ -94,20 +92,19 @@ pub(super) fn error_kind(error: &RedisError) -> &'static str {
 }
 
 pub(crate) fn record_client_init(result: &Result<(), RedisError>, started: Instant) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(()) => ::tracing::debug!(
             target: "axutils::redis",
             operation = "client_init",
             outcome = "success",
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::redis",
             operation = "client_init",
             outcome = "error",
             error_kind = error_kind(error),
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }

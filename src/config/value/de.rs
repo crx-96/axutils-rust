@@ -28,10 +28,12 @@ const OUT_OF_RANGE_MARKER_SUFFIX: char = '\u{0}';
 /// 标记内部深度/范围错误在通用 [`serde::de::Error::custom`] 消息中携带的分类信息。
 pub(in crate::config) enum ErrorMarker<'a> {
     /// 超过深度上限。
+    #[cfg(any(feature = "config-yaml", test))]
     DepthLimitExceeded,
     /// 同一作用域内出现重复键，附带重复键名。
     DuplicateKey(&'a str),
     /// 整数超出 `i64` 可表示范围，附带触发字段的键名（可能为空）。
+    #[cfg(any(feature = "config-yaml", test))]
     ValueOutOfRange(&'a str),
     /// 不是本 crate 注入的标记，调用方应按后端自身的错误处理。
     None,
@@ -44,6 +46,7 @@ pub(in crate::config) enum ErrorMarker<'a> {
 /// 不能将这里接收的文本直接作为公开错误输出。
 pub(in crate::config) fn classify_marker(message: &str) -> ErrorMarker<'_> {
     // 深度标记没有可变载荷，可直接识别。
+    #[cfg(any(feature = "config-yaml", test))]
     if message.contains(DEPTH_MARKER) {
         return ErrorMarker::DepthLimitExceeded;
     }
@@ -63,6 +66,7 @@ pub(in crate::config) fn classify_marker(message: &str) -> ErrorMarker<'_> {
         }
     }
     // 范围错误只携带最近字段名；找不到完整标记时交回后端通用错误分类。
+    #[cfg(any(feature = "config-yaml", test))]
     if let Some(start) = message.find(OUT_OF_RANGE_MARKER_PREFIX) {
         let rest = &message[start + OUT_OF_RANGE_MARKER_PREFIX.len()..];
         if let Some(end) = rest.find(OUT_OF_RANGE_MARKER_SUFFIX) {

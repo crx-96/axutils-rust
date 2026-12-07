@@ -53,9 +53,8 @@ impl CronSchedule {
         let seconds = i64::try_from(elapsed.as_secs()).map_err(|_| SchedulerError::InvalidCron)?;
         let now_utc = DateTime::<Utc>::from_timestamp(seconds, elapsed.subsec_nanos())
             .ok_or(SchedulerError::InvalidCron)?;
-        let search_utc = now_utc
-            .with_nanosecond(0)
-            .ok_or(SchedulerError::InvalidCron)?;
+        // 减去已提取的亚秒部分回到同一整秒起点；now_utc 合法且 subsec_nanos < 1e9，必不溢出。
+        let search_utc = now_utc - TimeDelta::nanoseconds(i64::from(elapsed.subsec_nanos()));
         let search_local = search_utc.with_timezone(&self.timezone);
         let mut next_local = self
             .cron
@@ -143,13 +142,13 @@ impl CronSchedule {
     }
 }
 
-/// 在 Croner 替换名称前校验六段表达式及允许的名称，数值范围和步进由 Croner 解析。
+/// 在 Croner 替换名称前流式校验六段表达式及允许的名称，数值范围和步进由 Croner 解析。
 fn has_supported_fields(expression: &str) -> bool {
-    let fields = expression.split_whitespace().collect::<Vec<_>>();
-    if fields.len() != 6 {
-        return false;
-    }
-    fields.iter().enumerate().all(|(index, field)| {
+    let mut count = 0usize;
+    for field in expression.split_whitespace() {
+        if count >= 6 {
+            return false;
+        }
         // 单值步进保留历史写法 `5/10`，省略起点的 `/10` 仍属于无效输入。
         if field.split(',').any(|item| item.starts_with('/'))
             || field
@@ -158,17 +157,22 @@ fn has_supported_fields(expression: &str) -> bool {
         {
             return false;
         }
-        let names: &[&str] = match index {
+        let names: &[&str] = match count {
             4 => &MONTH_NAMES,
             5 => &WEEKDAY_NAMES,
             _ => &[],
         };
         // 列表、范围和步进分隔符界定完整名称，避免 JANFEB 被上游连续替换成 12。
-        field.split([',', '-', '/']).all(|token| {
+        let valid_tokens = field.split([',', '-', '/']).all(|token| {
             !token.bytes().any(|byte| byte.is_ascii_alphabetic())
                 || names.iter().any(|name| token.eq_ignore_ascii_case(name))
-        })
-    })
+        });
+        if !valid_tokens {
+            return false;
+        }
+        count += 1;
+    }
+    count == 6
 }
 
 #[cfg(test)]

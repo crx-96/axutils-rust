@@ -123,26 +123,64 @@ pub struct HttpRequest {
 
 /// 请求地址的已解析状态；相对地址需要在 execute 时结合客户端配置解析。
 #[derive(Clone)]
-enum RequestTarget {
+pub(super) enum RequestTarget {
     /// 已校验的完整 HTTP(S) URL。
     Absolute(Url),
     /// 已检查原始大小与控制字符、等待基地址解析的文本。
     Relative(String),
 }
 
+/// 消费 [`HttpRequest`] 后解构出的全部拥有型字段，供请求准备阶段零克隆移交。
+pub(super) struct HttpRequestParts {
+    /// 已验证的绝对地址或相对地址。
+    pub(super) target: RequestTarget,
+    /// HTTP 请求方法。
+    pub(super) method: HttpMethod,
+    /// 仅本请求的有界 header 集合。
+    pub(super) headers: HttpHeaders,
+    /// 可选请求体。
+    pub(super) body: Option<Vec<u8>>,
+    /// 可选请求级总时间预算。
+    pub(super) timeout: Option<Duration>,
+    /// 可选请求级重试策略。
+    pub(super) retry_policy: Option<RetryPolicy>,
+    /// 可选请求级去重策略。
+    pub(super) deduplication_policy: Option<DeduplicationPolicy>,
+}
+
 impl HttpRequest {
     /// 使用方法和 URL 创建请求。
     pub fn new(method: HttpMethod, url: impl AsRef<str>) -> Result<Self, HttpError> {
         // 地址在构造时检查，默认不携带正文或请求级策略覆盖。
-        Ok(Self {
-            target: parse_target(url.as_ref())?,
+        Ok(Self::from_target(method, parse_target(url.as_ref())?))
+    }
+
+    /// 由已完成校验的目标地址直接构造请求，避免便捷入口二次解析 URL。
+    pub(super) fn from_target(method: HttpMethod, target: RequestTarget) -> Self {
+        Self {
+            target,
             method,
             headers: HttpHeaders::new(),
             body: None,
             timeout: None,
             retry_policy: None,
             deduplication_policy: None,
-        })
+        }
+    }
+
+    /// 直接移入已由 [`super::HttpRequestOptions`] 校验完成的字段，免除二次校验与克隆。
+    #[cfg(feature = "http-json")]
+    pub(super) fn set_validated_options(
+        &mut self,
+        headers: HttpHeaders,
+        timeout: Option<Duration>,
+        retry_policy: Option<RetryPolicy>,
+        deduplication_policy: Option<DeduplicationPolicy>,
+    ) {
+        self.headers = headers;
+        self.timeout = timeout;
+        self.retry_policy = retry_policy;
+        self.deduplication_policy = deduplication_policy;
     }
 
     /// 创建请求 builder。
@@ -270,9 +308,17 @@ impl HttpRequest {
         self.body.as_deref()
     }
 
-    /// 消费请求并转移正文所有权，避免请求准备阶段再复制正文。
-    pub(super) fn into_body(self) -> Option<Vec<u8>> {
-        self.body
+    /// 消费请求并解构全部字段，供请求准备阶段零克隆转移所有权。
+    pub(super) fn into_parts(self) -> HttpRequestParts {
+        HttpRequestParts {
+            target: self.target,
+            method: self.method,
+            headers: self.headers,
+            body: self.body,
+            timeout: self.timeout,
+            retry_policy: self.retry_policy,
+            deduplication_policy: self.deduplication_policy,
+        }
     }
 
     /// 返回请求级时间预算。
@@ -324,19 +370,23 @@ impl HttpRequest {
     pub fn deduplication_policy(&self) -> Option<&DeduplicationPolicy> {
         self.deduplication_policy.as_ref()
     }
+}
 
-    /// 保留绝对请求优先级，或使用基地址解析相对请求，再校验最终目标。
-    pub(super) fn resolve(&self, base_url: Option<&Url>) -> Result<Url, HttpError> {
-        // 相对 URL 缺少基地址时明确失败；join 之后重新检查避免越过最终地址限制。
-        let resolved = match &self.target {
-            RequestTarget::Absolute(url) => url.clone(),
-            RequestTarget::Relative(value) => base_url
+/// 消费目标地址并解析为最终绝对 URL：绝对目标已校验直接返回，相对目标结合基地址解析并复检。
+pub(super) fn resolve_target(
+    target: RequestTarget,
+    base_url: Option<&Url>,
+) -> Result<Url, HttpError> {
+    match target {
+        RequestTarget::Absolute(url) => Ok(url),
+        RequestTarget::Relative(value) => {
+            let resolved = base_url
                 .ok_or(HttpError::InvalidUrl)?
-                .join(value)
-                .map_err(|_| HttpError::InvalidUrl)?,
-        };
-        validate_absolute_url(&resolved)?;
-        Ok(resolved)
+                .join(&value)
+                .map_err(|_| HttpError::InvalidUrl)?;
+            validate_absolute_url(&resolved)?;
+            Ok(resolved)
+        }
     }
 }
 
@@ -477,24 +527,34 @@ impl HttpRequestBuilder {
 }
 
 /// 校验原始地址并区分绝对/相对目标，拒绝含混的跨主机相对写法。
-fn parse_target(value: &str) -> Result<RequestTarget, HttpError> {
+pub(super) fn parse_target(value: &str) -> Result<RequestTarget, HttpError> {
     // parser 规范化之前检查原始输入；绝对地址继续检查 scheme 和敏感 URL 部分。
     validate_raw_url(value)?;
+    parse_validated_target(value)
+}
+
+/// 对已通过 [`validate_raw_url`] 的文本解析绝对或相对目标，避免重复原始扫描。
+pub(super) fn parse_validated_target(value: &str) -> Result<RequestTarget, HttpError> {
     match Url::parse(value) {
         Ok(url) => {
             validate_absolute_url(&url)?;
             Ok(RequestTarget::Absolute(url))
         }
-        // join 会去掉首尾 ASCII 空格；不能让带空格的 network-path 绕过跨主机限制。
-        Err(_)
-            if value.trim_matches(' ').starts_with("//")
-                || value.contains('\\')
-                || value.contains("://") =>
-        {
-            Err(HttpError::InvalidUrl)
-        }
-        Err(_) => Ok(RequestTarget::Relative(value.to_owned())),
+        Err(_) => validate_relative_target(value.to_owned()),
     }
+}
+
+/// 校验拼接后的相对路径长度与跨主机特征，构造成 [`RequestTarget::Relative`]。
+pub(super) fn validate_relative_target(value: String) -> Result<RequestTarget, HttpError> {
+    // join 会去掉首尾 ASCII 空格；不能让带空格的 network-path 绕过跨主机限制。
+    if value.len() > MAX_URL_BYTES
+        || value.trim_matches(' ').starts_with("//")
+        || value.contains('\\')
+        || value.contains("://")
+    {
+        return Err(HttpError::InvalidUrl);
+    }
+    Ok(RequestTarget::Relative(value))
 }
 
 /// 在 URL parser 丢弃控制字符或规范化文本前，统一检查输入边界。

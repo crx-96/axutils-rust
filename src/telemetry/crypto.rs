@@ -7,20 +7,19 @@ pub(crate) fn record_init(
     result: &Result<(), CryptoError>,
     started: Instant,
 ) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(()) => ::tracing::debug!(
             target: "axutils::crypto",
             operation,
             outcome = "success",
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::crypto",
             operation,
             outcome = "error",
             error_kind = error_kind(error),
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }

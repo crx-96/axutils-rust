@@ -260,26 +260,15 @@ impl HttpRequestOptions {
     }
 
     #[cfg(feature = "http-json")]
-    /// 把已验证的可选项应用到便捷 API 新建的请求，保留重复 header 与显式策略语义。
-    pub(super) fn apply_to_request(
-        &self,
-        mut request: HttpRequest,
-    ) -> Result<HttpRequest, HttpError> {
-        // 逐项追加以保留原顺序，任何合并错误直接中止构造而不执行网络请求。
-        for (name, value) in self.headers.iter() {
-            request = request.append_header(name, value)?;
-        }
-        // 仅覆盖显式配置的选项，None 继续由客户端默认值决定。
-        if let Some(timeout) = self.timeout {
-            request = request.with_timeout(timeout)?;
-        }
-        if let Some(policy) = &self.retry_policy {
-            request = request.with_retry_policy(policy.clone());
-        }
-        if let Some(policy) = &self.deduplication_policy {
-            request = request.with_deduplication_policy(policy.clone());
-        }
-        Ok(request)
+    /// 消费已验证的可选项并直接移入新建请求，免除重复 header/timeout 校验与策略克隆。
+    pub(super) fn apply_to_request(self, request: &mut HttpRequest) {
+        // 新建请求的 header 初始为空，且本结构体各字段在构造时已通过完全相同的校验。
+        request.set_validated_options(
+            self.headers,
+            self.timeout,
+            self.retry_policy,
+            self.deduplication_policy,
+        );
     }
 }
 

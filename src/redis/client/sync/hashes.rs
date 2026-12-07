@@ -18,9 +18,9 @@ impl RedisClient {
         key_value: K,
         field_value: F,
     ) -> Result<Option<T>, RedisError> {
-        // 在取得连接前校验并拥有 key；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(key_value, &self.inner.config)?;
-        let field_value = commands::field(field_value, &self.inner.config)?;
+        // 在取得连接前校验 key/field 借用切片；后续参数校验失败也不会发送命令。
+        let key_value = commands::key(&key_value, &self.inner.config)?;
+        let field_value = commands::field(&field_value, &self.inner.config)?;
         // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
         let command = commands::command("HGET", [key_value, field_value]);
         let value: Option<Vec<u8>> = self.execute_sync(&command)?;
@@ -44,9 +44,9 @@ impl RedisClient {
         key_value: K,
         field_value: F,
     ) -> Result<Option<Vec<u8>>, RedisError> {
-        // 在取得连接前校验并拥有 key；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(key_value, &self.inner.config)?;
-        let field_value = commands::field(field_value, &self.inner.config)?;
+        // 在取得连接前校验 key/field 借用切片；后续参数校验失败也不会发送命令。
+        let key_value = commands::key(&key_value, &self.inner.config)?;
+        let field_value = commands::field(&field_value, &self.inner.config)?;
         // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
         let command = commands::command("HGET", [key_value, field_value]);
         let value: Option<Vec<u8>> = self.execute_sync(&command)?;
@@ -71,12 +71,12 @@ impl RedisClient {
         field_value: F,
         value: T,
     ) -> Result<u64, RedisError> {
-        // 在取得连接前校验并拥有 key；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(key_value, &self.inner.config)?;
-        let field_value = commands::field(field_value, &self.inner.config)?;
+        // 在取得连接前校验 key/field 借用切片；后续参数校验失败也不会发送命令。
+        let key_value = commands::key(&key_value, &self.inner.config)?;
+        let field_value = commands::field(&field_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
         // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("HSET", [key_value, field_value, value]);
+        let command = commands::command("HSET", [key_value, field_value, value.as_slice()]);
         self.execute_sync(&command)
     }
 
@@ -95,10 +95,10 @@ impl RedisClient {
         field_value: F,
         value: V,
     ) -> Result<u64, RedisError> {
-        // 在取得连接前校验并拥有 key；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(key_value, &self.inner.config)?;
-        let field_value = commands::field(field_value, &self.inner.config)?;
-        let value = commands::raw(value, &self.inner.config)?;
+        // 在取得连接前校验 key/field 借用切片；后续参数校验失败也不会发送命令。
+        let key_value = commands::key(&key_value, &self.inner.config)?;
+        let field_value = commands::field(&field_value, &self.inner.config)?;
+        let value = commands::raw(&value, &self.inner.config)?;
         // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
         let command = commands::command("HSET", [key_value, field_value, value]);
         self.execute_sync(&command)
@@ -117,13 +117,12 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Vec<(Vec<u8>, T)>, RedisError> {
-        // 先复用 raw 响应的结构和预算检查，再按项解码，不返回部分成功结果。
+        // 先复用 raw 响应的结构和单值/总量预算检查，再直接反序列化，不返回部分成功结果。
         let entries = self.hgetall_bytes(key_value)?;
         entries
             .into_iter()
             .map(|(field_value, bytes)| {
-                codec::decode(&bytes, self.inner.config.max_value_bytes)
-                    .map(|value| (field_value, value))
+                codec::decode_unchecked(&bytes).map(|value| (field_value, value))
             })
             .collect()
     }
@@ -142,8 +141,8 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, RedisError> {
-        // 在取得连接前校验并拥有 key；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
         let command = commands::command("HGETALL", [key_value]);
         // 在执行层严格解码协议回复，再对整批二进制数据应用本地预算。
@@ -165,9 +164,9 @@ impl RedisClient {
         key_value: K,
         field_value: F,
     ) -> Result<u64, RedisError> {
-        // 在取得连接前校验并拥有 key；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(key_value, &self.inner.config)?;
-        let field_value = commands::field(field_value, &self.inner.config)?;
+        // 在取得连接前校验 key/field 借用切片；后续参数校验失败也不会发送命令。
+        let key_value = commands::key(&key_value, &self.inner.config)?;
+        let field_value = commands::field(&field_value, &self.inner.config)?;
         // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
         let command = commands::command("HDEL", [key_value, field_value]);
         self.execute_sync(&command)
@@ -187,9 +186,9 @@ impl RedisClient {
         key_value: K,
         field_value: F,
     ) -> Result<bool, RedisError> {
-        // 在取得连接前校验并拥有 key；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(key_value, &self.inner.config)?;
-        let field_value = commands::field(field_value, &self.inner.config)?;
+        // 在取得连接前校验 key/field 借用切片；后续参数校验失败也不会发送命令。
+        let key_value = commands::key(&key_value, &self.inner.config)?;
+        let field_value = commands::field(&field_value, &self.inner.config)?;
         // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
         let command = commands::command("HEXISTS", [key_value, field_value]);
         self.execute_sync(&command)
@@ -205,8 +204,8 @@ impl RedisClient {
     /// let _ = RedisClient::hlen::<&str>;
     /// ```
     pub fn hlen<K: AsRef<[u8]>>(&self, key_value: K) -> Result<u64, RedisError> {
-        // 在取得连接前校验并拥有 key；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
         let command = commands::command("HLEN", [key_value]);
         self.execute_sync(&command)
@@ -228,14 +227,11 @@ impl RedisClient {
         F: AsRef<[u8]>,
         T: Serialize,
     {
-        // 共享参数收集器按数量、字节和适用的 slot 约束完整校验后才返回命令参数。
-        let args = input::collect_hash_pairs(key_value, entries, &self.inner.config)?;
-        // 只有 Hash key 而没有 field/value 时，保持本地空操作。
-        if args.len() == 1 {
+        // 共享构建器按数量和字节约束直接装配 HSET，空 entries 返回 None 保持本地空操作。
+        let Some(command) = input::build_hset_command(key_value, entries, &self.inner.config)?
+        else {
             return Ok(0);
-        }
-        // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("HSET", args);
+        };
         self.execute_sync(&command)
     }
 
@@ -255,14 +251,12 @@ impl RedisClient {
         F: AsRef<[u8]>,
         V: AsRef<[u8]>,
     {
-        // 共享参数收集器按数量、字节和适用的 slot 约束完整校验后才返回命令参数。
-        let args = input::collect_hash_raw_pairs(key_value, entries, &self.inner.config)?;
-        // 只有 Hash key 而没有 field/value 时，保持本地空操作。
-        if args.len() == 1 {
+        // 共享构建器按数量和字节约束直接装配 HSET，空 entries 返回 None 保持本地空操作。
+        let Some(command) =
+            input::build_hset_bytes_command(key_value, entries, &self.inner.config)?
+        else {
             return Ok(0);
-        }
-        // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("HSET", args);
+        };
         self.execute_sync(&command)
     }
 }

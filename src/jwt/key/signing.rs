@@ -5,8 +5,8 @@ use jsonwebtoken::EncodingKey;
 use super::{
     super::{EcCurve, JwtError, KeyFamily},
     shared::{
-        MAX_HMAC_SECRET_BYTES, RsaDerKind, ec_curve_from_private_der, map_backend_key_error,
-        rsa_der_kind, rsa_modulus_bits, validate_key_size, validate_pem_label,
+        MAX_HMAC_SECRET_BYTES, RsaDerKind, ec_curve_from_private_der, inspect_rsa_der,
+        map_backend_key_error, rsa_modulus_bits, validate_key_size, validate_pem_label,
     },
 };
 
@@ -128,13 +128,13 @@ impl JwtSigningKey {
         let bytes = input.as_ref();
         validate_key_size(bytes, "rsa_der")?;
         let backend = EncodingKey::from_rsa_der(bytes);
-        let rsa_modulus_bits = rsa_modulus_bits(backend.as_bytes());
+        let (rsa_modulus_bits, rsa_der_kind) = inspect_rsa_der(bytes);
         Ok(Self {
             family: KeyFamily::Rsa,
             backend,
             rsa_modulus_bits,
             ec_curve: None,
-            rsa_der_kind: rsa_der_kind(bytes),
+            rsa_der_kind,
         })
     }
 

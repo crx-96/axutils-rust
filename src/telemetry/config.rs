@@ -8,7 +8,6 @@ pub(crate) fn record_read(
     result: &Result<String, ConfigError>,
     started: Instant,
 ) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(text) => ::tracing::debug!(
             target: "axutils::config",
@@ -17,7 +16,7 @@ pub(crate) fn record_read(
             outcome = "success",
             bytes = text.len(),
             max_bytes,
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::config",
@@ -26,7 +25,7 @@ pub(crate) fn record_read(
             outcome = "error",
             error_kind = error_kind(error),
             max_bytes,
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }
@@ -37,7 +36,6 @@ pub(crate) fn record_parse<T>(
     result: &Result<T, ConfigError>,
     started: Instant,
 ) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(_) => ::tracing::debug!(
             target: "axutils::config",
@@ -45,7 +43,7 @@ pub(crate) fn record_parse<T>(
             format = format.as_str(),
             outcome = "success",
             bytes,
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::config",
@@ -54,7 +52,7 @@ pub(crate) fn record_parse<T>(
             outcome = "error",
             error_kind = error_kind(error),
             bytes,
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }

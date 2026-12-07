@@ -7,7 +7,6 @@ pub(crate) fn record_completion(
     result: &Result<HttpResponse, HttpError>,
     started: Instant,
 ) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(response) if response.is_success() => {
             ::tracing::debug!(
@@ -17,7 +16,7 @@ pub(crate) fn record_completion(
                 outcome = "success",
                 status = response.status(),
                 attempts = response.attempts(),
-                duration_ms,
+                duration_ms = super::duration_ms(started),
             );
         }
         Ok(response) => {
@@ -28,7 +27,7 @@ pub(crate) fn record_completion(
                 outcome = "http_status",
                 status = response.status(),
                 attempts = response.attempts(),
-                duration_ms,
+                duration_ms = super::duration_ms(started),
             );
         }
         Err(error) => {
@@ -38,7 +37,7 @@ pub(crate) fn record_completion(
                 mode,
                 outcome = "error",
                 error_kind = error_kind(error),
-                duration_ms,
+                duration_ms = super::duration_ms(started),
             );
         }
     }
@@ -73,20 +72,19 @@ pub(crate) fn record_retry(
 }
 
 pub(crate) fn record_client_init(result: &Result<(), HttpError>, started: Instant) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(()) => ::tracing::debug!(
             target: "axutils::http",
             operation = "client_init",
             outcome = "success",
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::http",
             operation = "client_init",
             outcome = "error",
             error_kind = error_kind(error),
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }

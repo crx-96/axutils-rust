@@ -64,7 +64,8 @@ impl TimeZoneOffset {
         if !(-23..=23).contains(&hours) {
             return Err(TimeZoneOffsetError::HoursOutOfRange { hours });
         }
-        Self::from_seconds(hours * 3_600)
+        // `-23..=23` 小时换算为 `-82_800..=82_800` 秒，静态落在合法秒级范围内。
+        Ok(Self(hours * 3_600))
     }
 
     /// 从秒数构造固定偏移。

@@ -1,11 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::{borrow::Cow, collections::BTreeSet, fmt};
 
-use serde::de::{self, DeserializeSeed, Deserializer as _, MapAccess, SeqAccess, Visitor};
+use serde::de::{
+    self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor,
+};
 use serde_json::{Deserializer as JsonDeserializer, value::RawValue};
 
 use super::config::{JwtValidation, MAX_ALLOWLIST_ITEMS, MAX_CLAIM_STRING_BYTES};
-use super::{JwtError, header};
+use super::{
+    JwtError,
+    header::{self, BorrowedStr},
+};
 
 /// Base64URL 解码后的 claims 字节上限。
 pub(crate) const MAX_CLAIMS_BYTES: usize = 32 * 1024;
@@ -79,8 +83,8 @@ impl<'de> Visitor<'de> for ClaimsVisitor {
 
     /// 分对象保存已解码的键，因此等价转义是重复键，不同对象内的同名字段相互独立。
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
-        let mut keys = BTreeSet::new();
-        while let Some(key) = map.next_key::<String>()? {
+        let mut keys: BTreeSet<Cow<'de, str>> = BTreeSet::new();
+        while let Some(BorrowedStr(key)) = map.next_key::<BorrowedStr<'de>>()? {
             if keys.len() >= MAX_OBJECT_MEMBERS {
                 return Err(de::Error::custom("claims object member limit exceeded"));
             }
@@ -137,18 +141,64 @@ pub(crate) fn decode_payload(payload: &str) -> Result<Vec<u8>, JwtError> {
     })
 }
 
-/// 从已验签、已预检的同一 payload 借用顶层字段原文，依次校验标准项。
+/// 顶层 payload 中仅需校验的 5 个标准声明原文切片，保留显式 `null` 与宽整数以精确分类错误。
+#[derive(Default)]
+struct StandardClaims<'de> {
+    /// `exp` 过期时间声明原文。
+    exp: Option<&'de RawValue>,
+    /// `nbf` 生效时间声明原文。
+    nbf: Option<&'de RawValue>,
+    /// `aud` 受众声明原文。
+    aud: Option<&'de RawValue>,
+    /// `iss` 签发方声明原文。
+    iss: Option<&'de RawValue>,
+    /// `sub` 主体声明原文。
+    sub: Option<&'de RawValue>,
+}
+
+/// 仅提取 5 个标准声明的顶层 JSON 访问器，跳过业务字段且避免为全部顶层键构建映射表。
+struct StandardClaimsVisitor;
+
+impl<'de> Visitor<'de> for StandardClaimsVisitor {
+    type Value = StandardClaims<'de>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JWT claims object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut claims = StandardClaims::default();
+        while let Some(BorrowedStr(key)) = map.next_key::<BorrowedStr<'de>>()? {
+            match key.as_ref() {
+                "exp" => claims.exp = Some(map.next_value::<&'de RawValue>()?),
+                "nbf" => claims.nbf = Some(map.next_value::<&'de RawValue>()?),
+                "aud" => claims.aud = Some(map.next_value::<&'de RawValue>()?),
+                "iss" => claims.iss = Some(map.next_value::<&'de RawValue>()?),
+                "sub" => claims.sub = Some(map.next_value::<&'de RawValue>()?),
+                _ => {
+                    let _ = map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(claims)
+    }
+}
+
+/// 从已验签、已预检的同一 payload 借用标准顶层字段原文，依次校验标准项。
 pub(crate) fn validate_standard_claims(
     payload: &[u8],
     validation: &JwtValidation,
     now: Option<u64>,
 ) -> Result<(), JwtError> {
-    // 键已在预检中排重。保留每个值的 JSON 类型及原文，包括显式 null 和宽整数。
-    let object: BTreeMap<String, &RawValue> = serde_json::from_slice(payload)
+    // 键已在预检中排重，此处只捕获 5 个标准声明原文并跳过其他业务字段。
+    let mut deserializer = JsonDeserializer::from_slice(payload);
+    let claims = deserializer
+        .deserialize_map(StandardClaimsVisitor)
+        .and_then(|claims| deserializer.end().map(|()| claims))
         .map_err(|_| JwtError::InvalidToken { segment: "claims" })?;
 
     // 即使关闭时间比较，存在的 NumericDate 也必须具有非负整数类型。
-    let exp = match object.get("exp") {
+    let exp = match claims.exp {
         None if validation.require_exp => {
             return Err(JwtError::MissingRequiredClaim { claim: "exp" });
         }
@@ -168,7 +218,7 @@ pub(crate) fn validate_standard_claims(
     }
 
     // 起效时间使用同一时钟和宽限期，边界加法溢出归入该声明错误。
-    let nbf = match object.get("nbf") {
+    let nbf = match claims.nbf {
         None if validation.require_nbf => {
             return Err(JwtError::MissingRequiredClaim { claim: "nbf" });
         }
@@ -187,22 +237,17 @@ pub(crate) fn validate_standard_claims(
         }
     }
 
-    // audience 允许单个字符串或字符串数组，与配置至少匹配一项。
-    let audience = match object.get("aud") {
+    // audience 允许单个字符串或字符串数组，流式校验每项合法性并与配置至少匹配一项。
+    match claims.aud {
         None if validation.require_aud => {
             return Err(JwtError::MissingRequiredClaim { claim: "aud" });
         }
-        None => None,
-        Some(value) => Some(audience_values(value)?),
-    };
-    if let (Some(values), Some(expected)) = (&audience, &validation.audience)
-        && !values.iter().any(|value| expected.contains(value))
-    {
-        return Err(JwtError::InvalidClaim { claim: "aud" });
+        None => {}
+        Some(value) => validate_audience(value, validation.audience.as_deref())?,
     }
 
     // issuer 和 subject 分别检查存在性、字符串约束与配置的精确匹配。
-    let issuer = match object.get("iss") {
+    let issuer = match claims.iss {
         None if validation.require_iss => {
             return Err(JwtError::MissingRequiredClaim { claim: "iss" });
         }
@@ -210,12 +255,12 @@ pub(crate) fn validate_standard_claims(
         Some(value) => Some(string_claim(value, "iss")?),
     };
     if let (Some(issuer), Some(expected)) = (issuer, &validation.issuers)
-        && !expected.contains(&issuer)
+        && !expected.iter().any(|allowed| allowed == issuer.as_ref())
     {
         return Err(JwtError::InvalidClaim { claim: "iss" });
     }
 
-    let subject = match object.get("sub") {
+    let subject = match claims.sub {
         None if validation.require_sub => {
             return Err(JwtError::MissingRequiredClaim { claim: "sub" });
         }
@@ -223,7 +268,7 @@ pub(crate) fn validate_standard_claims(
         Some(value) => Some(string_claim(value, "sub")?),
     };
     if let (Some(subject), Some(expected)) = (subject, validation.subject.as_deref())
-        && subject != expected
+        && subject.as_ref() != expected
     {
         return Err(JwtError::InvalidClaim { claim: "sub" });
     }
@@ -236,32 +281,77 @@ fn numeric_date(value: &RawValue, claim: &'static str) -> Result<u64, JwtError> 
     serde_json::from_str(value.get()).map_err(|_| JwtError::InvalidClaim { claim })
 }
 
-/// 解码标准字符串声明，在解码转义后检查字节预算和控制字符。
-fn string_claim(value: &RawValue, claim: &'static str) -> Result<String, JwtError> {
-    let string: String =
+/// 检查解码后的标准字符串声明是否非空、未超 4 KiB 预算且不含控制字符。
+fn is_valid_claim_string(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_CLAIM_STRING_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+/// 解码标准字符串声明，优先借用无转义原文并在解码后检查字节预算与控制字符。
+fn string_claim<'de>(value: &'de RawValue, claim: &'static str) -> Result<Cow<'de, str>, JwtError> {
+    let BorrowedStr(string) =
         serde_json::from_str(value.get()).map_err(|_| JwtError::InvalidClaim { claim })?;
-    if string.is_empty()
-        || string.len() > MAX_CLAIM_STRING_BYTES
-        || string.chars().any(char::is_control)
-    {
+    if !is_valid_claim_string(&string) {
         return Err(JwtError::InvalidClaim { claim });
     }
     Ok(string)
 }
 
-/// 校验 audience 的两种 JSON 形式，对数组逐项应用相同的字符串规则。
-fn audience_values(value: &RawValue) -> Result<Vec<String>, JwtError> {
-    if !value.get().starts_with('[') {
-        return Ok(vec![string_claim(value, "aud")?]);
+/// 流式校验 `aud` 数组元素的访问器，必须检查全部元素合法性后再判断是否命中允许列表。
+struct AudienceSeqVisitor<'a> {
+    /// 可选的 audience 允许列表；为 `None` 时仅校验数组及元素自身合法性。
+    expected: Option<&'a [String]>,
+}
+
+impl<'de> Visitor<'de> for AudienceSeqVisitor<'_> {
+    type Value = bool;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a non-empty JWT audience array")
     }
-    // 结构预检已限制数组长度，这里另行应用 audience 的更小上限。
-    let values: Vec<&RawValue> =
-        serde_json::from_str(value.get()).map_err(|_| JwtError::InvalidClaim { claim: "aud" })?;
-    if values.is_empty() || values.len() > MAX_ALLOWLIST_ITEMS {
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
+        let mut count = 0usize;
+        let mut matched = false;
+        while let Some(BorrowedStr(item)) = sequence.next_element::<BorrowedStr<'de>>()? {
+            count += 1;
+            if count > MAX_ALLOWLIST_ITEMS || !is_valid_claim_string(&item) {
+                return Err(de::Error::custom("invalid JWT audience element"));
+            }
+            if let Some(expected) = self.expected
+                && !matched
+                && expected.iter().any(|allowed| allowed == item.as_ref())
+            {
+                matched = true;
+            }
+        }
+        if count == 0 {
+            return Err(de::Error::custom("empty JWT audience array"));
+        }
+        Ok(matched)
+    }
+}
+
+/// 校验 audience 的单字符串或数组两种形式，无中间 `Vec` 分配并维持完整元素校验。
+fn validate_audience(value: &RawValue, expected: Option<&[String]>) -> Result<(), JwtError> {
+    if !value.get().starts_with('[') {
+        let audience = string_claim(value, "aud")?;
+        if let Some(expected) = expected
+            && !expected.iter().any(|allowed| allowed == audience.as_ref())
+        {
+            return Err(JwtError::InvalidClaim { claim: "aud" });
+        }
+        return Ok(());
+    }
+    // 结构预检已限制数组长度，这里流式校验数组元素并另行应用 audience 的更小上限。
+    let mut deserializer = JsonDeserializer::from_str(value.get());
+    let matched = deserializer
+        .deserialize_seq(AudienceSeqVisitor { expected })
+        .and_then(|matched| deserializer.end().map(|()| matched))
+        .map_err(|_| JwtError::InvalidClaim { claim: "aud" })?;
+    if expected.is_some() && !matched {
         return Err(JwtError::InvalidClaim { claim: "aud" });
     }
-    values
-        .into_iter()
-        .map(|value| string_claim(value, "aud"))
-        .collect()
+    Ok(())
 }

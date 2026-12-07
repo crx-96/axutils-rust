@@ -93,10 +93,11 @@ impl PathUtils {
             joined.push(path);
         }
 
-        Self::normalize(joined)
+        Self::normalize(&joined)
     }
 
-    fn normalize(path: PathBuf) -> PathBuf {
+    /// 在词法层面折叠 `.` 与 `..`，不访问文件系统；有根路径不会越出根目录。
+    fn normalize(path: &Path) -> PathBuf {
         let has_root = path.has_root();
         let mut normalized = PathBuf::new();
 
@@ -114,7 +115,8 @@ impl PathUtils {
             }
         }
 
-        if normalized.as_os_str().is_empty() && !has_root {
+        // 有根路径至少保留根或前缀组件且不会被 pop，因此结果为空时必为无根空路径。
+        if normalized.as_os_str().is_empty() {
             normalized.push(".");
         }
 

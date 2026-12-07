@@ -23,26 +23,24 @@ impl RedisClient {
     where
         F: FnOnce(&mut RedisTransaction) -> Result<(), RedisError>,
     {
-        if self.inner.config.is_cluster() {
+        // 先校验单机同步池，在执行 callback 之前拒绝 Cluster 等不支持事务的模式。
+        #[cfg(all(not(test), not(feature = "redis-cluster")))]
+        let SyncBackend::Single(pool) = &self.inner.sync;
+        #[cfg(any(test, feature = "redis-cluster"))]
+        let SyncBackend::Single(pool) = &self.inner.sync else {
             return Err(RedisError::UnsupportedMode);
-        }
+        };
         let mut transaction = RedisTransaction::new(&self.inner.config);
         callback(&mut transaction)?;
         if transaction.is_empty() {
             return Ok(());
         }
 
-        let mut connection = match &self.inner.sync {
-            SyncBackend::Single(pool) => pool.get().map_err(|error| backend::pool_error(&error))?,
-            #[cfg(feature = "redis-cluster")]
-            SyncBackend::Cluster(_) => return Err(RedisError::UnsupportedMode),
-            #[cfg(test)]
-            SyncBackend::Fake(_) => return Err(RedisError::UnsupportedMode),
-        };
+        let mut connection = pool.get().map_err(|error| backend::pool_error(&error))?;
         let mut pipeline = ::redis::pipe();
         pipeline.atomic();
-        for command in transaction.commands() {
-            pipeline.add_command(command.clone());
+        for command in transaction.into_commands() {
+            pipeline.add_command(command);
         }
         match pipeline.exec(&mut *connection) {
             Ok(()) => Ok(()),

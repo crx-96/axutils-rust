@@ -8,6 +8,8 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 #[cfg(feature = "template-strfmt")]
 use std::collections::HashMap;
+#[cfg(feature = "template-minijinja")]
+use std::sync::OnceLock;
 
 use super::FormatUtils;
 
@@ -95,6 +97,10 @@ fn strfmt_render<T: Serialize>(
         .or_else(|| default.map(str::to_owned))
 }
 
+/// 只读 MiniJinja 渲染环境缓存，开启严格未定义变量检查并关闭自动 HTML 转义。
+#[cfg(feature = "template-minijinja")]
+static MINIJINJA_ENVIRONMENT: OnceLock<Environment<'static>> = OnceLock::new();
+
 /// 编译并渲染 MiniJinja 模板，失败时返回调用方指定的默认值。
 #[cfg(feature = "template-minijinja")]
 fn minijinja_render<T: Serialize>(
@@ -102,19 +108,17 @@ fn minijinja_render<T: Serialize>(
     context: &T,
     default: Option<&str>,
 ) -> Option<String> {
-    let mut environment = Environment::new();
-    environment.set_undefined_behavior(UndefinedBehavior::Strict);
-    environment.set_auto_escape_callback(|_| AutoEscape::None);
+    let environment = MINIJINJA_ENVIRONMENT.get_or_init(|| {
+        let mut environment = Environment::new();
+        environment.set_undefined_behavior(UndefinedBehavior::Strict);
+        environment.set_auto_escape_callback(|_| AutoEscape::None);
+        environment
+    });
 
+    // 直接使用一次性匿名模板渲染，避免向环境模板表注册并二次查找。
     environment
-        .add_template("runtime-template.txt", template)
+        .render_str(template, MiniJinjaSerde(context))
         .ok()
-        .and_then(|()| {
-            environment
-                .get_template("runtime-template.txt")
-                .ok()
-                .and_then(|added_template| added_template.render(MiniJinjaSerde(context)).ok())
-        })
         .or_else(|| default.map(str::to_owned))
 }
 

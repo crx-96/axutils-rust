@@ -16,7 +16,7 @@ use lettre::{
 #[cfg(feature = "email-async")]
 use super::async_smtp::AsyncSmtp;
 use super::{
-    config::{EmailConfig, EmailSecurity},
+    config::{EmailConfig, EmailConfigParts, EmailSecurity},
     error::{EmailError, EmailTransportErrorKind},
     message::EmailMessage,
 };
@@ -80,18 +80,36 @@ impl EmailClient {
 
     /// 用同一组 TLS 参数和凭据初始化两个传输入口，保留各自独立的连接池。
     fn with_tls(config: EmailConfig, tls: TlsParameters) -> Self {
-        let from = config.mailbox();
-        let credentials = Credentials::new(config.username, config.password);
+        let EmailConfigParts {
+            from,
+            host,
+            port,
+            security,
+            username,
+            password,
+            timeout,
+        } = config.into_parts();
+        let credentials = Credentials::new(username, password);
+        // 仅在启用异步后端时克隆 TLS 参数与凭据；纯同步构建直接移交所有权，减少明文凭据副本。
+        #[cfg(feature = "email-async")]
+        let (sync_tls_params, async_tls_params) = (tls.clone(), tls);
+        #[cfg(not(feature = "email-async"))]
+        let sync_tls_params = tls;
+        #[cfg(feature = "email-async")]
+        let (sync_credentials, async_credentials) = (credentials.clone(), credentials);
+        #[cfg(not(feature = "email-async"))]
+        let sync_credentials = credentials;
+
         // 密码只能通过隐式 TLS 或已完成强制 STARTTLS 的连接发送。
-        let sync_tls = match config.security {
-            EmailSecurity::ImplicitTls => Tls::Wrapper(tls.clone()),
-            EmailSecurity::StartTls => Tls::Required(tls.clone()),
+        let sync_tls = match security {
+            EmailSecurity::ImplicitTls => Tls::Wrapper(sync_tls_params),
+            EmailSecurity::StartTls => Tls::Required(sync_tls_params),
         };
-        let transport = SmtpTransport::builder_dangerous(&config.host)
+        let transport = SmtpTransport::builder_dangerous(&host)
             .tls(sync_tls)
-            .port(config.port)
-            .credentials(credentials.clone())
-            .timeout(Some(config.timeout))
+            .port(port)
+            .credentials(sync_credentials)
+            .timeout(Some(timeout))
             .pool_config(
                 PoolConfig::new()
                     .max_size(POOL_MAX_IDLE_CONNECTIONS)
@@ -105,12 +123,12 @@ impl EmailClient {
             transport,
             #[cfg(feature = "email-async")]
             async_smtp: AsyncSmtp::new(
-                config.host,
-                config.port,
-                config.security,
-                tls,
-                credentials,
-                config.timeout,
+                host,
+                port,
+                security,
+                async_tls_params,
+                async_credentials,
+                timeout,
             ),
         }
     }

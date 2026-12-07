@@ -11,14 +11,15 @@ use std::{borrow::Cow, collections::BTreeMap, env as process_env};
 
 use super::{error::ConfigError, value::ConfigValue};
 
+/// 解析 `.env` 文本为顶层表，按 `max_expanded_bytes` 约束累计键与展开值的总字节数。
 pub(crate) fn parse_value(
     text: &str,
     allow_env_fallback: bool,
     max_expanded_bytes: usize,
 ) -> Result<ConfigValue, ConfigError> {
     let mut scanner = Scanner::new(text);
-    let mut table: BTreeMap<String, String> = BTreeMap::new();
-    let mut expanded_bytes = 0usize;
+    let mut table: BTreeMap<String, ConfigValue> = BTreeMap::new();
+    let mut remaining_bytes = max_expanded_bytes;
 
     loop {
         skip_blank_and_comment_lines(&mut scanner);
@@ -33,40 +34,30 @@ pub(crate) fn parse_value(
         expect_char(&mut scanner, '=', line)?;
         skip_horizontal_ws(&mut scanner);
 
-        let remaining = max_expanded_bytes
-            .checked_sub(expanded_bytes)
-            .and_then(|remaining| remaining.checked_sub(key.len()))
-            .ok_or(ConfigError::ExpandedValueTooLarge {
+        let Some(after_key) = remaining_bytes.checked_sub(key.len()) else {
+            return Err(ConfigError::ExpandedValueTooLarge {
                 limit: max_expanded_bytes,
-            })?;
+            });
+        };
         let value = parse_value_token(
             &mut scanner,
             &table,
             allow_env_fallback,
-            remaining,
+            after_key,
             max_expanded_bytes,
         )?;
-        expanded_bytes = expanded_bytes
-            .checked_add(key.len())
-            .and_then(|total| total.checked_add(value.len()))
-            .ok_or(ConfigError::ExpandedValueTooLarge {
-                limit: max_expanded_bytes,
-            })?;
+        // parse_value_token 的所有路径均已保证 value.len() <= after_key，直接扣减不会下溢。
+        remaining_bytes = after_key - value.len();
 
         if table.contains_key(&key) {
             return Err(ConfigError::DuplicateKey { key });
         }
-        table.insert(key, value);
+        table.insert(key, ConfigValue::String(value));
 
         finish_line(&mut scanner, line)?;
     }
 
-    Ok(ConfigValue::Table(
-        table
-            .into_iter()
-            .map(|(key, value)| (key, ConfigValue::String(value)))
-            .collect(),
-    ))
+    Ok(ConfigValue::Table(table))
 }
 
 /// 在原始文本上移动的游标，引号内的物理换行保留原样。
@@ -147,13 +138,13 @@ fn skip_blank_and_comment_lines(scanner: &mut Scanner) {
     }
 }
 
+/// 跳过可选的 `export ` 前缀，仅在其后紧跟水平空白时消费。
 fn consume_optional_export(scanner: &mut Scanner) {
     if let Some(after_keyword) = scanner.text[scanner.pos..].strip_prefix("export")
         && matches!(after_keyword.chars().next(), Some(' ') | Some('\t'))
     {
-        for _ in 0.."export".chars().count() {
-            scanner.bump();
-        }
+        // "export" 为纯 ASCII 且不含换行，直接推进字节偏移即可保持行号准确。
+        scanner.pos += "export".len();
         skip_horizontal_ws(scanner);
     }
 }
@@ -204,9 +195,10 @@ fn finish_line(scanner: &mut Scanner, line: usize) -> Result<(), ConfigError> {
     }
 }
 
+/// 根据当前引号前缀分派解析 `.env` 值，并统一受剩余展开字节预算约束。
 fn parse_value_token(
     scanner: &mut Scanner,
-    table: &BTreeMap<String, String>,
+    table: &BTreeMap<String, ConfigValue>,
     allow_env_fallback: bool,
     remaining_bytes: usize,
     configured_limit: usize,
@@ -224,6 +216,7 @@ fn parse_value_token(
     }
 }
 
+/// 解析无引号的 `.env` 值，截断行内 ` #` 注释并裁剪末尾水平空白，超预算返回展开上限错误。
 fn parse_unquoted(
     scanner: &mut Scanner,
     remaining_bytes: usize,
@@ -247,6 +240,7 @@ fn parse_unquoted(
     Ok(content.to_owned())
 }
 
+/// 解析单引号 `.env` 字面量，不做转义或变量展开，未闭合返回语法错误。
 fn parse_single_quoted(
     scanner: &mut Scanner,
     remaining_bytes: usize,
@@ -276,9 +270,10 @@ fn parse_single_quoted(
     }
 }
 
+/// 解析双引号 `.env` 值，依次处理转义序列与 `${VAR}` 展开并强制校验展开字节预算。
 fn parse_double_quoted(
     scanner: &mut Scanner,
-    table: &BTreeMap<String, String>,
+    table: &BTreeMap<String, ConfigValue>,
     allow_env_fallback: bool,
     remaining_bytes: usize,
     configured_limit: usize,
@@ -342,15 +337,17 @@ fn parse_double_quoted(
                 if scanner.peek() != Some('}') {
                     return Err(parse_error(interpolation_line));
                 }
-                let name = scanner.text[name_start..scanner.pos].to_owned();
-                if !is_valid_key_name(&name) {
+                // 直接借用原始输入切片校验与查找变量名，避免插值名堆分配。
+                let text = scanner.text;
+                let name = &text[name_start..scanner.pos];
+                if !is_valid_key_name(name) {
                     return Err(parse_error(interpolation_line));
                 }
                 scanner.bump(); // }
 
                 push_str_bounded(
                     &mut result,
-                    &resolve_variable(&name, table, allow_env_fallback, interpolation_line)?,
+                    &resolve_variable(name, table, allow_env_fallback, interpolation_line)?,
                     remaining_bytes,
                     configured_limit,
                 )?;
@@ -363,13 +360,14 @@ fn parse_double_quoted(
     }
 }
 
+/// 优先从已解析文件表查找插值变量，缺失时按开关决定是否回退到进程环境变量。
 fn resolve_variable<'a>(
     name: &str,
-    table: &'a BTreeMap<String, String>,
+    table: &'a BTreeMap<String, ConfigValue>,
     allow_env_fallback: bool,
     line: usize,
 ) -> Result<Cow<'a, str>, ConfigError> {
-    if let Some(value) = table.get(name) {
+    if let Some(value) = table.get(name).and_then(ConfigValue::as_str) {
         return Ok(Cow::Borrowed(value));
     }
     if allow_env_fallback && let Ok(value) = process_env::var(name) {

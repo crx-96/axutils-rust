@@ -1,5 +1,9 @@
 use std::time::Duration;
 
+use ::redis::Client as UpstreamClient;
+#[cfg(feature = "redis-cluster")]
+use ::redis::ConnectionInfo;
+
 pub(crate) const MAX_ENDPOINT_BYTES: usize = 4 * 1024;
 #[cfg(feature = "redis-cluster")]
 pub(crate) const MAX_CLUSTER_NODES: usize = 16;
@@ -30,13 +34,13 @@ pub(crate) const ASYNC_RECONNECT_RETRIES: usize = 6;
 #[cfg(feature = "redis-async")]
 pub(crate) const ASYNC_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
 
-/// 经过校验的连接拓扑；端点可能含认证信息，不实现输出原值的 Debug。
-enum RedisMode {
-    /// 单机连接 URL，包含选择的数据库和可选认证信息。
-    Single(String),
-    /// Cluster 引导节点 URL；节点非空、认证一致且均选择数据库 0。
+/// 经过校验的连接拓扑；内部保留已解析连接状态且不实现输出原值的 Debug。
+pub(crate) enum RedisMode {
+    /// 已解析并校验的单机上游客户端，构造连接池时直接复用。
+    Single(UpstreamClient),
+    /// 已解析并校验的 Cluster 引导节点信息；节点非空、认证一致且均选择数据库 0。
     #[cfg(feature = "redis-cluster")]
-    Cluster(Vec<String>),
+    Cluster(Vec<ConnectionInfo>),
 }
 
 /// 已校验的 Redis 单机或 Cluster 配置。
@@ -45,8 +49,8 @@ enum RedisMode {
 /// URL/边界校验，不连接 Redis。配置随后由 [`crate::redis::RedisClient::new`] 消费；字段和
 /// 认证信息不会通过 getter 暴露，`Debug` 也不会打印 endpoint、用户名或密码。
 pub struct RedisConfig {
-    /// 单机或 Cluster 的已校验端点；仅供内部创建后端，不能用于日志输出。
-    mode: RedisMode,
+    /// 单机或 Cluster 的已解析连接配置；仅供内部创建后端，不能用于日志输出。
+    pub(crate) mode: RedisMode,
     /// 同步连接池最大连接数，默认 8，允许 1..=64。
     pub(crate) pool_size: usize,
     /// 建立网络连接的时间预算，默认 5 秒，允许 1 毫秒至 5 分钟。

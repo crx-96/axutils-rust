@@ -110,7 +110,7 @@ impl EmailError {
         } else if error.is_transport_shutdown() {
             EmailTransportErrorKind::Shutdown
         } else if let Some(status) = error.status() {
-            classify_response_status(Some(status.into()))
+            classify_response_status(status.into())
         } else if error.is_response() {
             EmailTransportErrorKind::SmtpResponse
         } else if error.is_client() {
@@ -135,9 +135,9 @@ impl EmailError {
     }
 }
 
-/// 将已知 SMTP 认证状态归为认证失败，其余状态或无状态解析失败归为响应错误。
-fn classify_response_status(status: Option<u16>) -> EmailTransportErrorKind {
-    if matches!(status, Some(432 | 454 | 530 | 534 | 535)) {
+/// 将已知 SMTP 认证状态归为认证失败，其余响应状态归为响应错误。
+fn classify_response_status(status: u16) -> EmailTransportErrorKind {
+    if matches!(status, 432 | 454 | 530 | 534 | 535) {
         EmailTransportErrorKind::Authentication
     } else {
         EmailTransportErrorKind::SmtpResponse
@@ -271,20 +271,16 @@ mod tests {
     fn classifies_authentication_response_codes_without_network() {
         for status in [432, 454, 530, 534, 535] {
             assert_eq!(
-                classify_response_status(Some(status)),
+                classify_response_status(status),
                 EmailTransportErrorKind::Authentication
             );
         }
         for status in [421, 450, 550, 554] {
             assert_eq!(
-                classify_response_status(Some(status)),
+                classify_response_status(status),
                 EmailTransportErrorKind::SmtpResponse
             );
         }
-        assert_eq!(
-            classify_response_status(None),
-            EmailTransportErrorKind::SmtpResponse
-        );
     }
 
     #[test]

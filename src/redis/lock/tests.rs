@@ -3,8 +3,8 @@ use std::time::Duration;
 use redis_test::{MockCmd, MockRedisConnection};
 
 use super::{
-    RELEASE_SCRIPT, RENEW_SCRIPT, acquire_command, finish_release, finish_renew, lock_ttl_duration,
-    lock_ttl_millis, release_command, renew_command, script_result, token, token_with_rng,
+    RELEASE_SCRIPT, RENEW_SCRIPT, acquire_command, finish_release, finish_renew, lock_ttl,
+    release_command, renew_command, script_result, token, token_with_rng,
 };
 #[cfg(feature = "redis-async")]
 use crate::redis::RedisAsyncLockGuard;
@@ -13,25 +13,28 @@ use crate::redis::{RedisClient, RedisConfig, RedisError, RedisLockGuard, RedisTr
 #[test]
 fn lock_ttl_is_positive_and_bounded() {
     assert_eq!(
-        lock_ttl_millis(Duration::ZERO),
+        lock_ttl(Duration::ZERO),
         Err(RedisError::InvalidConfig { field: "ttl" })
     );
     assert_eq!(
-        lock_ttl_millis(Duration::from_secs(24 * 60 * 60 + 1)),
+        lock_ttl(Duration::from_secs(24 * 60 * 60 + 1)),
         Err(RedisError::InvalidConfig { field: "ttl" })
     );
-    assert_eq!(lock_ttl_millis(Duration::from_nanos(1)), Ok(1));
     assert_eq!(
-        lock_ttl_millis(Duration::from_secs(24 * 60 * 60)),
-        Ok(24 * 60 * 60 * 1000)
+        lock_ttl(Duration::from_nanos(1)),
+        Ok((1, Duration::from_millis(1)))
+    );
+    assert_eq!(
+        lock_ttl(Duration::from_secs(24 * 60 * 60)),
+        Ok((24 * 60 * 60 * 1000, Duration::from_secs(24 * 60 * 60)))
     );
 }
 
 #[test]
 fn lock_ttl_debug_state_matches_redis_rounding() {
     assert_eq!(
-        lock_ttl_duration(Duration::from_nanos(1_000_001)).unwrap(),
-        Duration::from_millis(2)
+        lock_ttl(Duration::from_nanos(1_000_001)).unwrap(),
+        (2, Duration::from_millis(2))
     );
 }
 

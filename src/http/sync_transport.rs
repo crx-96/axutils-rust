@@ -19,7 +19,7 @@ use crate::telemetry::http as http_trace;
 #[cfg(feature = "http-async")]
 use tokio::runtime::Handle;
 
-use super::coalesce::SyncFlight;
+use super::coalesce::{DispatchRole, SyncFlight};
 use super::policy::{self, SyncLeaderGuard};
 use super::prepared::{self, AttemptError, PreparedRequest};
 use super::retry::RetryPolicy;
@@ -59,49 +59,53 @@ impl HttpClient {
             return self.execute_network_sync(&prepared, deadline);
         };
 
-        // 短临界区内选定角色；容量不足时先释放状态锁，再独立发起网络请求。
-        let (flight, leader, cached) = {
+        // 短临界区内选定角色；仅 Leader 分支分配新的 SyncFlight，缓存命中与绕过零额外分配。
+        let role = {
             let mut state = policy::recover_lock(&self.sync_state);
-            let cached = if prepared.deduplication_policy.cache_enabled() {
-                state.cache.get(&key, Instant::now())
-            } else {
-                None
-            };
-            if cached.is_some() {
-                (Arc::new(SyncFlight::new()), false, cached)
+            if prepared.deduplication_policy.cache_enabled()
+                && let Some(response) = state.cache.get(&key, Instant::now())
+            {
+                DispatchRole::Cached(response)
             } else if let Some(existing) = state.in_flight.get(&key) {
-                (Arc::clone(existing), false, None)
+                DispatchRole::Follower(Arc::clone(existing))
             } else if state.in_flight.len() >= prepared.deduplication_policy.max_inflight_keys() {
-                drop(state);
-                #[cfg(feature = "tracing")]
-                http_trace::record_dispatch("sync", &prepared.method, "capacity_bypass");
-                return self.execute_network_sync(&prepared, deadline);
+                DispatchRole::Bypass
             } else {
                 let flight = Arc::new(SyncFlight::new());
-                state.in_flight.insert(key.clone(), Arc::clone(&flight));
-                (flight, true, None)
+                state
+                    .in_flight
+                    .insert(Arc::clone(&key), Arc::clone(&flight));
+                DispatchRole::Leader(flight)
             }
         };
 
-        // 缓存结果直接返回；follower 只等待 leader，不复制网络操作。
-        if let Some(response) = cached {
-            #[cfg(feature = "tracing")]
-            http_trace::record_dispatch("sync", &prepared.method, "cache_hit");
-            return Ok(response);
-        }
-        if !leader {
-            #[cfg(feature = "tracing")]
-            http_trace::record_dispatch("sync", &prepared.method, "follower");
-            return flight.wait(deadline);
-        }
+        // 离开状态锁后按角色执行：缓存直接返回、follower 等待、绕过或 leader 执行网络请求。
+        match role {
+            DispatchRole::Cached(response) => {
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("sync", &prepared.method, "cache_hit");
+                Ok(response)
+            }
+            DispatchRole::Follower(flight) => {
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("sync", &prepared.method, "follower");
+                flight.wait(deadline)
+            }
+            DispatchRole::Bypass => {
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("sync", &prepared.method, "capacity_bypass");
+                self.execute_network_sync(&prepared, deadline)
+            }
+            DispatchRole::Leader(flight) => {
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("sync", &prepared.method, "leader");
 
-        #[cfg(feature = "tracing")]
-        http_trace::record_dispatch("sync", &prepared.method, "leader");
-
-        // 守卫接管在途键，正常/异常退出都能发布结果并清理占位。
-        let guard = SyncLeaderGuard::new(self, key, flight, prepared);
-        let result = self.execute_network_sync(&guard.prepared, deadline);
-        guard.finish(result)
+                // 守卫接管在途键，正常/异常退出都能发布结果并清理占位。
+                let guard = SyncLeaderGuard::new(self, key, flight, prepared);
+                let result = self.execute_network_sync(&guard.prepared, deadline);
+                guard.finish(result)
+            }
+        }
     }
 
     /// 在同一个总 deadline 内执行有限尝试，并读取有界响应。

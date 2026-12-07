@@ -165,10 +165,8 @@ impl AxumShutdownHandle {
 
 /// 预留启动权的守卫；bind 失败或启动阶段取消时自动恢复 Ready。
 pub(super) struct StartGuard {
-    /// 预留所属的服务身份。
-    shared: Arc<Shared>,
-    /// 是否已将清理责任交给运行阶段；为真时不回滚状态。
-    committed: bool,
+    /// 尚未移交给运行阶段的服务身份；进入 Running 后置为 None。
+    shared: Option<Arc<Shared>>,
 }
 impl StartGuard {
     /// 仅允许 Ready 进入 Starting；其他状态返回对应生命周期错误。
@@ -180,8 +178,7 @@ impl StartGuard {
                 *p = Phase::Starting;
                 drop(p);
                 Ok(Self {
-                    shared,
-                    committed: false,
+                    shared: Some(shared),
                 })
             }
             Phase::Starting | Phase::Running | Phase::Draining(_) => Err(AxumError::AlreadyRunning),
@@ -189,41 +186,84 @@ impl StartGuard {
             Phase::Abandoned => Err(AxumError::Abandoned),
         }
     }
-    /// listener 已准备好，由紧接着创建的运行守卫接管异常退出处理。
-    pub(super) fn commit(&mut self) {
-        self.committed = true
-    }
-}
-impl Drop for StartGuard {
-    /// 只回滚仍属于本次未提交启动的 Starting 状态。
-    fn drop(&mut self) {
-        if !self.committed {
-            let mut p = self.shared.phase.lock().expect("Axum phase mutex poisoned");
-            if matches!(*p, Phase::Starting) {
-                *p = Phase::Ready;
-            }
+    /// listener 已就绪：推进到 Running 并移交服务身份给运行阶段守卫。
+    pub(super) fn into_active(mut self) -> ActiveGuard {
+        let shared = self
+            .shared
+            .take()
+            .expect("StartGuard must hold shared state before activation");
+        *shared.phase.lock().expect("Axum phase mutex poisoned") = Phase::Running;
+        ActiveGuard {
+            shared: Some(shared),
         }
     }
 }
-/// 运行期间的异常退出守卫；未完成时标记 Abandoned 并释放关闭协调任务。
+impl Drop for StartGuard {
+    /// 只回滚未进入 Running 的 Starting 占位；外部调用在 Starting 阶段只读，状态必为 Starting。
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            *shared.phase.lock().expect("Axum phase mutex poisoned") = Phase::Ready;
+        }
+    }
+}
+/// 运行期间的异常退出守卫；未显式 finish 时标记 Abandoned 并释放关闭协调任务。
 pub(super) struct ActiveGuard {
-    /// 当前运行服务的共享状态。
-    pub(super) shared: Arc<Shared>,
-    /// 是否已完成全部正常关闭步骤；仅成功返回前设为真。
-    pub(super) complete: bool,
+    /// 当前运行服务的共享状态；正常完成关闭后置为 None。
+    shared: Option<Arc<Shared>>,
+}
+impl ActiveGuard {
+    /// 标记正常关闭完成，推进至 Stopped 终态并解除异常退出回滚。
+    pub(super) fn finish(mut self) {
+        if let Some(shared) = self.shared.take() {
+            *shared.phase.lock().expect("Axum phase mutex poisoned") = Phase::Stopped;
+        }
+    }
 }
 impl Drop for ActiveGuard {
     /// 取消或错误返回不能被误报为 Stopped，同时确保提前通知不会丢失。
     fn drop(&mut self) {
-        if !self.complete {
-            let mut p = self.shared.phase.lock().expect("Axum phase mutex poisoned");
-            *p = Phase::Abandoned;
+        if let Some(shared) = self.shared.take() {
+            *shared.phase.lock().expect("Axum phase mutex poisoned") = Phase::Abandoned;
             // Axum 将 graceful future 放入独立 task；它可能尚未首次 poll，必须保存通知许可。
-            self.shared.notify.notify_one();
+            shared.notify.notify_one();
         }
     }
 }
-/// 等待宿主 future 或程序化通知，并优先保留已登记的首个关闭原因。
+/// 在单次临界区内裁决首个关闭原因并推进至 Draining；已处于 Draining 时保留原原因。
+///
+/// 若在 Running 态收到信号监听错误，则先推进为程序化 Draining 再透传该错误，由调用方按
+/// 失败路径交由 [`ActiveGuard`] 收尾至 Abandoned；其他状态收到错误则原样透传。
+fn record_shutdown(
+    shared: &Shared,
+    result: Result<AxumShutdownReason, AxumError>,
+) -> Result<AxumShutdownReason, AxumError> {
+    let mut phase = shared.phase.lock().expect("Axum phase mutex poisoned");
+    match (result, &*phase) {
+        (Ok(reason), Phase::Running) => {
+            *phase = Phase::Draining(reason.clone());
+            Ok(reason)
+        }
+        (Ok(_), Phase::Draining(first)) => Ok(first.clone()),
+        // 信号监听失败时先标记进入 Draining 避免重复启动，再透传错误让外层跳过 finish() 进入 Abandoned。
+        (Err(error), Phase::Running) => {
+            *phase = Phase::Draining(AxumShutdownReason::Programmatic);
+            Err(error)
+        }
+        // 已处于 Draining/Stopped/Abandoned 时不再覆写状态，直接透传结果或信号错误。
+        (other, _) => other,
+    }
+}
+
+/// 读取由程序化通知唤醒时已登记的关闭原因；异常中止时返回默认程序化标签而不覆盖终态。
+fn read_notified_reason(shared: &Shared) -> AxumShutdownReason {
+    let phase = shared.phase.lock().expect("Axum phase mutex poisoned");
+    match &*phase {
+        Phase::Draining(reason) => reason.clone(),
+        _ => AxumShutdownReason::Programmatic,
+    }
+}
+
+/// 等待宿主 future 或程序化通知，在单次加锁中确定首个关闭原因并推进至 Draining。
 pub(super) async fn coordinated_custom_shutdown<F>(
     shared: Arc<Shared>,
     shutdown: F,
@@ -233,26 +273,17 @@ where
 {
     // 获胜分支返回后丢弃另一个 future；这也释放宿主关闭 future 捕获的资源。
     tokio::select! {
-        _ = shared.notify.notified() => {
-            let phase = shared.phase.lock().expect("Axum phase mutex poisoned");
-            Ok(match &*phase { Phase::Draining(reason) => reason.clone(), _ => AxumShutdownReason::Programmatic })
-        },
-        reason = shutdown => {
-            let phase = shared.phase.lock().expect("Axum phase mutex poisoned");
-            Ok(match &*phase { Phase::Draining(first) => first.clone(), _ => reason })
-        },
+        _ = shared.notify.notified() => Ok(read_notified_reason(&shared)),
+        reason = shutdown => record_shutdown(&shared, Ok(reason)),
     }
 }
 
-/// 等待程序化通知或平台信号；注册失败交由运行路径作为错误处理。
+/// 等待程序化通知或平台信号，在单次加锁中确定首个关闭原因或保留信号错误。
 pub(super) async fn default_shutdown(shared: Arc<Shared>) -> Result<AxumShutdownReason, AxumError> {
     // 信号监听只在服务运行时启动，库初始化与 builder 构造不修改信号状态。
     tokio::select! {
-        _ = shared.notify.notified() => {
-            let phase = shared.phase.lock().expect("Axum phase mutex poisoned");
-            Ok(match &*phase { Phase::Draining(reason) => reason.clone(), _ => AxumShutdownReason::Programmatic })
-        },
-        result = wait_os_signal() => result,
+        _ = shared.notify.notified() => Ok(read_notified_reason(&shared)),
+        result = wait_os_signal() => record_shutdown(&shared, result),
     }
 }
 #[cfg(unix)]
@@ -314,8 +345,7 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let shutdown = coordinated_custom_shutdown(shared.clone(), PendingSignal(dropped.clone()));
         drop(ActiveGuard {
-            shared: shared.clone(),
-            complete: false,
+            shared: Some(shared.clone()),
         });
 
         let reason = time::timeout(Duration::from_millis(100), shutdown)

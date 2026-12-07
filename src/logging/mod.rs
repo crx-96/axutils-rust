@@ -131,17 +131,17 @@ impl LogFileConfig {
     }
 
     fn appender(&self) -> Result<RollingFileAppender, LogError> {
+        // Path::file_name 契约保证不会返回空 OsStr，只需确认可转为 UTF-8 文件名前缀。
         let file_name = self
             .path
             .file_name()
             .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
             .ok_or(LogError::InvalidPath)?;
 
+        // file_name 存在时 parent() 必然返回 Some：单文件名相对路径返回 Some("")，映射到当前目录。
         let directory = match self.path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             Some(_) if self.path.is_relative() => Path::new("."),
-            None if self.path.is_relative() => Path::new("."),
             _ => return Err(LogError::InvalidPath),
         };
 

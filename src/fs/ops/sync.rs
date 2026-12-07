@@ -116,7 +116,7 @@ pub(crate) fn copy_file(source: &Path, destination: &Path) -> Result<u64, FsErro
     // 先拒绝自复制，避免平台相关的截断或错误行为。
     validate_copy_paths(source, destination)?;
     // 分别检查最终源和目标项；目标可缺失，链接和特殊文件保持拒绝。
-    let source_is_file = ensure_regular_file(
+    ensure_regular_file(
         OP_COPY_FILE,
         source,
         fs::symlink_metadata(source),
@@ -124,9 +124,7 @@ pub(crate) fn copy_file(source: &Path, destination: &Path) -> Result<u64, FsErro
         destination,
         false,
     )?;
-    debug_assert!(source_is_file);
-
-    let _destination_exists = ensure_regular_file(
+    ensure_regular_file(
         OP_COPY_FILE,
         destination,
         fs::symlink_metadata(destination),

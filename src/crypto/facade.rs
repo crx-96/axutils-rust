@@ -35,11 +35,6 @@ pub struct CryptoUtils;
 static AES_CIPHER: OnceLock<AesCipher> = OnceLock::new();
 
 impl CryptoUtils {
-    #[cfg(feature = "aes")]
-    fn aes_cipher() -> Result<&'static AesCipher, CryptoError> {
-        AES_CIPHER.get().ok_or(CryptoError::NotInitialized)
-    }
-
     /// 把字节编码为小写十六进制字符串。
     ///
     /// # Errors
@@ -140,8 +135,8 @@ impl CryptoUtils {
         encoding: TextEncoding,
         options: Base64Options,
     ) -> Result<String, CryptoError> {
-        let bytes = encoding.encode(text)?;
-        base64_codec::encode(&bytes, options)
+        let bytes = encoding.encode_cow(text)?;
+        base64_codec::encode(bytes.as_ref(), options)
     }
 
     /// 按 `options` 指定的字母表与填充设置严格解码 Base64 字符串为字节。
@@ -194,7 +189,7 @@ impl CryptoUtils {
         options: Base64Options,
     ) -> Result<String, CryptoError> {
         let bytes = base64_codec::decode(input, options)?;
-        encoding.decode(bytes)
+        encoding.decode_vec(bytes)
     }
 
     /// 计算 MD5 摘要，返回 16 字节原始摘要。
@@ -251,8 +246,8 @@ impl CryptoUtils {
     /// ```
     #[cfg(feature = "md5")]
     pub fn md5_text(text: &str, encoding: TextEncoding) -> Result<[u8; 16], CryptoError> {
-        let bytes = encoding.encode(text)?;
-        Ok(md5::digest(&bytes))
+        let bytes = encoding.encode_cow(text)?;
+        Ok(md5::digest(bytes.as_ref()))
     }
 
     /// 先按 `encoding` 把 `text` 编码为字节，再计算 32 字符小写十六进制 MD5 摘要。
@@ -271,8 +266,8 @@ impl CryptoUtils {
     /// ```
     #[cfg(feature = "md5")]
     pub fn md5_hex_text(text: &str, encoding: TextEncoding) -> Result<String, CryptoError> {
-        let bytes = encoding.encode(text)?;
-        let digest = md5::digest(&bytes);
+        let bytes = encoding.encode_cow(text)?;
+        let digest = md5::digest(bytes.as_ref());
         Ok(hex::encode_lower_fixed(&digest))
     }
 
@@ -300,13 +295,10 @@ impl CryptoUtils {
     pub fn aes_init(key: AesKey, mode: AesMode) -> Result<(), CryptoError> {
         #[cfg(feature = "tracing")]
         let started = Instant::now();
-        let result = if AES_CIPHER.get().is_some() {
-            Err(CryptoError::AlreadyInitialized)
-        } else {
-            AES_CIPHER
-                .set(AesCipher::new(key, mode))
-                .map_err(|_| CryptoError::AlreadyInitialized)
-        };
+        // AesCipher::new 为纯栈值移动且不可失败，直接依赖 OnceLock::set 保证单次初始化语义。
+        let result = AES_CIPHER
+            .set(AesCipher::new(key, mode))
+            .map_err(|_| CryptoError::AlreadyInitialized);
         #[cfg(feature = "tracing")]
         crypto_trace::record_init("aes_init", &result, started);
         result
@@ -377,7 +369,7 @@ impl CryptoUtils {
     /// 尚未初始化时返回 [`CryptoError::NotInitialized`]。
     #[cfg(feature = "aes")]
     pub fn cipher() -> Result<&'static AesCipher, CryptoError> {
-        Self::aes_cipher()
+        AES_CIPHER.get().ok_or(CryptoError::NotInitialized)
     }
 }
 

@@ -42,12 +42,24 @@ pub(super) struct CacheEntry {
     expires_at: Instant,
 }
 
+/// 状态锁内判定的本次请求调度角色，仅在 Leader 分支分配新的共享完成槽。
+pub(super) enum DispatchRole<F> {
+    /// 命中未到期的完成缓存，可直接返回共享响应。
+    Cached(HttpResponse),
+    /// 命中正在执行的相同请求，跟随等待既有完成槽。
+    Follower(Arc<F>),
+    /// 成为该键的首个执行者，负责驱动网络请求并发布结果。
+    Leader(Arc<F>),
+    /// 超过在途键上限，绕过去重独立执行网络请求。
+    Bypass,
+}
+
 /// 同时按条目数和正文总字节限制的插入顺序缓存。
 pub(super) struct CompletedCache {
-    /// 请求键到响应的有界索引。
-    entries: HashMap<RequestKey, CacheEntry>,
+    /// 请求键到响应的有界索引，使用 `Arc<RequestKey>` 避免队列与索引双份深拷贝。
+    entries: HashMap<Arc<RequestKey>, CacheEntry>,
     /// 插入顺序队列，用于按最早插入条目逐出；不是 LRU。
-    order: VecDeque<RequestKey>,
+    order: VecDeque<Arc<RequestKey>>,
     /// 缓存内所有响应正文长度之和，用于总字节预算。
     body_bytes: usize,
 }
@@ -64,31 +76,28 @@ impl CompletedCache {
 
     /// 返回未到期的共享响应；命中到期项时同步清理索引、顺序队列和字节计数。
     pub(super) fn get(&mut self, key: &RequestKey, now: Instant) -> Option<HttpResponse> {
-        // TTL 使用单调时间，读取不会续期或改变逐出顺序。
-        let expired = self
-            .entries
-            .get(key)
-            .map(|entry| entry.expires_at <= now)
-            .unwrap_or(false);
-        if expired {
-            self.remove(key);
-            return None;
+        // 单次查找判断有效期，TTL 使用单调时间，读取不会续期或改变逐出顺序。
+        let entry = self.entries.get(key)?;
+        if entry.expires_at > now {
+            return Some(entry.response.clone());
         }
-        self.entries.get(key).map(|entry| entry.response.clone())
+        self.remove(key);
+        None
     }
 
     /// 在容量预算内插入响应，按最早插入项逐出；超过单项预算时直接跳过。
     pub(super) fn insert(
         &mut self,
-        key: RequestKey,
+        key: Arc<RequestKey>,
         response: HttpResponse,
         expires_at: Instant,
         max_entries: usize,
         max_body_bytes: usize,
     ) {
-        // 大于整体正文预算的单项不能进入缓存，避免为永远放不下的项逐出其他结果。
+        // 大于整体正文预算的单项不能进入缓存，避免为永远放不下的项逐出其他结果；
+        // max_entries 由 DeduplicationPolicy 保证 >= 1。
         let response_body_len = response.body().len();
-        if response_body_len > max_body_bytes || max_entries == 0 {
+        if response_body_len > max_body_bytes {
             return;
         }
         // 覆盖旧键前先撤销它的计数，再逐出足够的旧项满足两种独立预算。
@@ -105,7 +114,7 @@ impl CompletedCache {
         }
         // 预算检查完成后统一提交顺序、索引和字节计数。
         self.body_bytes += response_body_len;
-        self.order.push_back(key.clone());
+        self.order.push_back(Arc::clone(&key));
         self.entries.insert(
             key,
             CacheEntry {
@@ -119,7 +128,11 @@ impl CompletedCache {
     fn remove(&mut self, key: &RequestKey) {
         if let Some(entry) = self.entries.remove(key) {
             self.body_bytes = self.body_bytes.saturating_sub(entry.response.body().len());
-            if let Some(index) = self.order.iter().position(|candidate| candidate == key) {
+            if let Some(index) = self
+                .order
+                .iter()
+                .position(|candidate| candidate.as_ref() == key)
+            {
                 self.order.remove(index);
             }
         }
@@ -129,7 +142,7 @@ impl CompletedCache {
 /// 同步执行路径在短临界区内共享的合并索引和完成缓存。
 pub(super) struct SyncState {
     /// 当前执行中的同步 leader，follower 克隆对应 flight 后离开状态锁。
-    pub(super) in_flight: HashMap<RequestKey, Arc<SyncFlight>>,
+    pub(super) in_flight: HashMap<Arc<RequestKey>, Arc<SyncFlight>>,
     /// 与同步执行路径独立绑定的有限完成缓存。
     pub(super) cache: CompletedCache,
 }
@@ -200,7 +213,7 @@ impl SyncFlight {
 /// 异步执行路径专属的合并状态，不与同步连接池共享在途请求。
 pub(super) struct AsyncState {
     /// 当前执行中的异步 leader，不与同步路径共享请求。
-    pub(super) in_flight: HashMap<RequestKey, Arc<AsyncFlight>>,
+    pub(super) in_flight: HashMap<Arc<RequestKey>, Arc<AsyncFlight>>,
     /// 与异步执行路径绑定的有限完成缓存。
     pub(super) cache: CompletedCache,
 }

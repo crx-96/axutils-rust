@@ -4,7 +4,7 @@
 第三方正常依赖；网络、异步、数据库、配置后端、模板和加密后端均按需启用。
 
 - MSRV：Rust 1.95
-- 当前 crate 版本：`3.1.0`
+- 当前 crate 版本：`3.2.0`
 - Edition：2024
 - 默认 feature：`[]`
 
@@ -43,14 +43,14 @@ use axutils::{
 
 ```toml
 [dependencies]
-axutils = { version = "3.1", default-features = false }
+axutils = { version = "3.2", default-features = false }
 ```
 
 按能力组合：
 
 ```toml
 [dependencies.axutils]
-version = "3.1"
+version = "3.2"
 default-features = false
 features = ["config-yaml", "http-async", "http-json", "redis-async"]
 ```

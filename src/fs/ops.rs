@@ -109,15 +109,15 @@ fn ensure_regular_file(
     source: &Path,
     destination: &Path,
     allow_missing: bool,
-) -> Result<bool, FsError> {
+) -> Result<(), FsError> {
     // 使用 symlink_metadata 的最终项类型；仅允许目标缺失，其他错误保留源/目标角色。
     match metadata {
-        Ok(metadata) if metadata.file_type().is_file() => Ok(true),
+        Ok(metadata) if metadata.file_type().is_file() => Ok(()),
         Ok(_) => Err(FsError::UnsupportedEntry {
             operation,
             path: path.to_path_buf(),
         }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && allow_missing => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && allow_missing => Ok(()),
         Err(error) => Err(pair_io_error(operation, source, destination, &error)),
     }
 }

@@ -123,27 +123,16 @@ impl RedisError {
             ErrorKind::AuthenticationFailed => {
                 Self::Transport(RedisTransportErrorKind::Authentication)
             }
-            ErrorKind::Parse | ErrorKind::UnexpectedReturnType => {
+            ErrorKind::Parse | ErrorKind::UnexpectedReturnType | ErrorKind::RESP3NotSupported => {
                 Self::Transport(RedisTransportErrorKind::Protocol)
             }
             ErrorKind::Server(_) | ErrorKind::Extension => {
                 Self::Transport(RedisTransportErrorKind::Server)
             }
-            ErrorKind::Io => {
-                if error.is_io_error() {
-                    Self::Transport(RedisTransportErrorKind::Network)
-                } else {
-                    Self::Transport(RedisTransportErrorKind::Other)
-                }
-            }
+            ErrorKind::Io => Self::Transport(RedisTransportErrorKind::Network),
             ErrorKind::ClusterConnectionNotFound => {
                 Self::Transport(RedisTransportErrorKind::Connection)
             }
-            ErrorKind::RESP3NotSupported => Self::Transport(RedisTransportErrorKind::Protocol),
-            ErrorKind::InvalidClientConfig | ErrorKind::Client => {
-                Self::Transport(RedisTransportErrorKind::Other)
-            }
-            _ if error.is_cluster_error() => Self::Transport(RedisTransportErrorKind::Connection),
             _ => Self::Transport(RedisTransportErrorKind::Other),
         }
     }

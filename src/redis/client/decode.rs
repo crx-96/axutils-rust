@@ -3,24 +3,17 @@ use serde::de::DeserializeOwned;
 
 use super::super::{codec, commands, config::RedisConfig, error::RedisError};
 
-/// 检查所有存在值的单值与累计响应预算，保留缺失位置及原始二进制内容。
+/// 原地检查所有存在值的单值与累计响应预算，通过后直接返回原集合，避免外层重分配。
 pub(super) fn check_optional_values(
     values: Vec<Option<Vec<u8>>>,
     config: &RedisConfig,
 ) -> Result<Vec<Option<Vec<u8>>>, RedisError> {
     // 累计只包含实际存在的有效载荷，None 不增加字节但保留结果位置。
     let mut response_bytes = 0;
-    values
-        .into_iter()
-        .map(|value| {
-            value
-                .map(|bytes| {
-                    response_bytes = commands::add_response_bytes(response_bytes, &bytes, config)?;
-                    Ok(bytes)
-                })
-                .transpose()
-        })
-        .collect()
+    for bytes in values.iter().flatten() {
+        response_bytes = commands::add_response_bytes(response_bytes, bytes, config)?;
+    }
+    Ok(values)
 }
 
 #[cfg(feature = "redis-async")]
@@ -29,12 +22,12 @@ pub(super) fn decode_optional_values<T: DeserializeOwned>(
     values: Vec<Option<Vec<u8>>>,
     config: &RedisConfig,
 ) -> Result<Vec<Option<T>>, RedisError> {
-    // 先判预算再反序列化，避免异步路径的错误分类随解码顺序改变。
+    // 先判预算再反序列化，避免异步路径的错误分类随解码顺序改变；单值上限已在上面完成检查。
     check_optional_values(values, config)?
         .into_iter()
         .map(|value| {
             value
-                .map(|bytes| codec::decode(&bytes, config.max_value_bytes))
+                .map(|bytes| codec::decode_unchecked(&bytes))
                 .transpose()
         })
         .collect()
@@ -123,7 +116,8 @@ pub(super) fn decode_collection<T: DeserializeOwned>(
         .into_iter()
         .map(|bytes| {
             response_bytes = commands::add_response_bytes(response_bytes, &bytes, config)?;
-            codec::decode(&bytes, config.max_value_bytes)
+            // add_response_bytes 已校验单值上限，直接反序列化避免重复比较长度。
+            codec::decode_unchecked(&bytes)
         })
         .collect()
 }

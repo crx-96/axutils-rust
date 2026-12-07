@@ -10,6 +10,7 @@ use super::{
     stats::FsTransferStats,
 };
 
+/// 异步按固定块大小逐段读取流，消费完输入或遇到 EOF 返回最后一块。
 async fn read_chunk<R: AsyncRead + Unpin>(
     reader: &mut R,
     chunk_size: usize,
@@ -31,6 +32,7 @@ async fn read_chunk<R: AsyncRead + Unpin>(
     Ok(Some(chunk))
 }
 
+/// 按块串行执行异步流式读取、处理与有界写入；每块写入后立即 flush 以确保已写前缀落盘。
 pub(super) async fn process<R, W, C>(
     reader: &mut R,
     writer: &mut W,
@@ -70,6 +72,11 @@ where
         if !output.is_empty() {
             writer
                 .write_all(&output)
+                .await
+                .map_err(|error| destination_io(destination, error))?;
+            // tokio::fs::File::write_all 仅将缓冲交由后台写入；逐块 flush 确保提前失败时已写前缀已落盘且无悬空写入。
+            writer
+                .flush()
                 .await
                 .map_err(|error| destination_io(destination, error))?;
         }

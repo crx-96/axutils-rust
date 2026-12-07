@@ -8,7 +8,7 @@
 
 ```toml
 [dependencies]
-axutils = { version = "3.1", features = ["rand"] }
+axutils = { version = "3.2", features = ["rand"] }
 ```
 
 ```rust

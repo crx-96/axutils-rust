@@ -214,10 +214,36 @@ impl EmailConfig {
         Ok(self)
     }
 
-    /// 克隆已校验的地址和可选显示名，生成邮件构建器使用的发件 mailbox。
-    pub(super) fn mailbox(&self) -> Mailbox {
-        Mailbox::new(self.from_name.clone(), self.from.clone())
+    /// 消费已校验配置并按值拆解发件 mailbox 与连接字段，避免初始化客户端时克隆身份和凭据。
+    pub(super) fn into_parts(self) -> EmailConfigParts {
+        EmailConfigParts {
+            from: Mailbox::new(self.from_name, self.from),
+            host: self.host,
+            port: self.port,
+            security: self.security,
+            username: self.username,
+            password: self.password,
+            timeout: self.timeout,
+        }
     }
+}
+
+/// 由已校验 [`EmailConfig`] 拆解出的拥有型发件身份与连接参数，仅供客户端装配消费。
+pub(super) struct EmailConfigParts {
+    /// 发件人 mailbox（含可选显示名）。
+    pub(super) from: Mailbox,
+    /// SMTP 服务器主机名。
+    pub(super) host: String,
+    /// SMTP 端口。
+    pub(super) port: u16,
+    /// 强制传输层安全模式。
+    pub(super) security: EmailSecurity,
+    /// SMTP 认证用户名。
+    pub(super) username: String,
+    /// SMTP 认证密码。
+    pub(super) password: String,
+    /// 单次发送与 I/O 等待时限。
+    pub(super) timeout: Duration,
 }
 
 impl fmt::Debug for EmailConfig {
@@ -239,13 +265,8 @@ impl fmt::Debug for EmailConfig {
 
 /// 校验不带端口的 ASCII DNS 名称；只返回固定的 `host` 字段错误。
 fn validate_host(host: &str) -> Result<(), EmailError> {
-    // 先拒绝整体非法输入和 IP，再逐 label 检查 DNS 长度、字符与连字符位置。
-    if host.is_empty()
-        || host.len() > MAX_HOST_BYTES
-        || host.trim() != host
-        || contains_control(host)
-        || host.parse::<IpAddr>().is_ok()
-    {
+    // 空白和控制字符会被下方的 ASCII 字母/数字/连字符白名单必然拒绝，无需预先扫描。
+    if host.is_empty() || host.len() > MAX_HOST_BYTES || host.parse::<IpAddr>().is_ok() {
         return Err(EmailError::invalid_config("host"));
     }
 

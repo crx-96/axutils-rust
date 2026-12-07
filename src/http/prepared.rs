@@ -6,7 +6,7 @@ use url::Url;
 
 use super::DeduplicationPolicy;
 use super::headers::HttpHeaders;
-use super::request::{HttpMethod, HttpRequest};
+use super::request::{self, HttpMethod, HttpRequest, HttpRequestParts};
 use super::retry::RetryPolicy;
 use super::{HttpClient, HttpError, HttpTransportErrorKind};
 
@@ -18,8 +18,10 @@ pub(super) struct PreparedRequest {
     pub(super) method: HttpMethod,
     /// 完成跨源过滤与默认/请求合并的有界 header。
     pub(super) headers: HttpHeaders,
-    /// 可选的已限长拥有型正文；None 与空正文在去重语义上不同。
+    /// 可选的已限长拥有型正文；异步末次尝试可直接移走以省去整块拷贝。
     pub(super) body: Option<Vec<u8>>,
+    /// 记录原始请求是否携带正文，即使异步末次尝试移走正文仍可供缓存资格判断。
+    pub(super) has_body: bool,
     /// 本次调用最终生效的总网络时间预算。
     pub(super) timeout: Duration,
     /// 本次调用最终生效的重试策略。
@@ -41,34 +43,33 @@ pub(super) enum AttemptError {
 impl HttpClient {
     /// 合并配置和请求选项，并在进入网络层前执行 URL、Header 与请求体限制检查。
     pub(super) fn prepare(&self, request: HttpRequest) -> Result<PreparedRequest, HttpError> {
+        let HttpRequestParts {
+            target,
+            method,
+            headers: request_headers,
+            body,
+            timeout,
+            retry_policy,
+            deduplication_policy,
+        } = request.into_parts();
         // 先解析最终地址；绝对请求可以覆盖基地址，但跨源时不携带默认敏感 header。
-        let url = request.resolve(self.config.base_url_ref())?;
-        let filtered_defaults;
-        let defaults = if self
+        let url = request::resolve_target(target, self.config.base_url_ref())?;
+        let strip_sensitive_defaults = self
             .config
             .base_url_ref()
-            .is_some_and(|base_url| !same_origin(base_url, &url))
-        {
-            filtered_defaults = self.config.default_headers().without_sensitive();
-            &filtered_defaults
-        } else {
-            self.config.default_headers()
-        };
-        // 合并保持普通重复 header 的顺序；敏感默认项与请求项冲突时明确报错。
-        let headers = HttpHeaders::merge(defaults, request.headers())?;
-        let method = request.method().clone();
-        let timeout = request.timeout().unwrap_or(self.config.request_timeout());
-        let retry_policy = request
-            .retry_policy()
-            .cloned()
-            .unwrap_or_else(|| self.config.retry_policy().clone());
-        let deduplication_policy = request
-            .deduplication_policy()
-            .cloned()
-            .unwrap_or_else(|| self.config.deduplication_policy().clone());
-        let deduplication_opt_in = request.deduplication_policy().is_some();
-        // 转移正文所有权并应用客户端预算，确保任何网络尝试之前完成本地限制检查。
-        let body = request.into_body();
+            .is_some_and(|base_url| !same_origin(base_url, &url));
+        // 直接按值合入请求 header 并跳过跨源敏感默认项，免去中间副本与重复克隆。
+        let headers = HttpHeaders::merge_request(
+            self.config.default_headers(),
+            request_headers,
+            strip_sensitive_defaults,
+        )?;
+        let timeout = timeout.unwrap_or(self.config.request_timeout());
+        let retry_policy = retry_policy.unwrap_or_else(|| self.config.retry_policy().clone());
+        let deduplication_opt_in = deduplication_policy.is_some();
+        let deduplication_policy =
+            deduplication_policy.unwrap_or_else(|| self.config.deduplication_policy().clone());
+        // 应用客户端正文预算，确保任何网络尝试之前完成本地限制检查。
         if let Some(body) = &body
             && body.len() > self.config.max_request_body_bytes()
         {
@@ -76,11 +77,13 @@ impl HttpClient {
                 limit: self.config.max_request_body_bytes(),
             });
         }
+        let has_body = body.is_some();
         Ok(PreparedRequest {
             url,
             method,
             headers,
             body,
+            has_body,
             timeout,
             retry_policy,
             deduplication_policy,

@@ -7,7 +7,10 @@ use super::{
     ensure_regular_file, io_error, pair_io_error, read_budget, validate_copy_paths,
     validate_max_entries,
 };
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 use tokio::{
     fs::{self as async_fs, File as AsyncFile, OpenOptions as AsyncOpenOptions},
     io::{AsyncReadExt, AsyncWriteExt},
@@ -163,7 +166,7 @@ pub(crate) async fn copy_file_async(source: PathBuf, destination: PathBuf) -> Re
     ensure_runtime()?;
 
     // 分别检查最终源和目标项；目标可缺失，链接和特殊文件保持拒绝。
-    let source_is_file = ensure_regular_file(
+    ensure_regular_file(
         OP_COPY_FILE,
         &source,
         async_fs::symlink_metadata(&source).await,
@@ -171,9 +174,7 @@ pub(crate) async fn copy_file_async(source: PathBuf, destination: PathBuf) -> Re
         &destination,
         false,
     )?;
-    debug_assert!(source_is_file);
-
-    let _destination_exists = ensure_regular_file(
+    ensure_regular_file(
         OP_COPY_FILE,
         &destination,
         async_fs::symlink_metadata(&destination).await,
@@ -190,7 +191,7 @@ pub(crate) async fn copy_file_async(source: PathBuf, destination: PathBuf) -> Re
 
 /// 在调用方 runtime 中按上限加一字节读取，超过预算时失败并保留调用入口的操作分类。
 async fn read_bytes_with_operation_async(
-    path: PathBuf,
+    path: &Path,
     max_bytes: usize,
     operation: &'static str,
 ) -> Result<Vec<u8>, FsError> {
@@ -198,19 +199,19 @@ async fn read_bytes_with_operation_async(
     let budget = read_budget(max_bytes)?;
     ensure_runtime()?;
 
-    let file = AsyncFile::open(&path)
+    let file = AsyncFile::open(path)
         .await
-        .map_err(|error| io_error(operation, &path, &error))?;
+        .map_err(|error| io_error(operation, path, &error))?;
     let mut buffer = Vec::new();
     file.take(budget)
         .read_to_end(&mut buffer)
         .await
-        .map_err(|error| io_error(operation, &path, &error))?;
+        .map_err(|error| io_error(operation, path, &error))?;
 
     // 超限内容不会交给调用方，且读取阶段最多保留预算允许的字节。
     if buffer.len() > max_bytes {
         return Err(FsError::FileTooLarge {
-            path,
+            path: path.to_path_buf(),
             limit: max_bytes,
         });
     }
@@ -219,7 +220,7 @@ async fn read_bytes_with_operation_async(
 
 /// 在调用方 runtime 中读取有界原始字节，不解释编码。
 pub(crate) async fn read_bytes_async(path: PathBuf, max_bytes: usize) -> Result<Vec<u8>, FsError> {
-    read_bytes_with_operation_async(path, max_bytes, OP_READ_BYTES).await
+    read_bytes_with_operation_async(&path, max_bytes, OP_READ_BYTES).await
 }
 
 /// 在调用方 runtime 中有界读取后执行严格 UTF-8 校验，不进行有损转换。
@@ -227,12 +228,9 @@ pub(crate) async fn read_to_string_async(
     path: PathBuf,
     max_bytes: usize,
 ) -> Result<String, FsError> {
-    let path_for_error = path.clone();
-    let buffer = read_bytes_with_operation_async(path, max_bytes, OP_READ_TO_STRING).await?;
-    // 保留错误路径副本，编码失败时不将读取内容暴露到错误对象。
-    String::from_utf8(buffer).map_err(|_| FsError::NotUtf8 {
-        path: path_for_error,
-    })
+    let buffer = read_bytes_with_operation_async(&path, max_bytes, OP_READ_TO_STRING).await?;
+    // 编码失败时直接移交路径，不在正常路径提前克隆 PathBuf，也不暴露非法字节。
+    String::from_utf8(buffer).map_err(|_| FsError::NotUtf8 { path })
 }
 
 /// 在调用方 runtime 中创建或截断后写入全部内容，沿用底层非原子写入语义。

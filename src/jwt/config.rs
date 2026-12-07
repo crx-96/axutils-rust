@@ -308,22 +308,6 @@ impl JwtValidation {
         self.leeway = leeway;
         Ok(self)
     }
-
-    pub(crate) fn validate_resources(&self) -> Result<(), JwtError> {
-        if self.leeway > MAX_LEEWAY {
-            return Err(JwtError::InvalidConfig { field: "leeway" });
-        }
-        if let Some(values) = &self.audience {
-            validate_stored_allowlist(values, "audience")?;
-        }
-        if let Some(values) = &self.issuers {
-            validate_stored_allowlist(values, "issuers")?;
-        }
-        if let Some(value) = &self.subject {
-            validate_string(value, "subject")?;
-        }
-        Ok(())
-    }
 }
 
 impl Default for JwtValidation {
@@ -390,14 +374,6 @@ impl fmt::Display for JwtConfig {
     }
 }
 
-/// 已校验配置拆出的内部所有权部分。
-pub(crate) struct JwtConfigParts {
-    pub(crate) algorithm: JwtAlgorithm,
-    pub(crate) signing_key: Option<JwtSigningKey>,
-    pub(crate) verification_key: Option<JwtVerificationKey>,
-    pub(crate) validation: JwtValidation,
-}
-
 impl JwtConfig {
     /// 构造一次初始化配置并完成算法/key、资源和 validation allowlist 校验。
     ///
@@ -430,10 +406,7 @@ impl JwtConfig {
         if signing_key.is_none() && verification_key.is_none() {
             return Err(JwtError::InvalidConfig { field: "keys" });
         }
-        if algorithm.backend().is_none() {
-            return Err(JwtError::InvalidConfig { field: "algorithm" });
-        }
-        validation.validate_resources()?;
+        // JwtValidation 的范围与 allowlist 约束已由各自 builder 构造期强制保证，此处仅校验密钥与算法匹配。
         let family = algorithm.family();
         if let Some(key) = signing_key.as_ref() {
             validate_key_for_algorithm(
@@ -451,7 +424,7 @@ impl JwtConfig {
                 key.family(),
                 key.rsa_modulus_bits(),
                 key.ec_curve(),
-                key.is_public_rsa_der(),
+                false,
                 family,
                 algorithm,
                 false,
@@ -482,15 +455,6 @@ impl JwtConfig {
             verification_key,
             validation,
         })
-    }
-
-    pub(crate) fn into_parts(self) -> JwtConfigParts {
-        JwtConfigParts {
-            algorithm: self.algorithm,
-            signing_key: self.signing_key,
-            verification_key: self.verification_key,
-            validation: self.validation,
-        }
     }
 }
 
@@ -537,9 +501,6 @@ fn validate_key_for_algorithm(
             return Err(JwtError::InvalidKey { kind: "ec_curve" });
         }
     }
-    if algorithm.backend().is_none() {
-        return Err(JwtError::InvalidConfig { field: "algorithm" });
-    }
     Ok(())
 }
 
@@ -563,19 +524,6 @@ where
         return Err(JwtError::InvalidConfig { field });
     }
     Ok(result)
-}
-
-fn validate_stored_allowlist(values: &[String], field: &'static str) -> Result<(), JwtError> {
-    if values.is_empty() || values.len() > MAX_ALLOWLIST_ITEMS {
-        return Err(JwtError::InvalidConfig { field });
-    }
-    for (index, value) in values.iter().enumerate() {
-        validate_string(value, field)?;
-        if values[..index].iter().any(|existing| existing == value) {
-            return Err(JwtError::InvalidConfig { field });
-        }
-    }
-    Ok(())
 }
 
 fn validate_string(value: &str, field: &'static str) -> Result<String, JwtError> {

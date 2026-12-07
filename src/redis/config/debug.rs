@@ -12,10 +12,7 @@ impl fmt::Debug for RedisConfig {
                     &"single"
                 },
             )
-            .field(
-                "endpoint_count",
-                &self.cluster_nodes().map_or(1, |nodes| nodes.len()),
-            )
+            .field("endpoint_count", &self.endpoint_count())
             .field("endpoints", &"[REDACTED]")
             .field("pool_size", &self.pool_size)
             .field("connection_timeout", &self.connection_timeout)

@@ -16,8 +16,6 @@ pub(crate) fn record_connect(
     result: &Result<SqlxClient, SqlxError>,
     started: Instant,
 ) {
-    let duration_ms = super::duration_ms(started);
-    let acquire_timeout_ms = super::duration_to_ms(metadata.acquire_timeout);
     match result {
         Ok(_) => ::tracing::debug!(
             target: "axutils::sqlx",
@@ -26,10 +24,10 @@ pub(crate) fn record_connect(
             sqlite_memory = metadata.sqlite_memory,
             max_connections = metadata.max_connections,
             min_connections = metadata.min_connections,
-            acquire_timeout_ms,
+            acquire_timeout_ms = super::duration_to_ms(metadata.acquire_timeout),
             max_rows = metadata.max_rows,
             outcome = "success",
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::sqlx",
@@ -38,11 +36,11 @@ pub(crate) fn record_connect(
             sqlite_memory = metadata.sqlite_memory,
             max_connections = metadata.max_connections,
             min_connections = metadata.min_connections,
-            acquire_timeout_ms,
+            acquire_timeout_ms = super::duration_to_ms(metadata.acquire_timeout),
             max_rows = metadata.max_rows,
             outcome = "error",
             error_kind = error_kind(error),
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }
@@ -55,7 +53,6 @@ pub(crate) fn record_event<T>(
     result: &Result<T, SqlxError>,
     started: Instant,
 ) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(_) => ::tracing::debug!(
             target: "axutils::sqlx",
@@ -64,7 +61,7 @@ pub(crate) fn record_event<T>(
             rows,
             max_rows,
             outcome = "success",
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::sqlx",
@@ -74,7 +71,7 @@ pub(crate) fn record_event<T>(
             max_rows,
             outcome = "error",
             error_kind = error_kind(error),
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }
@@ -105,20 +102,19 @@ fn error_kind(error: &SqlxError) -> &'static str {
 }
 
 pub(crate) fn record_client_init(result: &Result<(), SqlxError>, started: Instant) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(()) => ::tracing::debug!(
             target: "axutils::sqlx",
             operation = "client_init",
             outcome = "success",
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::sqlx",
             operation = "client_init",
             outcome = "error",
             error_kind = error_kind(error),
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }

@@ -4,7 +4,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use url::{Url, form_urlencoded};
 
 use super::super::options::HttpRequestOptions;
-use super::super::request;
+use super::super::request::{self, RequestTarget};
 use super::super::{HttpError, HttpMethod, HttpRequest, HttpResponse};
 
 /// 把可选查询参数追加到 URL，再应用请求选项和可选 JSON Accept header。
@@ -32,59 +32,54 @@ pub(super) fn build_body_request<B: Serialize>(
     options: Option<HttpRequestOptions>,
     json_response: bool,
 ) -> Result<HttpRequest, HttpError> {
-    // None 保持无正文语义；Some 统一编码为 JSON 后交给请求模型的字节限制检查。
+    // 维持“先序列化正文、再解析 URL”的错误优先级；None 保持无正文语义。
     let body = body
         .map(|body| serde_json::to_vec(&body).map_err(|_| HttpError::JsonSerialize))
         .transpose()?;
-    build_request(
-        method,
-        url.as_ref().to_owned(),
-        body,
-        options,
-        json_response,
-    )
+    let target = request::parse_target(url.as_ref())?;
+    build_request(method, target, body, options, json_response)
 }
 
 /// 组装便捷 API 请求，只在调用方未提供时补充 JSON 内容类型与 Accept header。
-pub(super) fn build_request(
+fn build_request(
     method: HttpMethod,
-    url: String,
+    target: RequestTarget,
     body: Option<Vec<u8>>,
     options: Option<HttpRequestOptions>,
     json_response: bool,
 ) -> Result<HttpRequest, HttpError> {
-    // 请求模型校验 URL 和正文上限，选项中的重复 header 继续保留原顺序。
+    // URL 已在入口完成单次校验；此处应用正文上限并直接移入已验证选项。
     let has_body = body.is_some();
-    let mut request = HttpRequest::new(method, url)?;
+    let mut request = HttpRequest::from_target(method, target);
     if let Some(body) = body {
         request = request.with_body(body)?;
     }
     if let Some(options) = options {
-        request = options.apply_to_request(request)?;
+        options.apply_to_request(&mut request);
     }
-    // 不覆盖调用方明确设置的媒体类型，字节 API 也不隐式要求 JSON 响应。
+    // 不覆盖调用方明确设置的媒体类型，已知缺失时直接追加避免扫描替换。
     if has_body && !request.headers().contains("content-type") {
-        request = request.with_header("content-type", "application/json")?;
+        request = request.append_header("content-type", "application/json")?;
     }
     if json_response && !request.headers().contains("accept") {
-        request = request.with_header("accept", "application/json")?;
+        request = request.append_header("accept", "application/json")?;
     }
     Ok(request)
 }
 
-/// 对原始 URL 先校验，再追加序列化 query；保留已有参数且不允许 fragment。
-pub(super) fn append_query<Q: Serialize>(url: &str, query: Option<Q>) -> Result<String, HttpError> {
+/// 对原始 URL 先校验，再追加序列化 query 并直接返回已验证目标，避免二次解析 URL。
+fn append_query<Q: Serialize>(url: &str, query: Option<Q>) -> Result<RequestTarget, HttpError> {
     // parser 会规范化甚至剔除控制字符，不能把它的输出当作原始输入已合法的证据。
     request::validate_raw_url(url)?;
     let Some(query) = query else {
-        return Ok(url.to_owned());
+        return request::parse_validated_target(url);
     };
     let encoded = serde_urlencoded::to_string(&query).map_err(|_| HttpError::QuerySerialize)?;
     if encoded.is_empty() {
-        return Ok(url.to_owned());
+        return request::parse_validated_target(url);
     }
 
-    // 绝对地址用 URL API 追加编码参数，避免把 &、= 或非 ASCII 字符变为结构分隔符。
+    // 绝对地址用 URL API 追加编码参数后直接校验返回，避免转回字符串再解析一次。
     if let Ok(mut parsed) = Url::parse(url) {
         {
             let mut pairs = parsed.query_pairs_mut();
@@ -92,10 +87,11 @@ pub(super) fn append_query<Q: Serialize>(url: &str, query: Option<Q>) -> Result<
                 pairs.append_pair(&key, &value);
             }
         }
-        return Ok(parsed.into());
+        request::validate_absolute_url(&parsed)?;
+        return Ok(RequestTarget::Absolute(parsed));
     }
 
-    // 相对地址尚无 base URL，按现有 query 分隔符追加；最终解析仍由请求模型负责。
+    // 相对地址尚无 base URL，按现有 query 分隔符追加，再复核总长与跨主机约束。
     if url.contains('#') {
         return Err(HttpError::InvalidUrl);
     }
@@ -108,7 +104,7 @@ pub(super) fn append_query<Q: Serialize>(url: &str, query: Option<Q>) -> Result<
     } else {
         "?"
     };
-    Ok(format!("{url}{separator}{encoded}"))
+    request::validate_relative_target(format!("{url}{separator}{encoded}"))
 }
 
 /// 消费响应并以稳定错误边界解码 JSON；HTTP 错误状态本身不会改变解码流程。

@@ -124,6 +124,7 @@ impl FsTempConfig {
         Ok(())
     }
 
+    #[cfg(feature = "fs-temp")]
     pub(super) fn backend_directory(&self) -> PathBuf {
         self.directory.clone().unwrap_or_else(std::env::temp_dir)
     }

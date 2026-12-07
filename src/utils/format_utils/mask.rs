@@ -8,9 +8,9 @@ impl FormatUtils {
     /// 任一范围无效或结果内存预留失败时返回 `None`。空范围列表会返回输入的拥有副本。
     /// `replacement` 为 `None` 时，每一段统一替换为 `"****"`；传入空字符串可删除指定段。
     ///
-    /// 时间复杂度为 `O(n + r)`，其中 `n` 是输入字节数，`r` 是范围数量；实现会为字符边界和
-    /// 返回字符串分配与输入及输出长度相称的内存。调用方应限制不可信输入、范围数量和替换串
-    /// 长度。该方法只按位置替换内容，不识别字段语义，也不保证输入的其他副本已被清除。
+    /// 时间复杂度为 `O(n + r)`，其中 `n` 是输入字节数，`r` 是范围数量；实现仅为范围字节
+    /// 边界和返回字符串分配内存。调用方应限制不可信输入、范围数量和替换串长度。该方法
+    /// 只按位置替换内容，不识别字段语义，也不保证输入的其他副本已被清除。
     ///
     /// # Examples
     ///
@@ -32,40 +32,55 @@ impl FormatUtils {
         ranges: &[(usize, usize)],
         replacement: Option<&str>,
     ) -> Option<String> {
-        let replacement = replacement.unwrap_or("****");
-        let character_count = value.chars().count();
-        let boundary_capacity = character_count.checked_add(1)?;
-        let mut byte_offsets = Vec::new();
-        byte_offsets.try_reserve_exact(boundary_capacity).ok()?;
-        byte_offsets.push(0);
-        byte_offsets.extend(value.char_indices().skip(1).map(|(offset, _)| offset));
-        if !value.is_empty() {
-            byte_offsets.push(value.len());
+        if ranges.is_empty() {
+            let mut output = String::new();
+            output.try_reserve_exact(value.len()).ok()?;
+            output.push_str(value);
+            return Some(output);
         }
 
-        let mut previous_end = 0;
+        let replacement = replacement.unwrap_or("****");
+        let mut byte_ranges = Vec::new();
+        byte_ranges.try_reserve_exact(ranges.len()).ok()?;
+
+        // 按升序单遍推进字符游标，校验范围不重叠、非空且不越界，并直接记录对应字节区间。
+        let mut chars = value.char_indices().peekable();
+        let mut char_pos = 0usize;
+        let mut previous_end = 0usize;
         let mut masked_bytes = 0usize;
         for &(start, end) in ranges {
-            if start >= end || start < previous_end || end > character_count {
+            if start >= end || start < previous_end {
                 return None;
             }
-            masked_bytes = masked_bytes.checked_add(byte_offsets[end] - byte_offsets[start])?;
+            let start_delta = start - char_pos;
+            if start_delta > 0 {
+                chars.nth(start_delta - 1)?;
+                char_pos = start;
+            }
+            let start_byte = chars.peek().map_or(value.len(), |&(offset, _)| offset);
+
+            let end_delta = end - char_pos;
+            chars.nth(end_delta - 1)?;
+            char_pos = end;
+            let end_byte = chars.peek().map_or(value.len(), |&(offset, _)| offset);
+
+            masked_bytes += end_byte - start_byte;
+            byte_ranges.push((start_byte, end_byte));
             previous_end = end;
         }
 
+        // 所有脱敏区间互不重叠且落于输入范围内，因此 value.len() >= masked_bytes 必然成立；
+        // 替换串总字节数与最终容量仍需防溢出检查并显式预留内存。
         let replacements_bytes = replacement.len().checked_mul(ranges.len())?;
-        let output_capacity = value
-            .len()
-            .checked_sub(masked_bytes)?
-            .checked_add(replacements_bytes)?;
+        let output_capacity = (value.len() - masked_bytes).checked_add(replacements_bytes)?;
         let mut output = String::new();
         output.try_reserve_exact(output_capacity).ok()?;
 
         let mut copied_until = 0;
-        for &(start, end) in ranges {
-            output.push_str(&value[copied_until..byte_offsets[start]]);
+        for (start_byte, end_byte) in byte_ranges {
+            output.push_str(&value[copied_until..start_byte]);
             output.push_str(replacement);
-            copied_until = byte_offsets[end];
+            copied_until = end_byte;
         }
         output.push_str(&value[copied_until..]);
         Some(output)
@@ -111,13 +126,19 @@ impl FormatUtils {
         if start_position == 0 {
             return None;
         }
-        let local_character_count = local.chars().count();
-        let start_index = if local_character_count < start_position {
-            0
-        } else {
-            start_position - 1
-        };
-        Self::mask(email, &[(start_index, local_character_count)], None)
+
+        // 只定位保留前缀的字节边界：本地部分字符数不足 start_position 时退回 0（全脱敏）。
+        let prefix_len = local
+            .char_indices()
+            .nth(start_position - 1)
+            .map_or(0, |(offset, _)| offset);
+        let output_capacity = prefix_len.checked_add(5)?.checked_add(domain.len())?;
+        let mut output = String::new();
+        output.try_reserve_exact(output_capacity).ok()?;
+        output.push_str(&local[..prefix_len]);
+        output.push_str("****@");
+        output.push_str(domain);
+        Some(output)
     }
 }
 #[cfg(test)]

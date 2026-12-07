@@ -21,40 +21,44 @@ fn parse_options() -> ParseOption {
     }
 }
 
+/// 将 `rust-ini` 的 section 键转换为 `String`，兼容默认与下游 `case-insensitive` feature。
+#[inline]
+fn into_section_name(name: impl Into<String>) -> String {
+    name.into()
+}
+
+/// 将 INI 文本解析为 [`ConfigValue`]，并在深度预算内检测同级重复键。
 pub(crate) fn parse_value(text: &str, max_depth: usize) -> Result<ConfigValue, ConfigError> {
     let document = Ini::load_from_str_opt(text, parse_options()).map_err(map_parse_error)?;
 
     let mut root: BTreeMap<String, ConfigValue> = BTreeMap::new();
-    for (section_name, properties) in document.iter() {
-        if section_name.is_some() && max_depth < 2 {
-            return Err(ConfigError::DepthLimitExceeded { limit: max_depth });
-        }
-        let mut table: BTreeMap<String, ConfigValue> = BTreeMap::new();
-        for (key, value) in properties.iter() {
-            if table.contains_key(key) {
-                return Err(ConfigError::DuplicateKey {
-                    key: key.to_owned(),
-                });
-            }
-            table.insert(key.to_owned(), ConfigValue::String(value.to_owned()));
-        }
-
-        match section_name {
+    // 消费 Ini 所有权以直接移入键与值字符串，避免二次堆分配。
+    for (section_name, properties) in document {
+        match section_name.map(into_section_name) {
             None => {
-                for (key, value) in table {
+                // 通用 section 直接写入顶层表，避免额外构造临时中转表与二次查重。
+                for (key, value) in properties {
                     if root.contains_key(&key) {
                         return Err(ConfigError::DuplicateKey { key });
                     }
-                    root.insert(key, value);
+                    root.insert(key, ConfigValue::String(value));
                 }
             }
             Some(name) => {
-                if root.contains_key(name) {
-                    return Err(ConfigError::DuplicateKey {
-                        key: name.to_owned(),
-                    });
+                if max_depth < 2 {
+                    return Err(ConfigError::DepthLimitExceeded { limit: max_depth });
                 }
-                root.insert(name.to_owned(), ConfigValue::Table(table));
+                let mut table: BTreeMap<String, ConfigValue> = BTreeMap::new();
+                for (key, value) in properties {
+                    if table.contains_key(&key) {
+                        return Err(ConfigError::DuplicateKey { key });
+                    }
+                    table.insert(key, ConfigValue::String(value));
+                }
+                if root.contains_key(&name) {
+                    return Err(ConfigError::DuplicateKey { key: name });
+                }
+                root.insert(name, ConfigValue::Table(table));
             }
         }
     }

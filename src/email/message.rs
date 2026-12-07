@@ -341,11 +341,12 @@ mod tests {
         )
         .unwrap_or_else(|_| unreachable!());
 
+        let from = config().into_parts().from;
         let text = text
-            .into_lettre_from(&config().mailbox())
+            .into_lettre_from(&from)
             .unwrap_or_else(|_| unreachable!());
         let html = html
-            .into_lettre_from(&config().mailbox())
+            .into_lettre_from(&from)
             .unwrap_or_else(|_| unreachable!());
         let text = String::from_utf8(text.formatted()).unwrap_or_else(|_| unreachable!());
         let html = String::from_utf8(html.formatted()).unwrap_or_else(|_| unreachable!());

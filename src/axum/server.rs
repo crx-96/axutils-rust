@@ -4,11 +4,11 @@
 use super::AxumTimeoutStatus;
 #[cfg(feature = "axum-governor")]
 use super::middleware::GovernorCleanupGuard;
-use super::shutdown::{self, ActiveGuard, Phase, Shared, StartGuard};
+use super::shutdown::{self, ActiveGuard, Shared, StartGuard};
 use super::{AxumConfig, AxumError, AxumServeOutcome, AxumShutdownHandle, AxumShutdownReason};
 use axum::Router;
 use std::{future::Future, net::SocketAddr, sync::Arc};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::oneshot};
 
 /// 已收敛 state 的 Axum server builder；构造和 build 不访问网络。
 /// # Examples
@@ -87,15 +87,15 @@ impl AxumServerBuilder {
     /// # }
     /// ```
     pub fn build(self) -> Result<AxumServer, AxumError> {
+        // 路由构造错误不能发布为可运行实例；提前返回避免徒劳组装 tower-http layer。
+        if let Some(error) = self.build_error {
+            return Err(error);
+        }
         // 在统一出口安装有顺序要求的 layer，确保 timeout/panic 响应也携带 request ID。
         #[cfg(feature = "axum-tower-http")]
         let self_ = self.finalize_tower_http();
         #[cfg(not(feature = "axum-tower-http"))]
         let self_ = self;
-        // 路由构造错误不能发布为可运行实例；此时尚未 bind 或启动后台任务。
-        if let Some(error) = self_.build_error {
-            return Err(error);
-        }
         Ok(AxumServer {
             router: self_.router,
             config: self_.config,
@@ -164,13 +164,14 @@ impl AxumServer {
     /// ```
     pub async fn serve_addr(&self, addr: SocketAddr) -> Result<AxumServeOutcome, AxumError> {
         // 先取得唯一启动权；bind/local_addr 失败或取消时，由 StartGuard 恢复 Ready。
-        let mut start = StartGuard::reserve(self.shared.clone())?;
+        let start = StartGuard::reserve(self.shared.clone())?;
         let listener = TcpListener::bind(addr).await.map_err(AxumError::Io)?;
         let local = listener.local_addr().map_err(AxumError::Io)?;
-        start.commit();
+        let active = start.into_active();
         self.run(
             listener,
             local,
+            active,
             shutdown::default_shutdown(self.shared.clone()),
         )
         .await
@@ -187,12 +188,13 @@ impl AxumServer {
     /// ```
     pub async fn serve(&self, listener: TcpListener) -> Result<AxumServeOutcome, AxumError> {
         // listener 所有权随调用转入运行；查询失败仍释放本次预留的启动权。
-        let mut start = StartGuard::reserve(self.shared.clone())?;
+        let start = StartGuard::reserve(self.shared.clone())?;
         let local = listener.local_addr().map_err(AxumError::Io)?;
-        start.commit();
+        let active = start.into_active();
         self.run(
             listener,
             local,
+            active,
             shutdown::default_shutdown(self.shared.clone()),
         )
         .await
@@ -223,12 +225,13 @@ impl AxumServer {
         F: Future<Output = AxumShutdownReason> + Send + 'static,
     {
         // 启动检查与默认入口一致，关闭 future 由协调器与程序化 handle 共同驱动。
-        let mut start = StartGuard::reserve(self.shared.clone())?;
+        let start = StartGuard::reserve(self.shared.clone())?;
         let local = listener.local_addr().map_err(AxumError::Io)?;
-        start.commit();
+        let active = start.into_active();
         self.run(
             listener,
             local,
+            active,
             shutdown::coordinated_custom_shutdown(self.shared.clone(), shutdown),
         )
         .await
@@ -238,41 +241,16 @@ impl AxumServer {
         &self,
         listener: TcpListener,
         local: SocketAddr,
+        active: ActiveGuard,
         shutdown: F,
     ) -> Result<AxumServeOutcome, AxumError>
     where
         F: Future<Output = Result<AxumShutdownReason, AxumError>> + Send + 'static,
     {
-        // listener 已可用，进入 Running 后立即安装守卫；后续取消或错误都会进入 Abandoned。
-        {
-            let mut p = self.shared.phase.lock().expect("Axum phase mutex poisoned");
-            *p = Phase::Running;
-        }
-        let mut active = ActiveGuard {
-            shared: self.shared.clone(),
-            complete: false,
-        };
-        let shared = self.shared.clone();
-        let reason = Arc::new(std::sync::Mutex::new(None));
-        let captured = reason.clone();
-        // Axum 会在独立任务中等待该 future，因此结果通过共享槽传回完成路径。
+        // Axum 在独立任务中等待关闭 future；通过一次性通道传回已在协调器中裁决的首个原因。
+        let (reason_tx, mut reason_rx) = oneshot::channel();
         let graceful = async move {
-            let result = shutdown.await;
-            let mut phase = shared.phase.lock().expect("Axum phase mutex poisoned");
-            // 程序化关闭可能先登记原因；宿主 future 或信号不能覆盖已有 Draining 原因。
-            let result = match (result, &*phase) {
-                (Ok(reason), Phase::Running) => {
-                    *phase = Phase::Draining(reason.clone());
-                    Ok(reason)
-                }
-                (Ok(_), Phase::Draining(first)) => Ok(first.clone()),
-                (other, _) => other,
-            };
-            if result.is_err() && matches!(*phase, Phase::Running) {
-                *phase = Phase::Draining(AxumShutdownReason::Programmatic);
-            }
-            drop(phase);
-            *captured.lock().expect("shutdown result mutex poisoned") = Some(result);
+            let _ = reason_tx.send(shutdown.await);
         };
         // Provider 后台清理只存在于运行期间；异常退出时守卫也会发出停止通知。
         #[cfg(feature = "axum-governor")]
@@ -290,18 +268,11 @@ impl AxumServer {
         // Drain 完成后先等待 provider 任务退出，再发布终态与调用结果。
         #[cfg(feature = "axum-governor")]
         cleanup.stop().await?;
-        // 协调任务 panic 也会触发 Axum drain，但不会写入结果；不能将它误报为正常关闭。
-        let result = reason
-            .lock()
-            .expect("shutdown result mutex poisoned")
-            .take()
-            .ok_or(AxumError::BackgroundTask)?;
-        let reason = result?;
-        {
-            let mut p = self.shared.phase.lock().expect("Axum phase mutex poisoned");
-            *p = Phase::Stopped;
-        }
-        active.complete = true;
+        // 协调任务 panic 也会触发 Axum drain，但通道会在无发送的情况下关闭；不能误报正常关闭。
+        let reason = reason_rx
+            .try_recv()
+            .map_err(|_| AxumError::BackgroundTask)??;
+        active.finish();
         Ok(AxumServeOutcome::new(local, reason))
     }
 }

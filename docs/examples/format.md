@@ -9,7 +9,7 @@
 
 ```toml
 [dependencies]
-axutils = { version = "3.1", features = ["template-minijinja"] }
+axutils = { version = "3.2", features = ["template-minijinja"] }
 serde = { version = "1", features = ["derive"] }
 ```
 

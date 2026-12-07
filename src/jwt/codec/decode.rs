@@ -1,4 +1,3 @@
-use jsonwebtoken::Validation as BackendValidation;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use super::super::{claims, clock, header};
@@ -68,29 +67,20 @@ impl JwtCodec {
             .verification_key
             .as_ref()
             .ok_or(JwtError::MissingVerificationKey)?;
-        let algorithm = self
-            .algorithm
-            .backend()
-            .ok_or(JwtError::InvalidConfig { field: "algorithm" })?;
+        let algorithm = self.algorithm.backend();
         // 公钥格式只取决于实例配置；后续 token 复用结果，各自仍须通过签名验证。
         (*self
             .verification_key_format
             .get_or_init(|| verification_key.validate_for_decode(algorithm)))?;
-        let mut backend_validation = BackendValidation::new(algorithm);
-        backend_validation.algorithms.clear();
-        backend_validation.algorithms.push(algorithm);
-        backend_validation.required_spec_claims.clear();
-        backend_validation.validate_exp = false;
-        backend_validation.validate_nbf = false;
-        backend_validation.validate_aud = false;
-        backend_validation.aud = None;
-        backend_validation.iss = None;
-        backend_validation.sub = None;
 
         // 忽略后端的 claims 返回值。验签成功后，两个读取方都使用预检过的 payload 字节。
         ensure_crypto_provider()?;
-        jsonwebtoken::decode::<IgnoredAny>(token, verification_key.backend(), &backend_validation)
-            .map_err(|error| error_map::map_decode_error(&error, verification_key.family()))?;
+        jsonwebtoken::decode::<IgnoredAny>(
+            token,
+            verification_key.backend(),
+            &self.backend_validation,
+        )
+        .map_err(|error| error_map::map_decode_error(&error, verification_key.family()))?;
         let now = if self.validation.validate_exp || self.validation.validate_nbf {
             Some(match fixed_now {
                 Some(now) => now,

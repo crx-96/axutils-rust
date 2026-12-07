@@ -5,6 +5,7 @@ use crate::crypto::CryptoError;
 const LOWER: &[u8; 16] = b"0123456789abcdef";
 const UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
+/// 使用给定 ASCII 映射表将原始字节直接编码到 `String`，避免二次 UTF-8 验证扫描。
 fn encode(input: &[u8], table: &[u8; 16]) -> Result<String, CryptoError> {
     let len = input
         .len()
@@ -12,16 +13,16 @@ fn encode(input: &[u8], table: &[u8; 16]) -> Result<String, CryptoError> {
         .ok_or(CryptoError::OutputTooLarge {
             operation: "hex_encode",
         })?;
-    let mut out = Vec::new();
+    let mut out = String::new();
     out.try_reserve_exact(len)
         .map_err(|_| CryptoError::OutputTooLarge {
             operation: "hex_encode",
         })?;
     for &byte in input {
-        out.push(table[(byte >> 4) as usize]);
-        out.push(table[(byte & 0x0f) as usize]);
+        out.push(table[(byte >> 4) as usize] as char);
+        out.push(table[(byte & 0x0f) as usize] as char);
     }
-    Ok(String::from_utf8(out).expect("hex table only contains ASCII characters"))
+    Ok(out)
 }
 
 pub(crate) fn encode_lower(input: &[u8]) -> Result<String, CryptoError> {

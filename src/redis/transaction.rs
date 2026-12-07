@@ -1,10 +1,13 @@
 use std::time::Duration;
 
+use ::redis::Arg;
 use serde::Serialize;
 
 use super::{
     codec,
-    commands::{add_transaction_bytes, command, duration_millis, duration_seconds},
+    commands::{
+        add_transaction_bytes, command, duration_millis, duration_seconds, validate_non_empty,
+    },
     config::RedisConfig,
     error::RedisError,
 };
@@ -49,9 +52,9 @@ impl RedisTransaction {
         key_value: K,
         value: T,
     ) -> Result<(), RedisError> {
-        let key_value = self.key(key_value)?;
+        let key_value = self.key(&key_value)?;
         let value = codec::encode(&value, self.max_value_bytes)?;
-        self.push(command("SET", [key_value, value]))
+        self.push(command("SET", [key_value, value.as_slice()]))
     }
 
     /// 排队一个带毫秒 TTL 的 MessagePack `SET`。
@@ -69,7 +72,7 @@ impl RedisTransaction {
         value: T,
         ttl: Duration,
     ) -> Result<(), RedisError> {
-        let key_value = self.key(key_value)?;
+        let key_value = self.key(&key_value)?;
         let value = codec::encode(&value, self.max_value_bytes)?;
         let millis = duration_millis(ttl)?;
         let mut command = ::redis::cmd("SET");
@@ -91,8 +94,8 @@ impl RedisTransaction {
         key_value: K,
         value: V,
     ) -> Result<(), RedisError> {
-        let key_value = self.key(key_value)?;
-        let value = codec::raw(value, self.max_value_bytes)?;
+        let key_value = self.key(&key_value)?;
+        let value = codec::raw(&value, self.max_value_bytes)?;
         self.push(command("SET", [key_value, value]))
     }
 
@@ -111,8 +114,8 @@ impl RedisTransaction {
         value: V,
         ttl: Duration,
     ) -> Result<(), RedisError> {
-        let key_value = self.key(key_value)?;
-        let value = codec::raw(value, self.max_value_bytes)?;
+        let key_value = self.key(&key_value)?;
+        let value = codec::raw(&value, self.max_value_bytes)?;
         let millis = duration_millis(ttl)?;
         let mut command = ::redis::cmd("SET");
         command.arg(key_value).arg(value).arg("PX").arg(millis);
@@ -129,7 +132,8 @@ impl RedisTransaction {
     /// let _ = RedisTransaction::delete::<&str>;
     /// ```
     pub fn delete<K: AsRef<[u8]>>(&mut self, key_value: K) -> Result<(), RedisError> {
-        self.push(command("DEL", [self.key(key_value)?]))
+        let key_value = self.key(&key_value)?;
+        self.push(command("DEL", [key_value]))
     }
 
     /// 排队 MessagePack `HSET`。
@@ -147,10 +151,10 @@ impl RedisTransaction {
         field_value: F,
         value: T,
     ) -> Result<(), RedisError> {
-        let key_value = self.key(key_value)?;
-        let field_value = self.field(field_value)?;
+        let key_value = self.key(&key_value)?;
+        let field_value = self.field(&field_value)?;
         let value = codec::encode(&value, self.max_value_bytes)?;
-        self.push(command("HSET", [key_value, field_value, value]))
+        self.push(command("HSET", [key_value, field_value, value.as_slice()]))
     }
 
     /// 排队 raw `HSET`。
@@ -168,9 +172,9 @@ impl RedisTransaction {
         field_value: F,
         value: V,
     ) -> Result<(), RedisError> {
-        let key_value = self.key(key_value)?;
-        let field_value = self.field(field_value)?;
-        let value = codec::raw(value, self.max_value_bytes)?;
+        let key_value = self.key(&key_value)?;
+        let field_value = self.field(&field_value)?;
+        let value = codec::raw(&value, self.max_value_bytes)?;
         self.push(command("HSET", [key_value, field_value, value]))
     }
 
@@ -188,10 +192,9 @@ impl RedisTransaction {
         key_value: K,
         field_value: F,
     ) -> Result<(), RedisError> {
-        self.push(command(
-            "HDEL",
-            [self.key(key_value)?, self.field(field_value)?],
-        ))
+        let key_value = self.key(&key_value)?;
+        let field_value = self.field(&field_value)?;
+        self.push(command("HDEL", [key_value, field_value]))
     }
 
     /// 排队以秒为单位的 `EXPIRE`。
@@ -209,8 +212,9 @@ impl RedisTransaction {
         ttl: Duration,
     ) -> Result<(), RedisError> {
         let seconds = duration_seconds(ttl)?;
+        let key_value = self.key(&key_value)?;
         let mut command = ::redis::cmd("EXPIRE");
-        command.arg(self.key(key_value)?).arg(seconds);
+        command.arg(key_value).arg(seconds);
         self.push(command)
     }
 
@@ -224,43 +228,78 @@ impl RedisTransaction {
     /// let _ = RedisTransaction::persist::<&str>;
     /// ```
     pub fn persist<K: AsRef<[u8]>>(&mut self, key_value: K) -> Result<(), RedisError> {
-        self.push(command("PERSIST", [self.key(key_value)?]))
+        let key_value = self.key(&key_value)?;
+        self.push(command("PERSIST", [key_value]))
     }
 
+    /// 返回事务队列是否尚未加入任何命令。
     pub(crate) fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }
 
-    pub(crate) fn commands(&self) -> &[::redis::Cmd] {
-        &self.commands
+    /// 消费事务上下文并按排队顺序移交已校验命令，避免执行时重复克隆。
+    pub(crate) fn into_commands(self) -> Vec<::redis::Cmd> {
+        self.commands
     }
 
-    fn key<K: AsRef<[u8]>>(&self, value: K) -> Result<Vec<u8>, RedisError> {
-        let value = value.as_ref();
-        if value.is_empty() || value.len() > self.max_key_bytes {
-            return Err(RedisError::InvalidKey);
-        }
-        Ok(value.to_vec())
+    /// 校验事务命令使用的 key，返回借用切片避免提前分配。
+    fn key<'a, K: AsRef<[u8]> + ?Sized>(&self, value: &'a K) -> Result<&'a [u8], RedisError> {
+        validate_non_empty(value.as_ref(), self.max_key_bytes, RedisError::InvalidKey)
     }
 
-    fn field<F: AsRef<[u8]>>(&self, value: F) -> Result<Vec<u8>, RedisError> {
-        let value = value.as_ref();
-        if value.is_empty() || value.len() > self.max_key_bytes {
-            return Err(RedisError::InvalidField);
-        }
-        Ok(value.to_vec())
+    /// 校验事务命令使用的 Hash field，返回借用切片避免提前分配。
+    fn field<'a, F: AsRef<[u8]> + ?Sized>(&self, value: &'a F) -> Result<&'a [u8], RedisError> {
+        validate_non_empty(value.as_ref(), self.max_key_bytes, RedisError::InvalidField)
     }
 
+    /// 在命令数与 RESP 字节预算内将已构造命令入队。
     fn push(&mut self, command: ::redis::Cmd) -> Result<(), RedisError> {
         if self.commands.len() >= self.max_commands {
             return Err(RedisError::ValueTooLarge {
                 limit: self.max_commands,
             });
         }
-        let bytes = command.get_packed_command().len();
+        // 直接按 RESP 帧格式计算字节数，无需调用 get_packed_command 整包分配临时缓冲。
+        let bytes = packed_command_len(&command).ok_or(RedisError::ValueTooLarge {
+            limit: self.max_bytes,
+        })?;
         self.encoded_bytes = add_transaction_bytes(self.encoded_bytes, bytes, self.max_bytes)?;
         self.commands.push(command);
         Ok(())
+    }
+}
+
+/// 零分配计算命令的 RESP 数组编码总字节数，与上游 `Cmd::get_packed_command().len()` 一致。
+fn packed_command_len(command: &::redis::Cmd) -> Option<usize> {
+    let args = command.args_iter();
+    let argc = args.len();
+    if argc == 0 {
+        return Some(0);
+    }
+    // 数组头格式为 "*<argc>\r\n"。
+    let mut total = 1usize.checked_add(decimal_digits(argc))?.checked_add(2)?;
+    for arg in args {
+        let len = match arg {
+            Arg::Simple(bytes) => bytes.len(),
+            Arg::Cursor => 1,
+            // 上游未来新增 Arg 变体时回退到精确编码长度，保持字节预算契约不变。
+            _ => return Some(command.get_packed_command().len()),
+        };
+        // 每个参数格式为 "$<len>\r\n<bytes>\r\n"，固定包含 5 字节分隔符。
+        total = total
+            .checked_add(5)?
+            .checked_add(decimal_digits(len))?
+            .checked_add(len)?;
+    }
+    Some(total)
+}
+
+/// 返回无符号整数的十进制 ASCII 位数。
+fn decimal_digits(value: usize) -> usize {
+    if value == 0 {
+        1
+    } else {
+        value.ilog10() as usize + 1
     }
 }
 
@@ -304,5 +343,32 @@ mod tests {
             Err(RedisError::InvalidConfig { field: "ttl" })
         );
         assert!(transaction.is_empty());
+    }
+
+    #[test]
+    fn packed_command_len_matches_upstream_resp_encoding() {
+        let config = RedisConfig::single("redis://127.0.0.1:6379/0").unwrap();
+        let mut transaction = RedisTransaction::new(&config);
+        transaction.set("k", "value").unwrap();
+        transaction
+            .set_with_expiry("k2", 1234_u64, Duration::from_millis(250))
+            .unwrap();
+        transaction.set_bytes("k3", b"").unwrap();
+        transaction
+            .set_bytes_with_expiry("k4", b"\x00\xff", Duration::from_secs(10))
+            .unwrap();
+        transaction.delete("k5").unwrap();
+        transaction.hset("h", "f", vec![1_u8; 300]).unwrap();
+        transaction.hset_bytes("h", "f2", b"raw").unwrap();
+        transaction.hdel("h", "f2").unwrap();
+        transaction.expire("k", Duration::from_secs(60)).unwrap();
+        transaction.persist("k").unwrap();
+
+        let expected: usize = transaction
+            .commands
+            .iter()
+            .map(|cmd| cmd.get_packed_command().len())
+            .sum();
+        assert_eq!(transaction.encoded_bytes, expected);
     }
 }

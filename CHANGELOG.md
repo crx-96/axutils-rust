@@ -4,6 +4,18 @@
 重大重构同时提供简短的结构与维护摘要；检查结果由实际验收交付说明，不将未执行的测试记为通过。
 未发布的变更记入 `[Unreleased]`，发布时按 `Cargo.toml` 的 `[package].version` 归档。
 
+## [3.2.0]
+
+### Refactored
+
+- 全面优化内部热路径的内存分配与所有权移交，保持公共 API、feature 隔离与运行时语义不变：消除 `Axum`、`Config`、`Crypto`、`Email`、`FS`、`HTTP`、`JWT`、`Logging`、`Redis`、`Scheduler`、`SQLx`、`Telemetry`、`Time` 及通用 `utils` 中的冗余 `.clone()`、临时容器分配与重复扫描。
+- 以借用视图与单遍处理替代中间缓冲，包括 `JWT` 标准声明原文借用提取、`FormatUtils::mask` / `mask_email` 单遍游标切片、`AesKey` 定长枚举与栈上随机填充、`ConfigValue` 反序列化键借用、`Time` 模板强类型分段渲染与 `SQLx` 零分配参数匹配。
+- 收紧内部模块可见性与生命周期守卫实现，并同步补全、校对相关内部结构与处理阶段注释。
+
+### Documentation
+
+- 更新 [README.md](README.md) 与 [docs/examples](docs/examples/) 中的版本引用至 `3.2.0` / `3.2`。
+
 ## [3.1.0]
 
 ### Changed

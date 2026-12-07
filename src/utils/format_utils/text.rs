@@ -64,7 +64,7 @@ impl FormatUtils {
         let mut rest = template;
 
         // 沿原文的字符边界前进，从而先发现最早位置；find 保留相同位置的表内优先级。
-        while !rest.is_empty() {
+        while let Some(character) = rest.chars().next() {
             if let Some(&(marker, value)) = replacements
                 .iter()
                 .find(|(marker, _)| !marker.is_empty() && rest.starts_with(*marker))
@@ -76,11 +76,8 @@ impl FormatUtils {
             }
 
             // 当前边界没有匹配时保留一个完整 Unicode 字符，并继续处理剩余原文。
-            let mut characters = rest.chars();
-            if let Some(character) = characters.next() {
-                output.push(character);
-            }
-            rest = characters.as_str();
+            output.push(character);
+            rest = &rest[character.len_utf8()..];
         }
         output
     }

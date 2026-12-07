@@ -2,10 +2,7 @@
 
 use std::time::Duration;
 
-use super::super::{
-    commands,
-    error::{RedisError, RedisTransportErrorKind},
-};
+use super::super::error::{RedisError, RedisTransportErrorKind};
 
 /// 锁所有者 token 的固定字节数，由操作系统随机源填充。
 pub(super) const TOKEN_BYTES: usize = 32;
@@ -24,19 +21,14 @@ pub(super) const RENEW_SCRIPT: &str = r#"if redis.call("GET", KEYS[1]) == ARGV[1
 end
 return 0"#;
 
-/// 检查正值和 24 小时租约上限，再向上取整为命令使用的毫秒数。
-pub(crate) fn lock_ttl_millis(ttl: Duration) -> Result<i64, RedisError> {
+/// 检查正值和 24 小时租约上限，一次换算命令使用的毫秒数与 guard 记录的有效 TTL。
+pub(crate) fn lock_ttl(ttl: Duration) -> Result<(i64, Duration), RedisError> {
     if ttl.is_zero() || ttl > MAX_LOCK_TTL {
         return Err(RedisError::invalid_config("ttl"));
     }
-    commands::duration_millis(ttl)
-}
-
-/// 返回 Redis 实际采用的毫秒粒度 TTL，供 guard 状态和 Debug 使用。
-pub(crate) fn lock_ttl_duration(ttl: Duration) -> Result<Duration, RedisError> {
-    let millis = lock_ttl_millis(ttl)?;
-    let millis = u64::try_from(millis).map_err(|_| RedisError::invalid_config("ttl"))?;
-    Ok(Duration::from_millis(millis))
+    // ttl 落在 (0, 24h] 内，向上取整的毫秒数必位于 1..=86_400_000，无溢出风险。
+    let millis = ttl.as_nanos().div_ceil(1_000_000) as u64;
+    Ok((millis as i64, Duration::from_millis(millis)))
 }
 
 /// 从操作系统随机源产生不可预测的所有者 token，随机失败不提供弱随机回退。

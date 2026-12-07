@@ -49,21 +49,22 @@ impl de::Error for ConfigError {
 
 /// 把一个 [`ConfigValue`] 及其所在的键标签包装为 `serde::Deserializer`。
 pub(crate) struct ValueDeserializer<'de> {
+    /// 当前正在反序列化的配置值引用。
     value: &'de ConfigValue,
-    key: String,
+    /// 当前节点所属的键名借用，根节点为空字符串。
+    key: &'de str,
 }
 
 impl<'de> ValueDeserializer<'de> {
+    /// 构造根配置值的反序列化器。
     pub(crate) fn root(value: &'de ConfigValue) -> Self {
-        Self {
-            value,
-            key: String::new(),
-        }
+        Self { value, key: "" }
     }
 
+    /// 构造带当前键名上下文的类型不匹配错误，仅在失败路径复制键名。
     fn type_mismatch(&self, expected: &'static str) -> ConfigError {
         ConfigError::TypeMismatch {
-            key: self.key.clone(),
+            key: self.key.to_owned(),
             expected,
         }
     }
@@ -299,9 +300,12 @@ impl<'de> Deserializer<'de> for KeyDeserializer<'de> {
     }
 }
 
+/// 配置数组元素的顺序反序列化访问器。
 struct ValueSeqAccess<'de> {
+    /// 数组元素切片迭代器。
     iter: slice::Iter<'de, ConfigValue>,
-    key: String,
+    /// 所属外层字段名借用，供元素类型错误诊断复用。
+    key: &'de str,
 }
 
 impl<'de> SeqAccess<'de> for ValueSeqAccess<'de> {
@@ -315,7 +319,7 @@ impl<'de> SeqAccess<'de> for ValueSeqAccess<'de> {
             Some(value) => seed
                 .deserialize(ValueDeserializer {
                     value,
-                    key: self.key.clone(),
+                    key: self.key,
                 })
                 .map(Some),
             None => Ok(None),
@@ -354,10 +358,7 @@ impl<'de> MapAccess<'de> for ValueMapAccess<'de> {
                 expected: "a map value after its key",
             });
         };
-        seed.deserialize(ValueDeserializer {
-            value,
-            key: key.to_owned(),
-        })
+        seed.deserialize(ValueDeserializer { value, key })
     }
 }
 

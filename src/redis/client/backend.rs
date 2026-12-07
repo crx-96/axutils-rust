@@ -2,18 +2,20 @@
 
 use std::{fmt, sync::Arc};
 
-use ::redis::Client as UpstreamClient;
-#[cfg(feature = "redis-async")]
-use ::redis::aio::{ConnectionManager, MultiplexedConnection};
 #[cfg(feature = "redis-cluster")]
 use ::redis::cluster::ClusterClient;
 #[cfg(feature = "redis-cluster-async")]
 use ::redis::cluster_async::ClusterConnection as AsyncClusterConnection;
+#[cfg(feature = "redis-async")]
+use ::redis::{
+    Client as UpstreamClient,
+    aio::{ConnectionManager, MultiplexedConnection},
+};
 use r2d2::Pool;
 #[cfg(feature = "redis-async")]
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
-use crate::redis::{RedisConfig, RedisError};
+use crate::redis::{RedisConfig, RedisError, config::RedisMode};
 
 mod pool;
 #[cfg(feature = "redis-async")]
@@ -63,28 +65,34 @@ pub(super) enum SyncBackend {
     Fake(Arc<TestRedisBackend>),
 }
 
+/// 单机异步后端状态；单独装箱以压缩枚举体积，避免集群/未支持变体承担多余内存。
+#[cfg(feature = "redis-async")]
+pub(super) struct AsyncSingleBackend {
+    /// 只保存本地连接配置的上游客户端。
+    pub(super) client: UpstreamClient,
+    /// 普通命令共享当前轮的首连结果；新调用只替换已失败的一轮。
+    pub(super) manager: AsyncMutex<Arc<OnceCell<Result<ConnectionManager, RedisError>>>>,
+    /// 串行化异步事务并暂存上一笔可靠结束的事务连接；取出期间取消会丢弃连接。
+    pub(super) transaction: AsyncMutex<Option<MultiplexedConnection>>,
+}
+
+/// 集群异步后端状态；单独装箱以压缩枚举体积，避免单机变体承担集群字段大小。
+#[cfg(feature = "redis-cluster-async")]
+pub(super) struct AsyncClusterBackend {
+    /// 仅包含本地引导节点配置的上游客户端。
+    pub(super) client: ClusterClient,
+    /// 集群连接初始化槽；后续克隆共享上游路由状态。
+    pub(super) connection: AsyncMutex<Option<AsyncClusterConnection>>,
+}
+
 /// 异步连接及初始化门闩；普通命令和事务不共享同一连接。
 #[cfg(feature = "redis-async")]
 pub(super) enum AsyncBackend {
     /// 单机普通命令使用可重连 manager，事务使用独立且串行借出的连接。
-    Single {
-        /// 只保存本地连接配置的上游客户端。
-        client: UpstreamClient,
-        /// 普通命令共享当前轮的首连结果；新调用只替换已失败的一轮。
-        manager: AsyncMutex<Arc<OnceCell<Result<ConnectionManager, RedisError>>>>,
-        /// 暂存上一笔可靠结束的事务连接；取出期间取消会丢弃连接。
-        transaction: AsyncMutex<Option<MultiplexedConnection>>,
-        /// 串行化事务获取、执行及归还，避免两个事务混用状态。
-        transaction_lock: AsyncMutex<()>,
-    },
+    Single(Box<AsyncSingleBackend>),
     /// 集群异步连接独立于同步池，并在首次命令时初始化。
     #[cfg(feature = "redis-cluster-async")]
-    Cluster {
-        /// 仅包含本地引导节点配置的上游客户端。
-        client: ClusterClient,
-        /// 集群连接初始化槽；后续克隆共享上游路由状态。
-        connection: AsyncMutex<Option<AsyncClusterConnection>>,
-    },
+    Cluster(Box<AsyncClusterBackend>),
     /// 只启用同步 Cluster 时保留此状态，异步命令返回 UnsupportedMode。
     #[cfg(all(feature = "redis-cluster", not(feature = "redis-cluster-async")))]
     UnsupportedCluster,
@@ -116,35 +124,11 @@ impl RedisClient {
     /// let _clone = client.clone();
     /// ```
     pub fn new(config: RedisConfig) -> Result<Self, RedisError> {
-        // 按拓扑装配同步 manager；min_idle 为零，构造阶段不预热、不访问 Redis。
-        let sync = if let Some(url) = config.single_url() {
-            let client =
-                UpstreamClient::open(url).map_err(|_| RedisError::invalid_config("url"))?;
-            let manager = SingleManager {
-                client: client.clone(),
-                connection_timeout: config.connection_timeout,
-                response_timeout: config.response_timeout,
-            };
-            let pool = Pool::builder()
-                .max_size(config.pool_size as u32)
-                .min_idle(Some(0))
-                .connection_timeout(config.pool_checkout_timeout)
-                .build(manager)
-                .map_err(|_| RedisError::Pool)?;
-            SyncBackend::Single(pool)
-        } else {
-            #[cfg(feature = "redis-cluster")]
-            {
-                let nodes = config
-                    .cluster_nodes()
-                    .ok_or(RedisError::invalid_config("nodes"))?;
-                let client = ClusterClient::builder(nodes.to_vec())
-                    .connection_timeout(config.connection_timeout)
-                    .response_timeout(config.response_timeout)
-                    .build()
-                    .map_err(|_| RedisError::invalid_config("nodes"))?;
-                let manager = ClusterManager {
-                    client,
+        // 单次拓扑匹配直接复用已解析连接配置，同步池 min_idle 为零、异步后端仅建空槽。
+        let inner = match &config.mode {
+            RedisMode::Single(client) => {
+                let manager = SingleManager {
+                    client: client.clone(),
                     connection_timeout: config.connection_timeout,
                     response_timeout: config.response_timeout,
                 };
@@ -154,59 +138,53 @@ impl RedisClient {
                     .connection_timeout(config.pool_checkout_timeout)
                     .build(manager)
                     .map_err(|_| RedisError::Pool)?;
-                SyncBackend::Cluster(pool)
+                let sync = SyncBackend::Single(pool);
+                #[cfg(feature = "redis-async")]
+                let async_backend = AsyncBackend::Single(Box::new(AsyncSingleBackend {
+                    client: client.clone(),
+                    manager: AsyncMutex::default(),
+                    transaction: AsyncMutex::new(None),
+                }));
+                RedisClientInner {
+                    config,
+                    sync,
+                    #[cfg(feature = "redis-async")]
+                    async_backend,
+                }
             }
-            #[cfg(not(feature = "redis-cluster"))]
-            {
-                return Err(RedisError::invalid_config("url"));
-            }
-        };
-
-        // 异步后端这里只创建空槽，不依赖 runtime；首次命令再创建实际连接。
-        #[cfg(feature = "redis-async")]
-        let async_backend = if let Some(url) = config.single_url() {
-            let client =
-                UpstreamClient::open(url).map_err(|_| RedisError::invalid_config("url"))?;
-            AsyncBackend::Single {
-                client,
-                manager: AsyncMutex::default(),
-                transaction: AsyncMutex::new(None),
-                transaction_lock: AsyncMutex::new(()),
-            }
-        } else {
-            #[cfg(feature = "redis-cluster-async")]
-            {
-                let nodes = config
-                    .cluster_nodes()
-                    .ok_or(RedisError::invalid_config("nodes"))?;
-                let client = ClusterClient::builder(nodes.to_vec())
+            #[cfg(feature = "redis-cluster")]
+            RedisMode::Cluster(nodes) => {
+                let client = ClusterClient::builder(nodes.clone())
                     .connection_timeout(config.connection_timeout)
                     .response_timeout(config.response_timeout)
                     .build()
                     .map_err(|_| RedisError::invalid_config("nodes"))?;
-                AsyncBackend::Cluster {
-                    client,
+                #[cfg(feature = "redis-cluster-async")]
+                let async_backend = AsyncBackend::Cluster(Box::new(AsyncClusterBackend {
+                    client: client.clone(),
                     connection: AsyncMutex::new(None),
+                }));
+                #[cfg(all(feature = "redis-async", not(feature = "redis-cluster-async")))]
+                let async_backend = AsyncBackend::UnsupportedCluster;
+                let manager = ClusterManager { client };
+                let pool = Pool::builder()
+                    .max_size(config.pool_size as u32)
+                    .min_idle(Some(0))
+                    .connection_timeout(config.pool_checkout_timeout)
+                    .build(manager)
+                    .map_err(|_| RedisError::Pool)?;
+                RedisClientInner {
+                    config,
+                    sync: SyncBackend::Cluster(pool),
+                    #[cfg(feature = "redis-async")]
+                    async_backend,
                 }
-            }
-            #[cfg(all(feature = "redis-cluster", not(feature = "redis-cluster-async")))]
-            {
-                AsyncBackend::UnsupportedCluster
-            }
-            #[cfg(not(feature = "redis-cluster"))]
-            {
-                return Err(RedisError::invalid_config("url"));
             }
         };
 
         // 两种执行方式共享同一份不可变预算和拓扑，所有克隆沿用此状态。
         Ok(Self {
-            inner: Arc::new(RedisClientInner {
-                config,
-                sync,
-                #[cfg(feature = "redis-async")]
-                async_backend,
-            }),
+            inner: Arc::new(inner),
         })
     }
 }

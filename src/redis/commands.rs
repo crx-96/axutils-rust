@@ -27,24 +27,36 @@ pub(crate) fn check_key_slots<'a>(
     Ok(())
 }
 
-/// 校验一个非空 key 的字节预算，再复制为命令拥有的参数。
-pub(crate) fn key<T: AsRef<[u8]>>(value: T, config: &RedisConfig) -> Result<Vec<u8>, RedisError> {
-    // 先验证借用切片，只有合法输入才分配拥有型参数。
-    let value = value.as_ref();
-    if value.is_empty() || value.len() > config.max_key_bytes {
-        return Err(RedisError::InvalidKey);
-    }
-    Ok(value.to_vec())
+/// 校验一个非空 key 的字节预算并返回原借用切片，不提前复制。
+pub(crate) fn key<'a, T: AsRef<[u8]> + ?Sized>(
+    value: &'a T,
+    config: &RedisConfig,
+) -> Result<&'a [u8], RedisError> {
+    validate_non_empty(value.as_ref(), config.max_key_bytes, RedisError::InvalidKey)
 }
 
-/// 校验一个非空 Hash field，沿用 key 字节预算但保留独立错误分类。
-pub(crate) fn field<T: AsRef<[u8]>>(value: T, config: &RedisConfig) -> Result<Vec<u8>, RedisError> {
-    // 先验证借用切片，只有合法输入才分配拥有型参数。
-    let value = value.as_ref();
-    if value.is_empty() || value.len() > config.max_key_bytes {
-        return Err(RedisError::InvalidField);
+/// 校验一个非空 Hash field 并返回原借用切片，沿用 key 字节预算但保留独立错误分类。
+pub(crate) fn field<'a, T: AsRef<[u8]> + ?Sized>(
+    value: &'a T,
+    config: &RedisConfig,
+) -> Result<&'a [u8], RedisError> {
+    validate_non_empty(
+        value.as_ref(),
+        config.max_key_bytes,
+        RedisError::InvalidField,
+    )
+}
+
+/// 校验非空且不超过上限的字节切片；用于 key 与 Hash field 共享校验逻辑。
+pub(crate) fn validate_non_empty(
+    value: &[u8],
+    max_bytes: usize,
+    error: RedisError,
+) -> Result<&[u8], RedisError> {
+    if value.is_empty() || value.len() > max_bytes {
+        return Err(error);
     }
-    Ok(value.to_vec())
+    Ok(value)
 }
 
 /// 使用当前单值预算执行有界 MessagePack 序列化。
@@ -56,18 +68,25 @@ pub(crate) fn encoded<T: serde::Serialize>(
     codec::encode(value, config.max_value_bytes)
 }
 
-/// 按单值字节预算检查并复制 raw 参数，不改变二进制内容。
-pub(crate) fn raw<T: AsRef<[u8]>>(value: T, config: &RedisConfig) -> Result<Vec<u8>, RedisError> {
-    // raw 校验与复制由 codec 统一执行，调用方无需临时编码。
+/// 按单值字节预算检查并返回 raw 借用切片，不改变二进制内容。
+pub(crate) fn raw<'a, T: AsRef<[u8]> + ?Sized>(
+    value: &'a T,
+    config: &RedisConfig,
+) -> Result<&'a [u8], RedisError> {
+    // raw 校验由 codec 统一执行，调用方无需额外分配临时缓冲。
     codec::raw(value, config.max_value_bytes)
 }
 
 /// 按既定顺序装配一个固定名称的命令；参数已经由调用方校验。
-pub(crate) fn command(name: &'static str, args: impl IntoIterator<Item = Vec<u8>>) -> ::redis::Cmd {
+pub(crate) fn command<I, A>(name: &'static str, args: I) -> ::redis::Cmd
+where
+    I: IntoIterator<Item = A>,
+    A: AsRef<[u8]>,
+{
     // 每项保持独立 RESP 参数，不能把二进制值拼接成命令文本。
     let mut command = ::redis::cmd(name);
     for arg in args {
-        command.arg(arg);
+        command.arg(arg.as_ref());
     }
     command
 }
@@ -78,18 +97,7 @@ pub(crate) fn add_batch_bytes(
     additional: usize,
     config: &RedisConfig,
 ) -> Result<usize, RedisError> {
-    // 溢出与超预算统一视为输入过大；返回成功后调用方才推进累计状态。
-    let total = current
-        .checked_add(additional)
-        .ok_or(RedisError::ValueTooLarge {
-            limit: config.max_batch_bytes,
-        })?;
-    if total > config.max_batch_bytes {
-        return Err(RedisError::ValueTooLarge {
-            limit: config.max_batch_bytes,
-        });
-    }
-    Ok(total)
+    add_bounded_bytes(current, additional, config.max_batch_bytes)
 }
 
 /// 累计事务的 RESP 编码字节数，失败时不更新调用方的排队状态。
@@ -98,6 +106,11 @@ pub(crate) fn add_transaction_bytes(
     additional: usize,
     limit: usize,
 ) -> Result<usize, RedisError> {
+    add_bounded_bytes(current, additional, limit)
+}
+
+/// 带溢出与上限保护的累计字节加法；批量参数与事务共用同一预算拒绝语义。
+fn add_bounded_bytes(current: usize, additional: usize, limit: usize) -> Result<usize, RedisError> {
     // 溢出与超预算统一视为输入过大；返回成功后调用方才推进累计状态。
     let total = current
         .checked_add(additional)
@@ -147,15 +160,9 @@ pub(crate) fn check_lrange_request(
     stop: isize,
     config: &RedisConfig,
 ) -> Result<(), RedisError> {
-    // 负下标依赖远端列表长度，无法精确预估；可计算区间按 Redis 闭区间规则计数。
+    // 负下标依赖远端列表长度，无法精确预估；非负闭区间差值不超过 isize::MAX，加 1 在 usize 下必不溢出。
     if start >= 0 && stop >= start {
-        let count = stop
-            .checked_sub(start)
-            .and_then(|value| value.checked_add(1))
-            .and_then(|value| usize::try_from(value).ok())
-            .ok_or(RedisError::CollectionTooLarge {
-                limit: config.max_collection_items,
-            })?;
+        let count = (stop as usize - start as usize) + 1;
         if count > config.max_collection_items {
             return Err(RedisError::CollectionTooLarge {
                 limit: config.max_collection_items,
@@ -171,11 +178,7 @@ pub(crate) fn duration_millis(duration: Duration) -> Result<i64, RedisError> {
         return Err(RedisError::invalid_config("ttl"));
     }
     // 向上取整避免正但不足一个单位的 TTL 变成零，并检查后端整数可表示性。
-    let nanos = duration.as_nanos();
-    let millis = nanos
-        .checked_add(999_999)
-        .map(|value| value / 1_000_000)
-        .ok_or(RedisError::invalid_config("ttl"))?;
+    let millis = duration.as_nanos().div_ceil(1_000_000);
     i64::try_from(millis).map_err(|_| RedisError::invalid_config("ttl"))
 }
 
@@ -185,11 +188,7 @@ pub(crate) fn duration_seconds(duration: Duration) -> Result<i64, RedisError> {
         return Err(RedisError::invalid_config("ttl"));
     }
     // 向上取整避免正但不足一个单位的 TTL 变成零，并检查后端整数可表示性。
-    let nanos = duration.as_nanos();
-    let seconds = nanos
-        .checked_add(999_999_999)
-        .map(|value| value / 1_000_000_000)
-        .ok_or(RedisError::invalid_config("ttl"))?;
+    let seconds = duration.as_nanos().div_ceil(1_000_000_000);
     i64::try_from(seconds).map_err(|_| RedisError::invalid_config("ttl"))
 }
 

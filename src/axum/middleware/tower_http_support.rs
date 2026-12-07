@@ -326,12 +326,11 @@ fn panic_response(_: Box<dyn PanicPayload + Send>) -> Response {
 
 /// 为本次请求生成内部 ID，并强制让 handler 与最终响应使用同一个值。
 async fn force_request_id(mut request: Request, next: Next) -> Response {
-    // HeaderMap::remove 移除该名字的全部值，避免客户端伪造或注入多个关联 ID。
-    request.headers_mut().remove(&REQUEST_ID);
     let mut maker = MakeRequestUuid;
     let id = maker
         .make_request_id(&request)
         .expect("MakeRequestUuid always produces a valid header");
+    // HeaderMap::insert 会移除该 header 名的全部旧值并写入唯一新值，避免客户端伪造多值。
     request
         .headers_mut()
         .insert(REQUEST_ID, id.header_value().clone());
@@ -364,22 +363,20 @@ impl AxumServerBuilder {
 /// 记录 HTTP 方法、已匹配路由、内部 ID 和结果指标，不记录 URI 查询、header 或正文。
 async fn trace_request(request: Request, next: Next) -> Response {
     use std::time::Instant;
-    // 在移动 request 前提取脱敏上下文；未匹配请求使用固定占位符。
+    // 在移动 request 前克隆引用计数的路由与 ID 句柄，避免每请求分配 String。
     let method = request.method().clone();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|v| v.as_str().to_owned())
-        .unwrap_or_else(|| "<unmatched>".into());
-    let request_id = request
-        .extensions()
-        .get::<RequestId>()
-        .and_then(|id| id.header_value().to_str().ok())
-        .unwrap_or("<missing>")
-        .to_owned();
+    let matched_path = request.extensions().get::<MatchedPath>().cloned();
+    let request_id = request.extensions().get::<RequestId>().cloned();
     // 只有 service future 完成才记录响应指标；取消不产生完成事件。
     let start = Instant::now();
     let response = next.run(request).await;
+    let route = matched_path
+        .as_ref()
+        .map_or("<unmatched>", MatchedPath::as_str);
+    let request_id = request_id
+        .as_ref()
+        .and_then(|id| id.header_value().to_str().ok())
+        .unwrap_or("<missing>");
     tracing::info!(target:"axutils::axum",method=%method,matched_route=%route,request_id,status=response.status().as_u16(),latency_micros=start.elapsed().as_micros(),"http request completed");
     response
 }

@@ -104,14 +104,12 @@ impl FloatBuffer {
     /// assert_eq!(ConvertUtils::float_to_str(0.25_f32, &mut buffer), "0.25");
     /// ```
     #[must_use]
-    #[allow(unreachable_patterns)]
     pub fn new(format: FloatFormat) -> Self {
         let backend = match format {
             #[cfg(feature = "ryu")]
             FloatFormat::Ryu => FloatBackend::Ryu(RyuBuffer::new()),
             #[cfg(feature = "zmij")]
             FloatFormat::Zmij => FloatBackend::Zmij(ZmijBuffer::new()),
-            _ => unreachable!("FloatFormat has no matching enabled backend"),
         };
         Self { backend }
     }

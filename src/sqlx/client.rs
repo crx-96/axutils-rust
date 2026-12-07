@@ -58,10 +58,10 @@ impl SqlxClient {
         let metadata = sqlx_trace::ConnectMetadata {
             driver: config.driver_name(),
             sqlite_memory: config.sqlite_memory(),
-            max_connections: config.max_connections,
-            min_connections: config.min_connections,
-            acquire_timeout: config.acquire_timeout,
-            max_rows: config.max_rows,
+            max_connections: config.max_connections(),
+            min_connections: config.min_connections(),
+            acquire_timeout: config.acquire_timeout(),
+            max_rows: config.max_rows(),
         };
         let result = Self::connect_inner(config).await;
         #[cfg(feature = "tracing")]
@@ -69,25 +69,29 @@ impl SqlxClient {
         result
     }
 
-    /// 在调用方 runtime 中校验配置并创建连接池，失败时只保留脱敏错误。
+    /// 在调用方 runtime 中按已校验配置创建连接池，失败时只保留脱敏错误。
     async fn connect_inner(config: SqlxConfig) -> Result<Self, SqlxError> {
-        // 初始化依赖和访问数据库之前先检查上下文及配置，避免发布半初始化实例。
+        // 初始化依赖和访问数据库之前先检查上下文，避免发布半初始化实例；
+        // SqlxConfig 字段全部私有且由构造与 builder 维持不变量，无需重复校验。
         ensure_runtime()?;
-        config.validate()?;
         driver::install_default_drivers();
 
-        // 先应用连接生命周期策略，再将配置交给驱动建立连接。
-        let pool = pool_options(&config)
-            .connect_with(config.connect_options.clone())
+        // 先提取标量元数据并装配池选项，再直接移交底层连接选项避免克隆。
+        let max_rows = config.max_rows();
+        #[cfg(feature = "tracing")]
+        let driver = config.driver_name();
+        let options = pool_options(&config);
+        let pool = options
+            .connect_with(config.into_connect_options())
             .await
             .map_err(|error| SqlxError::from_upstream(&error))?;
 
         // 仅在连接成功后交付共享所有者；原始配置不保留在公开 Debug 状态中。
         Ok(Self {
             pool,
-            max_rows: config.max_rows,
+            max_rows,
             #[cfg(feature = "tracing")]
-            driver: config.driver_name(),
+            driver,
         })
     }
 
@@ -191,9 +195,9 @@ impl fmt::Debug for SqlxClient {
 /// 从已校验的本地配置装配连接池选项，供连接阶段使用。
 fn pool_options(config: &SqlxConfig) -> AnyPoolOptions {
     let options = AnyPoolOptions::new()
-        .max_connections(config.max_connections)
-        .min_connections(config.min_connections)
-        .acquire_timeout(config.acquire_timeout);
+        .max_connections(config.max_connections())
+        .min_connections(config.min_connections())
+        .acquire_timeout(config.acquire_timeout());
     // 连接拥有数据库状态时，自动淘汰或 checkout 期间取消 ping 都可能丢失唯一连接。
     if config.requires_single_connection() {
         options

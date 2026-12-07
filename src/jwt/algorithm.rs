@@ -155,9 +155,9 @@ pub(crate) enum EcCurve {
 }
 
 impl JwtAlgorithm {
-    #[allow(unreachable_patterns)]
-    pub(crate) fn backend(self) -> Option<Algorithm> {
-        Some(match self {
+    /// 转换为后端 `jsonwebtoken::Algorithm`，依赖 crate 内部穷尽匹配保证全变体映射。
+    pub(crate) fn backend(self) -> Algorithm {
+        match self {
             Self::Hs256 => Algorithm::HS256,
             Self::Hs384 => Algorithm::HS384,
             Self::Hs512 => Algorithm::HS512,
@@ -170,11 +170,10 @@ impl JwtAlgorithm {
             Self::Es256 => Algorithm::ES256,
             Self::Es384 => Algorithm::ES384,
             Self::Ed25519 => Algorithm::EdDSA,
-            _ => return None,
-        })
+        }
     }
 
-    #[allow(unreachable_patterns)]
+    /// 返回签名算法所属的密钥族。
     pub(crate) fn family(self) -> KeyFamily {
         match self {
             Self::Hs256 | Self::Hs384 | Self::Hs512 => KeyFamily::Hmac,
@@ -183,11 +182,10 @@ impl JwtAlgorithm {
             }
             Self::Es256 | Self::Es384 => KeyFamily::Ec,
             Self::Ed25519 => KeyFamily::Ed,
-            _ => KeyFamily::Hmac,
         }
     }
 
-    #[allow(unreachable_patterns)]
+    /// 返回 JWS Header `alg` 字段对应的标准名称。
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Hs256 => "HS256",
@@ -202,7 +200,6 @@ impl JwtAlgorithm {
             Self::Es256 => "ES256",
             Self::Es384 => "ES384",
             Self::Ed25519 => "EdDSA",
-            _ => "unknown",
         }
     }
 

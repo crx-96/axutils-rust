@@ -1,8 +1,8 @@
 //! 查询构造、执行与有界结果收集；连接池生命周期由父模块维护。
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use sqlx::{
-    Any, FromRow, SqlSafeStr,
+    Any, Error as UpstreamSqlxError, FromRow, SqlSafeStr,
     any::{AnyArguments, AnyQueryResult},
     query::{Query, QueryAs, QueryScalar},
 };
@@ -315,30 +315,7 @@ impl SqlxClient {
         let result = async {
             // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
             ensure_runtime()?;
-            // 多读一行仅用于识别超限，不能把刚好达到配置上限视为失败。
-            let sentinel_limit = self
-                .max_rows
-                .checked_add(1)
-                .ok_or(SqlxError::InvalidConfig { field: "max_rows" })?;
-            let mut stream = query.fetch(&self.pool);
-            let mut rows = Vec::new();
-
-            // 逐行消费，不调用无界 fetch_all；错误和超限会丢弃 stream 并归还连接。
-            while let Some(result) = stream.next().await {
-                // 先保留 SQLx 本行解码错误，再判断它是否是超出预算的 sentinel 行。
-                let row = result.map_err(|error| SqlxError::from_upstream(&error))?;
-                let seen = rows
-                    .len()
-                    .checked_add(1)
-                    .ok_or(SqlxError::InvalidConfig { field: "max_rows" })?;
-                if seen == sentinel_limit {
-                    return Err(SqlxError::RowLimitExceeded {
-                        limit: self.max_rows,
-                    });
-                }
-                rows.push(row);
-            }
-            Ok(rows)
+            collect_bounded_rows(query.fetch(&self.pool), self.max_rows).await
         }
         .await;
         // 仅记录可安全观察的数量；SQL、参数、行内容和原始错误不进入事件。
@@ -387,30 +364,7 @@ impl SqlxClient {
         let result = async {
             // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
             ensure_runtime()?;
-            // 多读一行仅用于识别超限，不能把刚好达到配置上限视为失败。
-            let sentinel_limit = self
-                .max_rows
-                .checked_add(1)
-                .ok_or(SqlxError::InvalidConfig { field: "max_rows" })?;
-            let mut stream = query.fetch(&self.pool);
-            let mut rows = Vec::new();
-
-            // 逐行消费，不调用无界 fetch_all；错误和超限会丢弃 stream 并归还连接。
-            while let Some(result) = stream.next().await {
-                // 先保留 SQLx 本行解码错误，再判断它是否是超出预算的 sentinel 行。
-                let row = result.map_err(|error| SqlxError::from_upstream(&error))?;
-                let seen = rows
-                    .len()
-                    .checked_add(1)
-                    .ok_or(SqlxError::InvalidConfig { field: "max_rows" })?;
-                if seen == sentinel_limit {
-                    return Err(SqlxError::RowLimitExceeded {
-                        limit: self.max_rows,
-                    });
-                }
-                rows.push(row);
-            }
-            Ok(rows)
+            collect_bounded_rows(query.fetch(&self.pool), self.max_rows).await
         }
         .await;
         // 仅记录可安全观察的数量；SQL、参数、行内容和原始错误不进入事件。
@@ -475,4 +429,21 @@ impl SqlxClient {
         );
         result
     }
+}
+
+/// 逐行收集有界结果，不调用无界 `fetch_all`；第 `max_rows + 1` 行先保留解码错误再报超限。
+async fn collect_bounded_rows<T>(
+    mut stream: impl Stream<Item = Result<T, UpstreamSqlxError>> + Unpin,
+    max_rows: usize,
+) -> Result<Vec<T>, SqlxError> {
+    let mut rows = Vec::new();
+    // 错误或超限时会丢弃 stream 并归还连接；刚好达到上限仍返回成功。
+    while let Some(result) = stream.next().await {
+        let row = result.map_err(|error| SqlxError::from_upstream(&error))?;
+        if rows.len() == max_rows {
+            return Err(SqlxError::RowLimitExceeded { limit: max_rows });
+        }
+        rows.push(row);
+    }
+    Ok(rows)
 }

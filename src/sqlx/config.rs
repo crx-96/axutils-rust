@@ -59,19 +59,19 @@ enum DatabaseLifetime {
 #[derive(Clone)]
 pub struct SqlxConfig {
     /// 已解析 URL 和禁用语句日志的连接选项；只供内部建池，不能直接输出。
-    pub(crate) connect_options: AnyConnectOptions,
+    connect_options: AnyConnectOptions,
     /// 脱敏 Debug 与 telemetry 使用的驱动分类。
     driver: SqlxDriver,
     /// 在构造时按连接选项分类，供建池、预算校验和脱敏诊断共用。
     lifetime: DatabaseLifetime,
     /// 同时连接数上限，允许 1..=100，SQLite 内存库和临时库固定为 1。
-    pub(crate) max_connections: u32,
+    max_connections: u32,
     /// 保持的最小连接数，默认为 0，不能大于 max_connections。
-    pub(crate) min_connections: u32,
+    min_connections: u32,
     /// 连接获取的最长等待时间，允许 1 毫秒至 5 分钟。
-    pub(crate) acquire_timeout: Duration,
+    acquire_timeout: Duration,
     /// 多行收集的最大行数，允许 1..=100_000。
-    pub(crate) max_rows: usize,
+    max_rows: usize,
 }
 
 impl SqlxConfig {
@@ -253,7 +253,7 @@ impl SqlxConfig {
     /// # }
     /// ```
     pub fn with_max_rows(mut self, max_rows: usize) -> Result<Self, SqlxError> {
-        // 正行数预算同时保证查询阶段的 sentinel 行计算可表示。
+        // 保持正整数上界，约束流式结果收集的内存占用。
         if !(1..=MAX_ROWS_LIMIT).contains(&max_rows) {
             return Err(SqlxError::InvalidConfig { field: "max_rows" });
         }
@@ -261,31 +261,34 @@ impl SqlxConfig {
         Ok(self)
     }
 
-    /// 建池之前再次核对内部配置不变量，防止内部装配绕过 builder 校验。
-    pub(crate) fn validate(&self) -> Result<(), SqlxError> {
-        // 跨字段约束先于时间、结果预算检查，保持现有错误优先级。
-        if !(1..=MAX_CONNECTIONS_LIMIT).contains(&self.max_connections)
-            || self.min_connections > self.max_connections
-            || (self.requires_single_connection() && self.max_connections != 1)
-        {
-            return Err(SqlxError::InvalidConfig {
-                field: "max_connections",
-            });
-        }
-        if !(MIN_ACQUIRE_TIMEOUT..=MAX_ACQUIRE_TIMEOUT).contains(&self.acquire_timeout) {
-            return Err(SqlxError::InvalidConfig {
-                field: "acquire_timeout",
-            });
-        }
-        if !(1..=MAX_ROWS_LIMIT).contains(&self.max_rows) {
-            return Err(SqlxError::InvalidConfig { field: "max_rows" });
-        }
-        Ok(())
+    /// 返回已校验的最大连接数上限，仅供内部建池和脱敏事件使用。
+    pub(super) fn max_connections(&self) -> u32 {
+        self.max_connections
+    }
+
+    /// 返回已校验的最小连接数下限，仅供内部建池和脱敏事件使用。
+    pub(super) fn min_connections(&self) -> u32 {
+        self.min_connections
+    }
+
+    /// 返回已校验的连接获取等待预算，仅供内部建池和脱敏事件使用。
+    pub(super) fn acquire_timeout(&self) -> Duration {
+        self.acquire_timeout
+    }
+
+    /// 返回已校验的多行结果行数上限，仅供客户端保存和脱敏事件使用。
+    pub(super) fn max_rows(&self) -> usize {
+        self.max_rows
+    }
+
+    /// 消费配置并移交底层连接选项，避免建池阶段克隆连接配置。
+    pub(super) fn into_connect_options(self) -> AnyConnectOptions {
+        self.connect_options
     }
 
     #[cfg(feature = "tracing")]
     /// 返回固定且不敏感的驱动 token，供连接事件使用。
-    pub(crate) fn driver_name(&self) -> &'static str {
+    pub(super) fn driver_name(&self) -> &'static str {
         match self.driver {
             SqlxDriver::PostgreSql => "postgres",
             SqlxDriver::MySql => "mysql",
@@ -421,15 +424,25 @@ fn decode_filename_part(text: &str) -> Cow<'_, str> {
 
 /// 检查可以本地识别的显式 TLS 要求；不把未知 URL 参数解释成安全保证。
 fn has_unsupported_tls(options: &AnyConnectOptions) -> bool {
-    // 使用固定字段分类返回错误，不把证书路径、URL 参数或认证信息带入诊断。
+    // 零分配按 ASCII 忽略大小写匹配参数名与值，不把证书路径、URL 参数或认证信息带入诊断。
+    const UNSUPPORTED_TLS_KEYS: [&str; 9] = [
+        "sslrootcert",
+        "ssl-root-cert",
+        "sslcert",
+        "ssl-cert",
+        "sslkey",
+        "ssl-key",
+        "tls",
+        "tlsmode",
+        "tls-mode",
+    ];
     options.database_url.query_pairs().any(|(key, value)| {
-        let key = key.to_ascii_lowercase();
-        let value = value.to_ascii_lowercase();
-        match key.as_str() {
-            "sslmode" | "ssl-mode" => !matches!(value.as_str(), "disable" | "disabled"),
-            "sslrootcert" | "ssl-root-cert" | "sslcert" | "ssl-cert" | "sslkey" | "ssl-key"
-            | "tls" | "tlsmode" | "tls-mode" => true,
-            _ => false,
+        if key.eq_ignore_ascii_case("sslmode") || key.eq_ignore_ascii_case("ssl-mode") {
+            !(value.eq_ignore_ascii_case("disable") || value.eq_ignore_ascii_case("disabled"))
+        } else {
+            UNSUPPORTED_TLS_KEYS
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
         }
     })
 }
@@ -460,21 +473,20 @@ mod tests {
             ("sqlite:db?vfs=memdb", true),
             ("sqlite:file:db%3Fvfs=memdb", true),
         ] {
-            let mut config = SqlxConfig::new(url).unwrap();
+            let config = SqlxConfig::new(url).unwrap();
             assert_eq!(config.sqlite_memory(), memory, "{url}");
-            assert_eq!(config.max_connections, 1, "{url}");
+            assert_eq!(config.max_connections(), 1, "{url}");
             assert!(config.clone().with_max_connections(1).is_ok());
+            assert!(matches!(
+                config.clone().with_max_connections(2),
+                Err(SqlxError::InvalidConfig {
+                    field: "max_connections"
+                })
+            ));
             assert!(matches!(
                 config.clone().with_min_connections(2),
                 Err(SqlxError::InvalidConfig {
                     field: "min_connections"
-                })
-            ));
-            config.max_connections = 2;
-            assert!(matches!(
-                config.validate(),
-                Err(SqlxError::InvalidConfig {
-                    field: "max_connections"
                 })
             ));
         }

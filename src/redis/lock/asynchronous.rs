@@ -1,16 +1,10 @@
 //! 异步 Redis 锁 guard。
 
-#[cfg(feature = "redis-async")]
 use std::{fmt, time::Duration};
 
-#[cfg(feature = "redis-async")]
 use super::super::{client::RedisClient, error::RedisError};
-#[cfg(feature = "redis-async")]
-use super::common::{
-    TOKEN_BYTES, finish_release, finish_renew, lock_ttl_duration, lock_ttl_millis,
-};
+use super::common::{TOKEN_BYTES, finish_release, finish_renew, lock_ttl};
 
-#[cfg(feature = "redis-async")]
 /// 异步 Redis 单键租约锁 guard。
 ///
 /// guard 不实现 `Clone` 或 `Copy`，内部所有者 token 和完整 key 不会通过公共 API 暴露。
@@ -34,7 +28,6 @@ pub struct RedisAsyncLockGuard {
     pub(super) active: bool,
 }
 
-#[cfg(feature = "redis-async")]
 impl RedisAsyncLockGuard {
     /// 接管成功获取租约后的客户端、key、token 和已校验的有效 TTL。
     pub(crate) fn new(
@@ -116,8 +109,7 @@ impl RedisAsyncLockGuard {
     /// ```
     pub async fn renew(&mut self, ttl: Duration) -> Result<bool, RedisError> {
         // 先校验新的租约预算，再判断活动状态，保留无效 TTL 的既有错误优先级。
-        let ttl_millis = lock_ttl_millis(ttl)?;
-        let effective_ttl = lock_ttl_duration(ttl)?;
+        let (ttl_millis, effective_ttl) = lock_ttl(ttl)?;
         // 已失效 guard 不发送命令，重复操作保留本地幂等结果。
         if !self.active {
             return Ok(false);
@@ -130,13 +122,11 @@ impl RedisAsyncLockGuard {
     }
 }
 
-#[cfg(feature = "redis-async")]
 impl Drop for RedisAsyncLockGuard {
     /// 有意不执行网络或后台清理，未显式释放的远端租约依靠 TTL 到期。
     fn drop(&mut self) {}
 }
 
-#[cfg(feature = "redis-async")]
 impl fmt::Debug for RedisAsyncLockGuard {
     /// 只输出本地活动标记和有效 TTL，不泄露 key、token 或客户端配置。
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

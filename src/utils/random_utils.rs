@@ -171,10 +171,7 @@ impl RandomUtils {
     /// # }
     /// ```
     pub fn integer(range: RangeInclusive<i64>) -> Result<i64, RandomRangeError> {
-        if range.is_empty() {
-            return Err(RandomRangeError::InvalidRange);
-        }
-
+        // Uniform::new_inclusive 已拒绝反向空区间，直接映射为 InvalidRange。
         let distribution = Uniform::new_inclusive(*range.start(), *range.end())
             .map_err(|_| RandomRangeError::InvalidRange)?;
         let mut rng = rand::rng();
@@ -211,12 +208,9 @@ impl RandomUtils {
         let start = *range.start();
         let end = *range.end();
 
+        // 先独立识别非有限边界以区分 NonFiniteFloat；反向区间或不可表示跨度由 Uniform 统一拒绝。
         if !start.is_finite() || !end.is_finite() {
             return Err(RandomRangeError::NonFiniteFloat);
-        }
-
-        if range.is_empty() {
-            return Err(RandomRangeError::InvalidRange);
         }
 
         let distribution =
@@ -226,7 +220,11 @@ impl RandomUtils {
         Ok(distribution.sample(&mut rng))
     }
 
+    /// 从非空 ASCII 字符集中均匀采样生成指定长度字符串；零长度直接返回空串以跳过 RNG 初始化。
     fn from_alphabet(length: usize, alphabet: &[u8]) -> Result<String, TryReserveError> {
+        if length == 0 {
+            return Ok(String::new());
+        }
         let mut value = String::new();
         value.try_reserve(length)?;
 

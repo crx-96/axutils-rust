@@ -40,11 +40,7 @@ impl JwtCodec {
         claims::preflight_claims(&serialized)?;
         let raw: &RawValue = serde_json::from_slice(&serialized)
             .map_err(|_| JwtError::InvalidToken { segment: "claims" })?;
-        let algorithm = self
-            .algorithm
-            .backend()
-            .ok_or(JwtError::InvalidConfig { field: "algorithm" })?;
-        let header = BackendHeader::new(algorithm);
+        let header = BackendHeader::new(self.algorithm.backend());
         ensure_crypto_provider()?;
         let token = jsonwebtoken::encode(&header, &raw, signing_key.backend())
             .map_err(|error| error_map::map_encode_error(&error))?;

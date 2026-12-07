@@ -4,7 +4,7 @@ use super::facade::TimeUtils;
 
 use super::TimeZoneOffset;
 use super::template::{
-    DATE_TEMPLATE, DATETIME_TEMPLATE, Fields, TimeFormatError, TimeValueKind, render,
+    DATE_TEMPLATE, DATETIME_TEMPLATE, DateFields, RenderValue, TimeFields, TimeFormatError, render,
 };
 
 impl TimeUtils {
@@ -28,9 +28,7 @@ impl TimeUtils {
     ) -> Result<String, TimeFormatError> {
         render(
             template.unwrap_or(DATE_TEMPLATE),
-            date_fields(value),
-            TimeValueKind::Date,
-            None,
+            RenderValue::Date(date_fields(value)),
         )
     }
 
@@ -70,11 +68,10 @@ impl TimeUtils {
         value: DateTime,
         template: Option<&str>,
     ) -> Result<String, TimeFormatError> {
+        let (date, time) = datetime_fields(value);
         render(
             template.unwrap_or(DATETIME_TEMPLATE),
-            datetime_fields(value),
-            TimeValueKind::DateTime,
-            None,
+            RenderValue::DateTime(date, time),
         )
     }
 
@@ -118,11 +115,10 @@ impl TimeUtils {
         offset: Option<TimeZoneOffset>,
         template: Option<&str>,
     ) -> Result<String, TimeFormatError> {
+        let (date, time) = datetime_fields(value);
         render(
             template.unwrap_or(DATETIME_TEMPLATE),
-            datetime_fields(value),
-            TimeValueKind::DateTimeWithOffset,
-            Some(offset.unwrap_or_default()),
+            RenderValue::DateTimeWithOffset(date, time, offset.unwrap_or_default()),
         )
     }
 
@@ -150,27 +146,30 @@ impl TimeUtils {
         value.and_then(|value| Self::format_datetime_with_offset_jiff(value, offset, template).ok())
     }
 }
-fn date_fields(value: Date) -> Fields {
-    Fields {
+/// 从 Jiff civil 日期提取公历年月日字段。
+fn date_fields(value: Date) -> DateFields {
+    DateFields {
         year: value.year().into(),
         month: value.month() as u8,
         day: value.day() as u8,
-        hour: 0,
-        minute: 0,
-        second: 0,
-        nanosecond: 0,
     }
 }
-fn datetime_fields(value: DateTime) -> Fields {
-    Fields {
-        year: value.year().into(),
-        month: value.month() as u8,
-        day: value.day() as u8,
-        hour: value.hour() as u8,
-        minute: value.minute() as u8,
-        second: value.second() as u8,
-        nanosecond: value.subsec_nanosecond() as u32,
-    }
+
+/// 从 Jiff civil 日期时间提取日期与时间字段。
+fn datetime_fields(value: DateTime) -> (DateFields, TimeFields) {
+    (
+        DateFields {
+            year: value.year().into(),
+            month: value.month() as u8,
+            day: value.day() as u8,
+        },
+        TimeFields {
+            hour: value.hour() as u8,
+            minute: value.minute() as u8,
+            second: value.second() as u8,
+            nanosecond: value.subsec_nanosecond() as u32,
+        },
+    )
 }
 
 #[cfg(test)]

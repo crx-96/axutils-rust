@@ -1,8 +1,8 @@
 use std::{fmt, sync::OnceLock};
 
-use jsonwebtoken::crypto::CryptoProvider;
+use jsonwebtoken::{Validation as BackendValidation, crypto::CryptoProvider};
 
-use super::{JwtAlgorithm, JwtConfigParts, JwtError};
+use super::{JwtAlgorithm, JwtConfig, JwtError};
 
 mod decode;
 mod encode;
@@ -36,6 +36,8 @@ pub struct JwtCodec {
     verification_key: Option<super::JwtVerificationKey>,
     /// 本实例的算法和密钥固定，首次验签时缓存公钥格式检查结果（包括失败）。
     verification_key_format: OnceLock<Result<(), JwtError>>,
+    /// 缓存仅执行固定算法验签的后端配置，避免每次 decode 重复分配与清空字段。
+    backend_validation: BackendValidation,
     /// 签名通过后应用的标准 claims 规则。
     validation: super::JwtValidation,
 }
@@ -78,18 +80,25 @@ impl JwtCodec {
     /// [`super::JwtConfig::new`] 已在创建配置时验证算法、key 与 claims 规则的组合。本构造不访问
     /// 网络、文件或系统时钟，也不会注册全局状态。
     #[must_use]
-    pub fn new(config: super::JwtConfig) -> Self {
-        let JwtConfigParts {
+    pub fn new(config: JwtConfig) -> Self {
+        let JwtConfig {
             algorithm,
             signing_key,
             verification_key,
             validation,
-        } = config.into_parts();
+        } = config;
+        // 后端只承担固定算法签名校验，所有标准 claims 与时间边界统一由本库严格检查。
+        let mut backend_validation = BackendValidation::new(algorithm.backend());
+        backend_validation.required_spec_claims.clear();
+        backend_validation.validate_exp = false;
+        backend_validation.validate_nbf = false;
+        backend_validation.validate_aud = false;
         Self {
             algorithm,
             signing_key,
             verification_key,
             verification_key_format: OnceLock::new(),
+            backend_validation,
             validation,
         }
     }

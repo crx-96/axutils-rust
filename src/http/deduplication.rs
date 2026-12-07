@@ -253,7 +253,8 @@ impl DeduplicationPolicy {
     /// assert!(policy.cache_enabled());
     /// ```
     pub fn cache_enabled(&self) -> bool {
-        self.mode == DeduplicationMode::WithCompletedTtl && !self.ttl.is_zero()
+        // WithCompletedTtl 仅能经 with_completed_ttl 构造，ttl 恒为正值。
+        self.mode == DeduplicationMode::WithCompletedTtl
     }
 }
 

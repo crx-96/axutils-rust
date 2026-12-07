@@ -5,32 +5,24 @@ use ::zeroize::Zeroize;
 
 use crate::crypto::CryptoError;
 
-/// 使用操作系统随机源生成 `len`（12、16、24 或 32）字节；失败映射为
-/// [`CryptoError::RandomSource`]。
+/// 使用操作系统随机源直接填充定长缓冲区，失败映射为 [`CryptoError::RandomSource`]。
 ///
-/// 注：上游 `Generate::try_generate` 在随机源失败时不会把部分写入的缓冲区暴露给调用方（失败
-/// 分支不返回该数组），因此这里不需要（也无法）在本 crate 内对一个不存在的缓冲区做 zeroize。
-pub(super) fn random_bytes(len: usize) -> Result<Vec<u8>, CryptoError> {
-    match len {
-        12 => <[u8; 12]>::try_generate()
-            .map(array_to_vec_and_zeroize)
-            .map_err(|_| CryptoError::RandomSource),
-        16 => <[u8; 16]>::try_generate()
-            .map(array_to_vec_and_zeroize)
-            .map_err(|_| CryptoError::RandomSource),
-        24 => <[u8; 24]>::try_generate()
-            .map(array_to_vec_and_zeroize)
-            .map_err(|_| CryptoError::RandomSource),
-        32 => <[u8; 32]>::try_generate()
-            .map(array_to_vec_and_zeroize)
-            .map_err(|_| CryptoError::RandomSource),
+/// 接受 AES IV/nonce（12、16 字节）与 AES 密钥（16、24、32 字节）长度，避免敏感或随机材料经堆上
+/// `Vec<u8>` 中转；上游 `Generate::try_generate` 失败时不会暴露部分写入缓冲区。
+pub(super) fn fill_random(out: &mut [u8]) -> Result<(), CryptoError> {
+    match out.len() {
+        12 => fill_array::<12>(out),
+        16 => fill_array::<16>(out),
+        24 => fill_array::<24>(out),
+        32 => fill_array::<32>(out),
         _ => unreachable!("only called with AesMode::iv_length() or AesKeyBits::byte_length()"),
     }
 }
 
-fn array_to_vec_and_zeroize<const N: usize>(array: [u8; N]) -> Vec<u8> {
-    let mut array = array;
-    let result = array.to_vec();
+/// 生成定长随机数组并拷贝到目标切片，随后立即清零临时栈数组。
+fn fill_array<const N: usize>(out: &mut [u8]) -> Result<(), CryptoError> {
+    let mut array = <[u8; N]>::try_generate().map_err(|_| CryptoError::RandomSource)?;
+    out.copy_from_slice(&array);
     array.zeroize();
-    result
+    Ok(())
 }

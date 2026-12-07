@@ -176,24 +176,22 @@ pub(crate) fn parse<T: DeserializeOwned>(text: &str) -> Result<T, ConfigError> {
     serde_json::from_str(text).map_err(|error| map_parse_error(&error))
 }
 
-fn map_value_error(error: &JsonError, max_depth: usize) -> ConfigError {
+/// 映射重复键预检阶段产生的 `serde_json` 错误，保留编码在消息里的重复键名。
+fn map_duplicate_key_error(error: &JsonError) -> ConfigError {
     match config_value::classify_marker(&error.to_string()) {
-        ErrorMarker::DepthLimitExceeded => ConfigError::DepthLimitExceeded { limit: max_depth },
         ErrorMarker::DuplicateKey(key) => ConfigError::DuplicateKey {
             key: key.to_owned(),
         },
-        ErrorMarker::ValueOutOfRange(key) => ConfigError::ValueOutOfRange {
-            key: key.to_owned(),
-        },
-        ErrorMarker::None => map_parse_error(error),
+        _ => map_parse_error(error),
     }
 }
 
+/// 对有类型 JSON 输入执行一遍重复键预检。
 fn reject_duplicate_keys(text: &str) -> Result<(), ConfigError> {
     let mut deserializer = JsonDeserializer::from_str(text);
     DuplicateKeySeed
         .deserialize(&mut deserializer)
-        .map_err(|error| map_value_error(&error, 0))?;
+        .map_err(|error| map_duplicate_key_error(&error))?;
     deserializer.end().map_err(|error| map_parse_error(&error))
 }
 
@@ -275,8 +273,11 @@ impl<'de> Visitor<'de> for DuplicateKeyVisitor {
     {
         let mut keys = BTreeSet::new();
         while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key.clone()) {
-                return Err(config_value::duplicate_key_error_for_deserializer(&key));
+            // replace 直接移入唯一键，避免正常路径额外克隆；重复时返回已有键用于错误诊断。
+            if let Some(existing) = keys.replace(key) {
+                return Err(config_value::duplicate_key_error_for_deserializer(
+                    &existing,
+                ));
             }
             map.next_value_seed(DuplicateKeySeed)?;
         }

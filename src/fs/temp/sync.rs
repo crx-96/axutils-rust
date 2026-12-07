@@ -209,7 +209,6 @@ pub(crate) fn create_temp_file(config: &FsTempConfig) -> Result<FsTempFile, FsTe
         builder.suffix(suffix);
     }
 
-    let directory = config.backend_directory();
     let result = match config.directory.as_deref() {
         Some(directory) => builder.tempfile_in(directory),
         None => builder.tempfile(),
@@ -218,7 +217,8 @@ pub(crate) fn create_temp_file(config: &FsTempConfig) -> Result<FsTempFile, FsTe
         .map(|inner| FsTempFile { inner })
         .map_err(|error| FsTempError::Create {
             operation: OPERATION,
-            path: directory,
+            // 仅在创建失败时解析错误报告用的目录路径，避免成功路径克隆或读取环境变量。
+            path: config.backend_directory(),
             kind: error.kind(),
         })
 }
@@ -237,7 +237,6 @@ pub(crate) fn create_temp_dir(config: &FsTempConfig) -> Result<FsTempDir, FsTemp
         builder.suffix(suffix);
     }
 
-    let directory = config.backend_directory();
     let result = match config.directory.as_deref() {
         Some(directory) => builder.tempdir_in(directory),
         None => builder.tempdir(),
@@ -246,7 +245,8 @@ pub(crate) fn create_temp_dir(config: &FsTempConfig) -> Result<FsTempDir, FsTemp
         .map(|inner| FsTempDir { inner })
         .map_err(|error| FsTempError::Create {
             operation: OPERATION,
-            path: directory,
+            // 仅在创建失败时解析错误报告用的目录路径，避免成功路径克隆或读取环境变量。
+            path: config.backend_directory(),
             kind: error.kind(),
         })
 }

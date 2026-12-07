@@ -30,8 +30,10 @@ impl RedisConfig {
         let url = url.into();
         validation::validate_endpoint(&url)?;
         validation::validate_database(&url, false)?;
-        UpstreamClient::open(url.as_str()).map_err(|_| RedisError::invalid_config("url"))?;
-        Ok(Self::defaults(RedisMode::Single(url)))
+        // 保存已解析的上游客户端，供后续装配同步/异步后端直接复用，避免重复解析 URL。
+        let client =
+            UpstreamClient::open(url.as_str()).map_err(|_| RedisError::invalid_config("url"))?;
+        Ok(Self::defaults(RedisMode::Single(client)))
     }
 
     #[cfg(feature = "redis-cluster")]
@@ -55,10 +57,9 @@ impl RedisConfig {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let mut collected = Vec::new();
         let mut parsed_nodes: Vec<ConnectionInfo> = Vec::new();
         for node in nodes {
-            if collected.len() >= MAX_CLUSTER_NODES {
+            if parsed_nodes.len() >= MAX_CLUSTER_NODES {
                 return Err(RedisError::invalid_config("nodes"));
             }
             let node = node.into();
@@ -78,17 +79,16 @@ impl RedisConfig {
                 }
             }
             parsed_nodes.push(info);
-            collected.push(node);
         }
-        if collected.is_empty() {
+        if parsed_nodes.is_empty() {
             return Err(RedisError::invalid_config("nodes"));
         }
 
-        // 凭据已逐节点校验，用同一批连接信息交给驱动验证其余集群选项。
-        ClusterClient::builder(parsed_nodes)
+        // 凭据已逐节点校验，用同一批连接信息交给驱动验证其余集群选项，并保留已解析节点供后续构建使用。
+        ClusterClient::builder(parsed_nodes.clone())
             .build()
             .map_err(|_| RedisError::invalid_config("nodes"))?;
-        Ok(Self::defaults(RedisMode::Cluster(collected)))
+        Ok(Self::defaults(RedisMode::Cluster(parsed_nodes)))
     }
 
     fn defaults(mode: RedisMode) -> Self {
@@ -109,6 +109,7 @@ impl RedisConfig {
         }
     }
 
+    /// 返回当前配置是否处于 Cluster 拓扑模式。
     pub(crate) fn is_cluster(&self) -> bool {
         #[cfg(feature = "redis-cluster")]
         {
@@ -120,23 +121,12 @@ impl RedisConfig {
         }
     }
 
-    pub(crate) fn single_url(&self) -> Option<&str> {
+    /// 返回配置的端点数量，仅供脱敏 `Debug` 输出。
+    pub(super) fn endpoint_count(&self) -> usize {
         match &self.mode {
-            RedisMode::Single(url) => Some(url),
+            RedisMode::Single(_) => 1,
             #[cfg(feature = "redis-cluster")]
-            RedisMode::Cluster(_) => None,
-        }
-    }
-
-    pub(crate) fn cluster_nodes(&self) -> Option<&[String]> {
-        #[cfg(feature = "redis-cluster")]
-        match &self.mode {
-            RedisMode::Single(_) => None,
-            RedisMode::Cluster(nodes) => Some(nodes),
-        }
-        #[cfg(not(feature = "redis-cluster"))]
-        {
-            None
+            RedisMode::Cluster(nodes) => nodes.len(),
         }
     }
 }

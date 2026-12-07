@@ -7,7 +7,6 @@ use super::super::{backend::RedisClient, decode};
 
 impl RedisClient {
     /// 异步以秒为单位设置 key 的 TTL。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -21,7 +20,7 @@ impl RedisClient {
         key_value: K,
         ttl: Duration,
     ) -> Result<bool, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let seconds = commands::duration_seconds(ttl)?;
         let mut command = ::redis::cmd("EXPIRE");
         command.arg(key_value).arg(seconds);
@@ -32,7 +31,6 @@ impl RedisClient {
     ///
     /// 这是无条件 `PEXPIRE`，不校验锁 token；不要直接用它续租由
     /// [`RedisClient::try_lock_async`] 获取的锁。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -46,7 +44,7 @@ impl RedisClient {
         key_value: K,
         ttl: Duration,
     ) -> Result<bool, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let millis = commands::duration_millis(ttl)?;
         let mut command = ::redis::cmd("PEXPIRE");
         command.arg(key_value).arg(millis);
@@ -54,7 +52,6 @@ impl RedisClient {
     }
 
     /// 异步删除 key 的 TTL。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -64,13 +61,12 @@ impl RedisClient {
     /// let _ = RedisClient::persist_async::<&str>;
     /// ```
     pub async fn persist_async<K: AsRef<[u8]>>(&self, key_value: K) -> Result<bool, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("PERSIST", [key_value]);
         self.execute_async(&command).await
     }
 
     /// 异步返回 Redis 原生 TTL 秒数。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -80,13 +76,12 @@ impl RedisClient {
     /// let _ = RedisClient::ttl_async::<&str>;
     /// ```
     pub async fn ttl_async<K: AsRef<[u8]>>(&self, key_value: K) -> Result<i64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("TTL", [key_value]);
         self.execute_async(&command).await
     }
 
     /// 异步返回 Redis 原生 TTL 毫秒数。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -96,13 +91,12 @@ impl RedisClient {
     /// let _ = RedisClient::pttl_async::<&str>;
     /// ```
     pub async fn pttl_async<K: AsRef<[u8]>>(&self, key_value: K) -> Result<i64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("PTTL", [key_value]);
         self.execute_async(&command).await
     }
 
     /// 异步将 key 作为 Redis 原生十进制整数加一。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -116,7 +110,6 @@ impl RedisClient {
     }
 
     /// 异步将 key 作为 Redis 原生十进制整数增加指定值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -130,14 +123,13 @@ impl RedisClient {
         key_value: K,
         amount: i64,
     ) -> Result<i64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let mut command = ::redis::cmd("INCRBY");
         command.arg(key_value).arg(amount);
         self.execute_async(&command).await
     }
 
     /// 异步将 key 作为 Redis 原生十进制整数减一。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -151,7 +143,6 @@ impl RedisClient {
     }
 
     /// 异步将 key 作为 Redis 原生十进制整数减少指定值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -165,14 +156,13 @@ impl RedisClient {
         key_value: K,
         amount: i64,
     ) -> Result<i64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let mut command = ::redis::cmd("DECRBY");
         command.arg(key_value).arg(amount);
         self.execute_async(&command).await
     }
 
     /// 异步从列表左侧压入一个 MessagePack 值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -186,14 +176,13 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("LPUSH", [key_value, value]);
+        let command = commands::command("LPUSH", [key_value, value.as_slice()]);
         self.execute_async(&command).await
     }
 
     /// 异步从列表右侧压入一个 MessagePack 值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -207,14 +196,13 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("RPUSH", [key_value, value]);
+        let command = commands::command("RPUSH", [key_value, value.as_slice()]);
         self.execute_async(&command).await
     }
 
     /// 异步从列表左侧弹出一个 MessagePack 值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -227,7 +215,7 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Option<T>, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("LPOP", [key_value]);
         let value: Option<Vec<u8>> = self.execute_async(&command).await?;
         value
@@ -236,7 +224,6 @@ impl RedisClient {
     }
 
     /// 异步从列表右侧弹出一个 MessagePack 值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -249,7 +236,7 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Option<T>, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("RPOP", [key_value]);
         let value: Option<Vec<u8>> = self.execute_async(&command).await?;
         value
@@ -258,7 +245,6 @@ impl RedisClient {
     }
 
     /// 异步读取列表范围。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -273,7 +259,7 @@ impl RedisClient {
         start: isize,
         stop: isize,
     ) -> Result<Vec<T>, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         commands::check_lrange_request(start, stop, &self.inner.config)?;
         let mut command = ::redis::cmd("LRANGE");
         command.arg(key_value).arg(start).arg(stop);
@@ -282,7 +268,6 @@ impl RedisClient {
     }
 
     /// 异步向集合加入一个 MessagePack 值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -296,14 +281,13 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("SADD", [key_value, value]);
+        let command = commands::command("SADD", [key_value, value.as_slice()]);
         self.execute_async(&command).await
     }
 
     /// 异步从集合移除一个 MessagePack 值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -317,14 +301,13 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("SREM", [key_value, value]);
+        let command = commands::command("SREM", [key_value, value.as_slice()]);
         self.execute_async(&command).await
     }
 
     /// 异步判断集合是否包含一个 MessagePack 值。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -338,14 +321,13 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<bool, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("SISMEMBER", [key_value, value]);
+        let command = commands::command("SISMEMBER", [key_value, value.as_slice()]);
         self.execute_async(&command).await
     }
 
     /// 异步读取集合全部 MessagePack 成员。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///
@@ -358,14 +340,13 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Vec<T>, RedisError> {
-        let key_value = commands::key(key_value, &self.inner.config)?;
+        let key_value = commands::key(&key_value, &self.inner.config)?;
         let command = commands::command("SMEMBERS", [key_value]);
         let values: Vec<Vec<u8>> = self.execute_async(&command).await?;
         decode::decode_collection(values, &self.inner.config)
     }
 
     /// 异步向 Redis 发送 `PING`。
-    #[cfg(feature = "redis-async")]
     ///
     /// # Examples
     ///

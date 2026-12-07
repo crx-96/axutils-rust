@@ -291,12 +291,7 @@ impl FsUtils {
         Q: AsRef<Path>,
         C: FsChunkProcessor,
     {
-        transfer::copy_file_with(
-            source.as_ref().to_path_buf(),
-            destination.as_ref().to_path_buf(),
-            options,
-            processor,
-        )
+        transfer::copy_file_with(source.as_ref(), destination.as_ref(), options, processor)
     }
 
     #[cfg(any(feature = "fs-temp", feature = "fs-temp-async"))]

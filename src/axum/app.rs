@@ -346,7 +346,7 @@ where
 {
     /// 注入 missing state，并收敛为 `AxumServerBuilder` 所需的 `Router<()>`。
     ///
-    /// `state` 的类型为 `S`；本实现先克隆当前 router，再按 Axum 语义注入 state，并统一应用延迟
+    /// `state` 的类型为 `S`；本实现消费当前 router 按 Axum 语义注入 state，并统一应用延迟
     /// layer 栈。返回值不 bind、不创建 runtime，也不访问网络。该方法不直接返回错误；空 router
     /// 上存在 matched-route layer 时，会在 builder 中记录配置错误，后续 `build` 返回
     /// `AxumError::InvalidConfig { field: "matched_route_layer" }`。state 的克隆、并发安全与每次
@@ -369,27 +369,42 @@ where
     /// let _builder = AxumApp::from_router(router).with_state("axutils".to_owned());
     /// ```
     pub fn with_state(self, state: S) -> AxumServerBuilder {
-        // 先收敛 missing-state 类型，再统一应用延迟 layer，维持两条构建入口的相同行为。
-        let router = self.router.clone().with_state(state);
-        self.finish(router)
-    }
-    /// 按 matched 内层、global 外层的顺序收敛 Router，并延迟报告空路由配置错误。
-    fn finish(self, router: Router) -> AxumServerBuilder {
-        // Axum 对空 Router 调用 route_layer 会 panic；在此转换为后续 build 返回的错误。
-        let invalid = self.has_matched_layer && !router.has_routes();
-        let router = if invalid {
-            (self.global)(router)
-        } else {
-            (self.global)((self.matched)(router))
-        };
-        AxumServerBuilder::new_with_error(
+        // 先解构移交 Router 收敛 missing-state 类型，再统一应用延迟 layer，避免无意义克隆。
+        let Self {
             router,
-            AxumConfig::default(),
-            invalid.then_some(AxumError::InvalidConfig {
-                field: "matched_route_layer",
-            }),
-        )
+            global,
+            matched,
+            has_matched_layer,
+        } = self;
+        finish_router(router.with_state(state), global, matched, has_matched_layer)
     }
+}
+
+/// 按 matched 内层、global 外层的顺序收敛 Router，并延迟报告空路由配置错误。
+fn finish_router<G, R>(
+    router: Router,
+    global: G,
+    matched: R,
+    has_matched_layer: bool,
+) -> AxumServerBuilder
+where
+    G: FnOnce(Router) -> Router,
+    R: FnOnce(Router) -> Router,
+{
+    // Axum 对空 Router 调用 route_layer 会 panic；在此转换为后续 build 返回的错误。
+    let invalid = has_matched_layer && !router.has_routes();
+    let router = if invalid {
+        global(router)
+    } else {
+        global(matched(router))
+    };
+    AxumServerBuilder::new_with_error(
+        router,
+        AxumConfig::default(),
+        invalid.then_some(AxumError::InvalidConfig {
+            field: "matched_route_layer",
+        }),
+    )
 }
 
 impl AxumApp<()> {
@@ -418,7 +433,7 @@ where
 {
     /// 把无 missing state 的应用收敛为 `AxumServerBuilder`。
     ///
-    /// 本实现克隆当前 router，并统一应用延迟 layer 栈。返回的 builder 尚未 bind、创建 runtime 或
+    /// 本实现消费当前 router，并统一应用延迟 layer 栈。返回的 builder 尚未 bind、创建 runtime 或
     /// 访问网络。该方法不直接返回错误；空 router 上存在 matched-route layer 时，会记录
     /// `AxumError::InvalidConfig { field: "matched_route_layer" }`，后续 `build` 才返回该错误。
     /// 真正启动服务前仍须调用 `build` 和 server 的 `serve*` 方法；本 API 仅要求 crate 的
@@ -437,9 +452,14 @@ where
     /// # Ok::<(), AxumError>(())
     /// ```
     pub fn into_server_builder(self) -> AxumServerBuilder {
-        // 无状态入口复用同一套排序和延迟错误处理。
-        let router = self.router.clone();
-        self.finish(router)
+        // 无状态入口直接移交 Router 并复用同一套排序和延迟错误处理。
+        let Self {
+            router,
+            global,
+            matched,
+            has_matched_layer,
+        } = self;
+        finish_router(router, global, matched, has_matched_layer)
     }
 }
 impl Default for AxumApp<()> {

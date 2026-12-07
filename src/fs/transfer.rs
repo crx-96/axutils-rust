@@ -16,8 +16,11 @@ mod tests;
 
 use std::{
     fs::{self, File, OpenOptions},
-    path::PathBuf,
+    path::Path,
 };
+
+#[cfg(feature = "fs-async")]
+use std::path::PathBuf;
 
 #[cfg(feature = "fs-async")]
 use super::ops;
@@ -34,9 +37,10 @@ pub use processor::FsAsyncChunkProcessor;
 
 const OP_COPY_FILE_WITH: &str = "copy_file_with";
 
+/// 同步按块读取源文件、经处理器转换后写入目标文件；按借用路径执行以省去正常路径拷贝。
 pub(crate) fn copy_file_with<C>(
-    source: PathBuf,
-    destination: PathBuf,
+    source: &Path,
+    destination: &Path,
     options: FsTransferOptions,
     processor: C,
 ) -> Result<FsTransferStats, FsTransferError<C::Error>>
@@ -46,33 +50,32 @@ where
     options.validate()?;
     if source == destination {
         return Err(FsTransferError::SameFile {
-            source,
-            destination,
+            source: source.to_path_buf(),
+            destination: destination.to_path_buf(),
         });
     }
 
-    checked::validate_regular_metadata(fs::symlink_metadata(&source), &source, true, false)?;
+    checked::validate_regular_metadata(fs::symlink_metadata(source), source, true, false)?;
     checked::validate_regular_metadata(
-        fs::symlink_metadata(&destination),
-        &destination,
+        fs::symlink_metadata(destination),
+        destination,
         false,
         true,
     )?;
 
-    let mut source_file =
-        File::open(&source).map_err(|error| checked::source_io(&source, error))?;
+    let mut source_file = File::open(source).map_err(|error| checked::source_io(source, error))?;
     let mut destination_file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .open(&destination)
-        .map_err(|error| checked::destination_io(&destination, error))?;
+        .open(destination)
+        .map_err(|error| checked::destination_io(destination, error))?;
 
     sync_pipeline::process(
         &mut source_file,
         &mut destination_file,
-        &source,
-        &destination,
+        source,
+        destination,
         options,
         processor,
     )

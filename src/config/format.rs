@@ -51,41 +51,56 @@ impl ConfigFormat {
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let path = path.as_ref();
 
-        if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            let lower = name.to_ascii_lowercase();
-            if lower == ".env" || lower.starts_with(".env.") {
-                return Ok(Self::Env);
-            }
+        // 按 ASCII 忽略大小写直接比对文件名，避免正常路径分配临时小写字符串。
+        if let Some(name) = path.file_name().and_then(|name| name.to_str())
+            && (name.eq_ignore_ascii_case(".env")
+                || name
+                    .as_bytes()
+                    .get(..5)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b".env.")))
+        {
+            return Ok(Self::Env);
         }
 
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase);
+        let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+            return Err(ConfigError::UnknownExtension);
+        };
 
-        match extension.as_deref() {
-            Some("json") => Ok(Self::Json),
-            Some("env") => Ok(Self::Env),
+        if extension.eq_ignore_ascii_case("json") {
+            return Ok(Self::Json);
+        }
+        if extension.eq_ignore_ascii_case("env") {
+            return Ok(Self::Env);
+        }
+        if extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml") {
             #[cfg(feature = "config-yaml")]
-            Some("yaml" | "yml") => Ok(Self::Yaml),
+            return Ok(Self::Yaml);
             #[cfg(not(feature = "config-yaml"))]
-            Some(extension @ ("yaml" | "yml")) => Err(ConfigError::FormatNotEnabled {
-                extension: extension.to_owned(),
-            }),
-            #[cfg(feature = "config-toml")]
-            Some("toml") => Ok(Self::Toml),
-            #[cfg(not(feature = "config-toml"))]
-            Some(extension @ "toml") => Err(ConfigError::FormatNotEnabled {
-                extension: extension.to_owned(),
-            }),
-            #[cfg(feature = "config-ini")]
-            Some("ini" | "cfg" | "conf") => Ok(Self::Ini),
-            #[cfg(not(feature = "config-ini"))]
-            Some(extension @ ("ini" | "cfg" | "conf")) => Err(ConfigError::FormatNotEnabled {
-                extension: extension.to_owned(),
-            }),
-            _ => Err(ConfigError::UnknownExtension),
+            return Err(ConfigError::FormatNotEnabled {
+                extension: extension.to_ascii_lowercase(),
+            });
         }
+        if extension.eq_ignore_ascii_case("toml") {
+            #[cfg(feature = "config-toml")]
+            return Ok(Self::Toml);
+            #[cfg(not(feature = "config-toml"))]
+            return Err(ConfigError::FormatNotEnabled {
+                extension: "toml".to_owned(),
+            });
+        }
+        if extension.eq_ignore_ascii_case("ini")
+            || extension.eq_ignore_ascii_case("cfg")
+            || extension.eq_ignore_ascii_case("conf")
+        {
+            #[cfg(feature = "config-ini")]
+            return Ok(Self::Ini);
+            #[cfg(not(feature = "config-ini"))]
+            return Err(ConfigError::FormatNotEnabled {
+                extension: extension.to_ascii_lowercase(),
+            });
+        }
+
+        Err(ConfigError::UnknownExtension)
     }
 
     /// 返回格式的稳定小写名称，例如 `"json"`、`"yaml"`。

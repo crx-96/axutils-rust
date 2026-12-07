@@ -108,6 +108,7 @@ impl Base64Options {
     }
 }
 
+/// 将原始字节按指定选项编码为 Base64 字符串，先检查精确容量后流式写入 `String`。
 pub(crate) fn encode(input: &[u8], options: Base64Options) -> Result<String, CryptoError> {
     let engine = options.engine();
     let encoded_len = base64_backend::encoded_len(input.len(), options.padding()).ok_or(
@@ -115,20 +116,14 @@ pub(crate) fn encode(input: &[u8], options: Base64Options) -> Result<String, Cry
             operation: "base64_encode",
         },
     )?;
-    let mut out = Vec::new();
+    let mut out = String::new();
     out.try_reserve_exact(encoded_len)
         .map_err(|_| CryptoError::OutputTooLarge {
             operation: "base64_encode",
         })?;
-    out.resize(encoded_len, 0);
-    let written =
-        engine
-            .encode_slice(input, &mut out)
-            .map_err(|_| CryptoError::OutputTooLarge {
-                operation: "base64_encode",
-            })?;
-    out.truncate(written);
-    Ok(String::from_utf8(out).expect("base64 alphabets only contain ASCII characters"))
+    // 直接向已精确预留的 String 流式编码，省去整块预填零与二次 UTF-8 校验。
+    engine.encode_string(input, &mut out);
+    Ok(out)
 }
 
 pub(crate) fn decode(input: &str, options: Base64Options) -> Result<Vec<u8>, CryptoError> {

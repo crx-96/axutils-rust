@@ -95,25 +95,98 @@ impl fmt::Display for TimeFormatError {
 
 impl std::error::Error for TimeFormatError {}
 
+/// 统一日期模板渲染所需的公历年月日字段。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 #[derive(Clone, Copy)]
-pub(crate) struct Fields {
+pub(crate) struct DateFields {
+    /// 公历年份，允许负年。
     pub(crate) year: i32,
+    /// 公历月份，取值范围 `1..=12`。
     pub(crate) month: u8,
+    /// 公历日期，取值范围 `1..=31`。
     pub(crate) day: u8,
+}
+
+/// 统一日期模板渲染所需的日内时分秒与纳秒字段。
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
+#[derive(Clone, Copy)]
+pub(crate) struct TimeFields {
+    /// 小时，取值范围 `0..=23`。
     pub(crate) hour: u8,
+    /// 分钟，取值范围 `0..=59`。
     pub(crate) minute: u8,
+    /// 秒，取值范围 `0..=59`。
     pub(crate) second: u8,
+    /// 秒内纳秒，取值范围 `0..=999_999_999`；渲染 `SSS` 时截断为毫秒。
     pub(crate) nanosecond: u32,
 }
 
+/// 按值类别收紧不变量的待渲染时间值，静态保证日期、时间与偏移字段存在性一致。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
-pub(crate) fn render(
-    template: &str,
-    fields: Fields,
-    value_kind: TimeValueKind,
-    offset: Option<TimeZoneOffset>,
-) -> Result<String, TimeFormatError> {
+#[derive(Clone, Copy)]
+pub(crate) enum RenderValue {
+    /// 仅包含年月日的日期值。
+    Date(DateFields),
+    /// 不含 UTC 偏移的日期时间值。
+    DateTime(DateFields, TimeFields),
+    /// 附带固定 UTC 偏移的日期时间值。
+    DateTimeWithOffset(DateFields, TimeFields, TimeZoneOffset),
+}
+
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
+impl RenderValue {
+    /// 返回对外错误分类对应的日期值类别。
+    const fn kind(self) -> TimeValueKind {
+        match self {
+            Self::Date(_) => TimeValueKind::Date,
+            Self::DateTime(_, _) => TimeValueKind::DateTime,
+            Self::DateTimeWithOffset(_, _, _) => TimeValueKind::DateTimeWithOffset,
+        }
+    }
+}
+
+/// 内部已识别的合法模板 token，排除只在报错时使用的 `UnknownAscii`。
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
+#[derive(Clone, Copy)]
+enum SupportedToken {
+    /// `yyyy` 年份 token。
+    Year,
+    /// `MM` 月份 token。
+    Month,
+    /// `dd` 日期 token。
+    Day,
+    /// `HH` 小时 token。
+    Hour,
+    /// `mm` 分钟 token。
+    Minute,
+    /// `ss` 秒 token。
+    Second,
+    /// `SSS` 毫秒 token。
+    Millisecond,
+    /// `XXX` 固定 UTC 偏移 token。
+    Offset,
+}
+
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
+impl SupportedToken {
+    /// 转换为对外错误诊断使用的 [`TimeFormatToken`]。
+    const fn into_public(self) -> TimeFormatToken {
+        match self {
+            Self::Year => TimeFormatToken::Year,
+            Self::Month => TimeFormatToken::Month,
+            Self::Day => TimeFormatToken::Day,
+            Self::Hour => TimeFormatToken::Hour,
+            Self::Minute => TimeFormatToken::Minute,
+            Self::Second => TimeFormatToken::Second,
+            Self::Millisecond => TimeFormatToken::Millisecond,
+            Self::Offset => TimeFormatToken::Offset,
+        }
+    }
+}
+
+/// 按统一日期模板渲染时间值，遇到未闭合字面量、未知 token 或不匹配值类别时返回结构化错误。
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
+pub(crate) fn render(template: &str, value: RenderValue) -> Result<String, TimeFormatError> {
     let mut output = String::with_capacity(template.len());
     let bytes = template.as_bytes();
     let mut index = 0;
@@ -132,31 +205,27 @@ pub(crate) fn render(
             }
             continue;
         }
-        if literal_start.is_some() {
-            let character = template[index..]
-                .chars()
-                .next()
-                .expect("index is a UTF-8 boundary");
-            output.push(character);
-            index += character.len_utf8();
-            continue;
-        }
-        if bytes[index].is_ascii_alphabetic() {
+        if literal_start.is_none() && bytes[index].is_ascii_alphabetic() {
             let (token, length) =
                 token_at(&bytes[index..]).ok_or(TimeFormatError::UnsupportedToken {
                     position: index,
                     token: TimeFormatToken::UnknownAscii,
                 })?;
-            render_token(&mut output, token, fields, value_kind, offset, index)?;
+            render_token(&mut output, token, value, index)?;
             index += length;
-        } else {
-            let character = template[index..]
-                .chars()
-                .next()
-                .expect("index is a UTF-8 boundary");
-            output.push(character);
-            index += character.len_utf8();
+            continue;
         }
+
+        // 单引号和 ASCII 字母均为单字节 UTF-8，不会落在多字节字符中间，可整段切出复制。
+        let start = index;
+        index += 1;
+        while index < bytes.len()
+            && bytes[index] != b'\''
+            && (literal_start.is_some() || !bytes[index].is_ascii_alphabetic())
+        {
+            index += 1;
+        }
+        output.push_str(&template[start..index]);
     }
     if let Some(position) = literal_start {
         return Err(TimeFormatError::UnclosedLiteral { position });
@@ -164,66 +233,83 @@ pub(crate) fn render(
     Ok(output)
 }
 
+/// 匹配输入前缀对应的合法模板 token 及其字节长度。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
-fn token_at(input: &[u8]) -> Option<(TimeFormatToken, usize)> {
-    const TOKENS: [(&[u8], TimeFormatToken); 8] = [
-        (b"yyyy", TimeFormatToken::Year),
-        (b"SSS", TimeFormatToken::Millisecond),
-        (b"XXX", TimeFormatToken::Offset),
-        (b"MM", TimeFormatToken::Month),
-        (b"dd", TimeFormatToken::Day),
-        (b"HH", TimeFormatToken::Hour),
-        (b"mm", TimeFormatToken::Minute),
-        (b"ss", TimeFormatToken::Second),
+fn token_at(input: &[u8]) -> Option<(SupportedToken, usize)> {
+    const TOKENS: [(&[u8], SupportedToken); 8] = [
+        (b"yyyy", SupportedToken::Year),
+        (b"SSS", SupportedToken::Millisecond),
+        (b"XXX", SupportedToken::Offset),
+        (b"MM", SupportedToken::Month),
+        (b"dd", SupportedToken::Day),
+        (b"HH", SupportedToken::Hour),
+        (b"mm", SupportedToken::Minute),
+        (b"ss", SupportedToken::Second),
     ];
     TOKENS
         .into_iter()
         .find_map(|(text, token)| input.starts_with(text).then_some((token, text.len())))
 }
 
+/// 校验 token 与值类别的兼容性并将对应字段写入输出缓冲区。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 fn render_token(
     output: &mut String,
-    token: TimeFormatToken,
-    fields: Fields,
-    value_kind: TimeValueKind,
-    offset: Option<TimeZoneOffset>,
+    token: SupportedToken,
+    value: RenderValue,
     position: usize,
 ) -> Result<(), TimeFormatError> {
-    let supports = match token {
-        TimeFormatToken::Year | TimeFormatToken::Month | TimeFormatToken::Day => true,
-        TimeFormatToken::Hour
-        | TimeFormatToken::Minute
-        | TimeFormatToken::Second
-        | TimeFormatToken::Millisecond => value_kind != TimeValueKind::Date,
-        TimeFormatToken::Offset => value_kind == TimeValueKind::DateTimeWithOffset,
-        TimeFormatToken::UnknownAscii => false,
+    let result = match (token, value) {
+        (
+            SupportedToken::Year,
+            RenderValue::Date(date)
+            | RenderValue::DateTime(date, _)
+            | RenderValue::DateTimeWithOffset(date, _, _),
+        ) => write_year(output, date.year),
+        (
+            SupportedToken::Month,
+            RenderValue::Date(date)
+            | RenderValue::DateTime(date, _)
+            | RenderValue::DateTimeWithOffset(date, _, _),
+        ) => write!(output, "{:02}", date.month),
+        (
+            SupportedToken::Day,
+            RenderValue::Date(date)
+            | RenderValue::DateTime(date, _)
+            | RenderValue::DateTimeWithOffset(date, _, _),
+        ) => write!(output, "{:02}", date.day),
+        (
+            SupportedToken::Hour,
+            RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
+        ) => write!(output, "{:02}", time.hour),
+        (
+            SupportedToken::Minute,
+            RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
+        ) => write!(output, "{:02}", time.minute),
+        (
+            SupportedToken::Second,
+            RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
+        ) => write!(output, "{:02}", time.second),
+        (
+            SupportedToken::Millisecond,
+            RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
+        ) => write!(output, "{:03}", time.nanosecond / 1_000_000),
+        (SupportedToken::Offset, RenderValue::DateTimeWithOffset(_, _, offset)) => {
+            write_offset(output, offset)
+        }
+        _ => {
+            return Err(TimeFormatError::TokenNotSupportedForValue {
+                position,
+                token: token.into_public(),
+                value_kind: value.kind(),
+            });
+        }
     };
-    if !supports {
-        return Err(TimeFormatError::TokenNotSupportedForValue {
-            position,
-            token,
-            value_kind,
-        });
-    }
-    match token {
-        TimeFormatToken::Year => write_year(output, fields.year),
-        TimeFormatToken::Month => write!(output, "{:02}", fields.month),
-        TimeFormatToken::Day => write!(output, "{:02}", fields.day),
-        TimeFormatToken::Hour => write!(output, "{:02}", fields.hour),
-        TimeFormatToken::Minute => write!(output, "{:02}", fields.minute),
-        TimeFormatToken::Second => write!(output, "{:02}", fields.second),
-        TimeFormatToken::Millisecond => write!(output, "{:03}", fields.nanosecond / 1_000_000),
-        TimeFormatToken::Offset => write_offset(
-            output,
-            offset.expect("offset value kind always has an offset"),
-        ),
-        TimeFormatToken::UnknownAscii => unreachable!("unknown token is rejected before rendering"),
-    }
-    .expect("writing to String cannot fail");
+    result.expect("writing to String cannot fail");
     Ok(())
 }
 
+/// 写入至少四位的带符号公历年份。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 fn write_year(output: &mut String, year: i32) -> fmt::Result {
     if year < 0 {
@@ -233,6 +319,7 @@ fn write_year(output: &mut String, year: i32) -> fmt::Result {
     }
 }
 
+/// 将固定 UTC 偏移格式化为 `Z` 或 `±HH:MM[:SS]`。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 fn write_offset(output: &mut String, offset: TimeZoneOffset) -> fmt::Result {
     let seconds = offset.as_seconds();
@@ -256,10 +343,13 @@ mod tests {
     use super::*;
     use crate::time::TimeZoneOffsetError;
 
-    const FIELDS: Fields = Fields {
+    const DATE_FIELDS: DateFields = DateFields {
         year: -1,
         month: 2,
         day: 29,
+    };
+
+    const TIME_FIELDS: TimeFields = TimeFields {
         hour: 0,
         minute: 3,
         second: 4,
@@ -271,9 +361,11 @@ mod tests {
         assert_eq!(
             render(
                 "yyyy年MM月dd日 'at' HH:mm:ss.SSS XXX",
-                FIELDS,
-                TimeValueKind::DateTimeWithOffset,
-                Some(TimeZoneOffset::from_seconds(19_815).unwrap())
+                RenderValue::DateTimeWithOffset(
+                    DATE_FIELDS,
+                    TIME_FIELDS,
+                    TimeZoneOffset::from_seconds(19_815).unwrap()
+                )
             )
             .unwrap(),
             "-0001年02月29日 at 00:03:04.987 +05:30:15"
@@ -281,34 +373,37 @@ mod tests {
         assert_eq!(
             render(
                 "XXX",
-                FIELDS,
-                TimeValueKind::DateTimeWithOffset,
-                Some(TimeZoneOffset::UTC)
+                RenderValue::DateTimeWithOffset(DATE_FIELDS, TIME_FIELDS, TimeZoneOffset::UTC)
             )
             .unwrap(),
             "Z"
         );
         assert_eq!(
-            render("''", FIELDS, TimeValueKind::Date, None).unwrap(),
-            "'"
+            render(
+                "yyyy-MM-dd HH:mm:ss",
+                RenderValue::DateTime(DATE_FIELDS, TIME_FIELDS)
+            )
+            .unwrap(),
+            "-0001-02-29 00:03:04"
         );
+        assert_eq!(render("''", RenderValue::Date(DATE_FIELDS)).unwrap(), "'");
     }
 
     #[test]
     fn reports_template_errors_without_echoing_input() {
         assert_eq!(
-            render("yyyy 'text", FIELDS, TimeValueKind::Date, None),
+            render("yyyy 'text", RenderValue::Date(DATE_FIELDS)),
             Err(TimeFormatError::UnclosedLiteral { position: 5 })
         );
         assert_eq!(
-            render("yyyy-Q", FIELDS, TimeValueKind::Date, None),
+            render("yyyy-Q", RenderValue::Date(DATE_FIELDS)),
             Err(TimeFormatError::UnsupportedToken {
                 position: 5,
                 token: TimeFormatToken::UnknownAscii
             })
         );
         assert_eq!(
-            render("HH", FIELDS, TimeValueKind::Date, None),
+            render("HH", RenderValue::Date(DATE_FIELDS)),
             Err(TimeFormatError::TokenNotSupportedForValue {
                 position: 0,
                 token: TimeFormatToken::Hour,

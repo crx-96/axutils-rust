@@ -4,7 +4,7 @@ use super::facade::TimeUtils;
 
 use super::TimeZoneOffset;
 use super::template::{
-    DATE_TEMPLATE, DATETIME_TEMPLATE, Fields, TimeFormatError, TimeValueKind, render,
+    DATE_TEMPLATE, DATETIME_TEMPLATE, DateFields, RenderValue, TimeFields, TimeFormatError, render,
 };
 
 impl TimeUtils {
@@ -28,9 +28,7 @@ impl TimeUtils {
     ) -> Result<String, TimeFormatError> {
         render(
             template.unwrap_or(DATE_TEMPLATE),
-            date_fields(value),
-            TimeValueKind::Date,
-            None,
+            RenderValue::Date(date_fields(value)),
         )
     }
 
@@ -74,11 +72,10 @@ impl TimeUtils {
         value: NaiveDateTime,
         template: Option<&str>,
     ) -> Result<String, TimeFormatError> {
-        render_datetime(
-            value,
+        let (date, time) = datetime_fields(value)?;
+        render(
             template.unwrap_or(DATETIME_TEMPLATE),
-            TimeValueKind::DateTime,
-            None,
+            RenderValue::DateTime(date, time),
         )
     }
 
@@ -122,11 +119,10 @@ impl TimeUtils {
         offset: Option<TimeZoneOffset>,
         template: Option<&str>,
     ) -> Result<String, TimeFormatError> {
-        render_datetime(
-            value,
+        let (date, time) = datetime_fields(value)?;
+        render(
             template.unwrap_or(DATETIME_TEMPLATE),
-            TimeValueKind::DateTimeWithOffset,
-            Some(offset.unwrap_or_default()),
+            RenderValue::DateTimeWithOffset(date, time, offset.unwrap_or_default()),
         )
     }
 
@@ -156,41 +152,33 @@ impl TimeUtils {
         })
     }
 }
-fn date_fields(value: NaiveDate) -> Fields {
-    Fields {
+/// 从 Chrono 日期提取公历年月日字段。
+fn date_fields(value: NaiveDate) -> DateFields {
+    DateFields {
         year: value.year(),
         month: value.month() as u8,
         day: value.day() as u8,
-        hour: 0,
-        minute: 0,
-        second: 0,
-        nanosecond: 0,
     }
 }
 
-fn render_datetime(
-    value: NaiveDateTime,
-    template: &str,
-    kind: TimeValueKind,
-    offset: Option<TimeZoneOffset>,
-) -> Result<String, TimeFormatError> {
+/// 从 Chrono 日期时间提取日期与时间字段，并拒绝闰秒内部表示。
+fn datetime_fields(value: NaiveDateTime) -> Result<(DateFields, TimeFields), TimeFormatError> {
     if value.nanosecond() >= 1_000_000_000 {
         return Err(TimeFormatError::UnsupportedLeapSecond);
     }
-    render(
-        template,
-        Fields {
+    Ok((
+        DateFields {
             year: value.year(),
             month: value.month() as u8,
             day: value.day() as u8,
+        },
+        TimeFields {
             hour: value.hour() as u8,
             minute: value.minute() as u8,
             second: value.second() as u8,
             nanosecond: value.nanosecond(),
         },
-        kind,
-        offset,
-    )
+    ))
 }
 
 #[cfg(test)]

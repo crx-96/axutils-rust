@@ -3,9 +3,7 @@
 use std::{fmt, time::Duration};
 
 use super::super::{client::RedisClient, error::RedisError};
-use super::common::{
-    TOKEN_BYTES, finish_release, finish_renew, lock_ttl_duration, lock_ttl_millis,
-};
+use super::common::{TOKEN_BYTES, finish_release, finish_renew, lock_ttl};
 
 /// 同步 Redis 单键租约锁 guard。
 ///
@@ -108,8 +106,7 @@ impl RedisLockGuard {
     /// ```
     pub fn renew(&mut self, ttl: Duration) -> Result<bool, RedisError> {
         // 先校验新的租约预算，再判断活动状态，保留无效 TTL 的既有错误优先级。
-        let ttl_millis = lock_ttl_millis(ttl)?;
-        let effective_ttl = lock_ttl_duration(ttl)?;
+        let (ttl_millis, effective_ttl) = lock_ttl(ttl)?;
         // 已失效 guard 不发送命令，重复操作保留本地幂等结果。
         if !self.active {
             return Ok(false);

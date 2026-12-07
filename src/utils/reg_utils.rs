@@ -13,7 +13,6 @@ const EMAIL_STRICT_LOCAL_PATTERN: &str =
 const PHONE_CN_PATTERN: &str = r"^1[3-9][0-9]{9}$";
 const EMAIL_MAX_LENGTH: usize = 254;
 const EMAIL_LOCAL_MAX_LENGTH: usize = 64;
-const EMAIL_DOMAIN_MAX_LENGTH: usize = 255;
 
 static EMAIL_REGEX: OnceLock<Regex> = OnceLock::new();
 static EMAIL_STRICT_LOCAL_REGEX: OnceLock<Regex> = OnceLock::new();
@@ -70,19 +69,13 @@ impl RegUtils {
             return false;
         }
 
-        if value.matches('@').count() != 1 {
-            return false;
-        }
-
+        // 先按首个 `@` 拆分；若存在额外 `@`，后续域名标签字节白名单会必然拒绝。
+        // 完整地址上限已限制为 254 字节，因此域名长度不可能超出 255 字节，无需重复判断。
         let Some((local, domain)) = value.split_once('@') else {
             return false;
         };
 
-        if local.is_empty()
-            || domain.is_empty()
-            || local.len() > EMAIL_LOCAL_MAX_LENGTH
-            || domain.len() > EMAIL_DOMAIN_MAX_LENGTH
-        {
+        if local.is_empty() || domain.is_empty() || local.len() > EMAIL_LOCAL_MAX_LENGTH {
             return false;
         }
 

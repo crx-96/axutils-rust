@@ -1,5 +1,7 @@
 //! 文本与字节之间的编码/解码抽象。
 
+#[cfg(any(feature = "base64", feature = "md5"))]
+use std::borrow::Cow;
 use std::str;
 
 #[cfg(feature = "encoding_rs")]
@@ -132,6 +134,31 @@ impl TextEncoding {
             },
             #[cfg(feature = "encoding_rs")]
             other => other.decode_legacy(bytes),
+        }
+    }
+
+    /// 按本编码将 `text` 编码为字节；UTF-8 路径直接借用原切片，避免不必要的中间拷贝。
+    #[cfg(any(feature = "base64", feature = "md5"))]
+    pub(crate) fn encode_cow<'a>(&self, text: &'a str) -> Result<Cow<'a, [u8]>, CryptoError> {
+        match self {
+            Self::Utf8 => Ok(Cow::Borrowed(text.as_bytes())),
+            #[cfg(feature = "encoding_rs")]
+            other => other.encode_legacy(text).map(Cow::Owned),
+        }
+    }
+
+    /// 消费已拥有字节缓冲区并按本编码解码为文本；UTF-8 路径原地复用缓冲区。
+    #[cfg(feature = "base64")]
+    pub(crate) fn decode_vec(&self, bytes: Vec<u8>) -> Result<String, CryptoError> {
+        match self {
+            Self::Utf8 => {
+                String::from_utf8(bytes).map_err(|error| CryptoError::TextDecodeInvalid {
+                    encoding: "UTF-8",
+                    position: Some(error.utf8_error().valid_up_to()),
+                })
+            }
+            #[cfg(feature = "encoding_rs")]
+            other => other.decode_legacy(&bytes),
         }
     }
 

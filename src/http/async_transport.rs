@@ -13,7 +13,7 @@ use tokio::time;
 #[cfg(feature = "tracing")]
 use crate::telemetry::http as http_trace;
 
-use super::coalesce::AsyncFlight;
+use super::coalesce::{AsyncFlight, DispatchRole};
 use super::policy::{self, AsyncLeaderGuard};
 use super::prepared::{self, AttemptError, PreparedRequest};
 use super::retry::RetryPolicy;
@@ -44,65 +44,69 @@ impl HttpClient {
         }
 
         // 重试与 follower 等待共用本次调用 deadline，不为每次重试重置预算。
-        let prepared = self.prepare(request)?;
+        let mut prepared = self.prepare(request)?;
         let deadline = Instant::now() + prepared.timeout;
         let Some(key) = self.coalesce_key(&prepared) else {
             #[cfg(feature = "tracing")]
             http_trace::record_dispatch("async", &prepared.method, "direct");
-            return self.execute_network_async(&prepared, deadline).await;
+            return self.execute_network_async(&mut prepared, deadline).await;
         };
 
-        // 只在内存角色判定期间持同步锁；任何网络或 follower 等待都发生在锁释放后。
-        let (flight, leader, cached, bypass) = {
+        // 只在内存角色判定期间持同步锁；仅 Leader 分支分配 AsyncFlight，命中/绕过零额外分配。
+        let role = {
             let mut state = policy::recover_lock(&self.async_state);
-            let cached = if prepared.deduplication_policy.cache_enabled() {
-                state.cache.get(&key, Instant::now())
-            } else {
-                None
-            };
-            if cached.is_some() {
-                (Arc::new(AsyncFlight::new()), false, cached, false)
+            if prepared.deduplication_policy.cache_enabled()
+                && let Some(response) = state.cache.get(&key, Instant::now())
+            {
+                DispatchRole::Cached(response)
             } else if let Some(existing) = state.in_flight.get(&key) {
-                (Arc::clone(existing), false, None, false)
+                DispatchRole::Follower(Arc::clone(existing))
             } else if state.in_flight.len() >= prepared.deduplication_policy.max_inflight_keys() {
-                (Arc::new(AsyncFlight::new()), false, None, true)
+                DispatchRole::Bypass
             } else {
                 let flight = Arc::new(AsyncFlight::new());
-                state.in_flight.insert(key.clone(), Arc::clone(&flight));
-                (flight, true, None, false)
+                state
+                    .in_flight
+                    .insert(Arc::clone(&key), Arc::clone(&flight));
+                DispatchRole::Leader(flight)
             }
         };
 
-        // 新键超过容量时独立执行；缓存命中直接返回，follower 只等待共享结果。
-        if bypass {
-            #[cfg(feature = "tracing")]
-            http_trace::record_dispatch("async", &prepared.method, "capacity_bypass");
-            return self.execute_network_async(&prepared, deadline).await;
-        }
-        if let Some(response) = cached {
-            #[cfg(feature = "tracing")]
-            http_trace::record_dispatch("async", &prepared.method, "cache_hit");
-            return Ok(response);
-        }
-        if !leader {
-            #[cfg(feature = "tracing")]
-            http_trace::record_dispatch("async", &prepared.method, "follower");
-            return flight.wait(deadline).await;
-        }
+        // 离开状态锁后按角色执行；任何网络或 follower 等待均不持有状态锁。
+        match role {
+            DispatchRole::Bypass => {
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("async", &prepared.method, "capacity_bypass");
+                self.execute_network_async(&mut prepared, deadline).await
+            }
+            DispatchRole::Cached(response) => {
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("async", &prepared.method, "cache_hit");
+                Ok(response)
+            }
+            DispatchRole::Follower(flight) => {
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("async", &prepared.method, "follower");
+                flight.wait(deadline).await
+            }
+            DispatchRole::Leader(flight) => {
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("async", &prepared.method, "leader");
 
-        #[cfg(feature = "tracing")]
-        http_trace::record_dispatch("async", &prepared.method, "leader");
-
-        // RAII 守卫随 future 取消而释放在途键并通知 follower，网络操作不会被后台续跑。
-        let guard = AsyncLeaderGuard::new(self, key, flight, prepared);
-        let result = self.execute_network_async(&guard.prepared, deadline).await;
-        guard.finish(result)
+                // RAII 守卫随 future 取消而释放在途键并通知 follower，网络操作不会被后台续跑。
+                let mut guard = AsyncLeaderGuard::new(self, key, flight, prepared);
+                let result = self
+                    .execute_network_async(&mut guard.prepared, deadline)
+                    .await;
+                guard.finish(result)
+            }
+        }
     }
 
     /// 在单一总 deadline 内执行有限异步尝试，保留网络次数与本地错误的区别。
     async fn execute_network_async(
         &self,
-        prepared: &PreparedRequest,
+        prepared: &mut PreparedRequest,
         deadline: Instant,
     ) -> Result<HttpResponse, HttpError> {
         let mut retries = 0;
@@ -114,13 +118,15 @@ impl HttpClient {
                 return Err(policy::deadline_error(prepared, attempts));
             }
             attempts += 1;
-            match self.run_async_attempt(prepared, remaining).await {
+            let can_retry_after = policy::can_retry(prepared, attempts);
+            match self
+                .run_async_attempt(prepared, remaining, can_retry_after)
+                .await
+            {
                 Ok(response) => {
                     // 可重试状态直接释放响应并退避，不额外读取即将丢弃的正文。
                     let status = response.status().as_u16();
-                    if policy::can_retry(prepared, attempts)
-                        && prepared.retry_policy.should_retry_status(status)
-                    {
+                    if can_retry_after && prepared.retry_policy.should_retry_status(status) {
                         drop(response);
                         retries += 1;
                         self.wait_for_retry_async(
@@ -143,7 +149,7 @@ impl HttpClient {
                         Ok(response) => return Ok(response),
                         Err(AttemptError::Local(error)) => return Err(error),
                         Err(AttemptError::Transport(kind)) => {
-                            if policy::can_retry(prepared, attempts) {
+                            if can_retry_after {
                                 retries += 1;
                                 self.wait_for_retry_async(
                                     &prepared.retry_policy,
@@ -165,7 +171,7 @@ impl HttpClient {
                 Err(AttemptError::Local(error)) => return Err(error),
                 Err(AttemptError::Transport(kind)) => {
                     // exhausted 只反映网络尝试次数，方法不允许重试本身不会把它置为 true。
-                    if policy::can_retry(prepared, attempts) {
+                    if can_retry_after {
                         retries += 1;
                         self.wait_for_retry_async(
                             &prepared.retry_policy,
@@ -189,8 +195,9 @@ impl HttpClient {
     /// 将模型转换为一次 reqwest 请求，单次 timeout 使用总预算的剩余值。
     async fn run_async_attempt(
         &self,
-        prepared: &PreparedRequest,
+        prepared: &mut PreparedRequest,
         remaining: Duration,
+        can_retry_after: bool,
     ) -> Result<reqwest::Response, AttemptError> {
         // 公开 Custom 变体可直接构造，因此方法和 header 在 provider 边界再次校验。
         let method = AsyncMethod::from_bytes(prepared.method.as_str().as_bytes())
@@ -206,9 +213,14 @@ impl HttpClient {
                 .map_err(|_| AttemptError::Local(HttpError::InvalidHeaderValue))?;
             builder = builder.header(name, value);
         }
-        // reqwest 请求拥有正文；重试所需的原始缓冲区继续由 PreparedRequest 持有。
-        if let Some(body) = &prepared.body {
-            builder = builder.body(body.clone());
+        // 仅在后续仍可能重试时保留正文副本；末次或不可重试尝试直接移交正文给 reqwest。
+        let body = if can_retry_after {
+            prepared.body.clone()
+        } else {
+            prepared.body.take()
+        };
+        if let Some(body) = body {
+            builder = builder.body(body);
         }
         builder
             .send()

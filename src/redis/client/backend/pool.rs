@@ -3,7 +3,7 @@
 use std::{fmt, time::Duration};
 
 #[cfg(feature = "redis-cluster")]
-use ::redis::cluster::{ClusterClient, ClusterConfig, ClusterConnection};
+use ::redis::cluster::{ClusterClient, ClusterConnection};
 use ::redis::{
     Client as UpstreamClient, Connection, ConnectionLike, RedisError as UpstreamRedisError,
 };
@@ -27,15 +27,11 @@ pub(in crate::redis::client) struct SingleManager {
     pub(super) response_timeout: Duration,
 }
 
-/// Cluster 连接的 r2d2 工厂，统一约束集群连接建立和响应超时。
+/// Cluster 连接的 r2d2 工厂，直接复用构造时已配置超时的上游 ClusterClient。
 #[cfg(feature = "redis-cluster")]
 pub(in crate::redis::client) struct ClusterManager {
-    /// 只包含引导节点及本地参数的上游 Cluster client。
+    /// 已包含引导节点与连接/响应超时的上游 Cluster client。
     pub(super) client: ClusterClient,
-    /// 上游 Cluster 连接建立预算。
-    pub(super) connection_timeout: Duration,
-    /// 上游 Cluster 命令响应预算。
-    pub(super) response_timeout: Duration,
 }
 
 /// 标记本库交给 r2d2 的已脱敏错误，使 checkout 超时文本仍可恢复其固定分类。
@@ -179,15 +175,11 @@ impl ManageConnection for ClusterManager {
     /// 连接池可安全记录的固定诊断分类。
     type Error = SyncManagerError;
 
-    /// 用一致的连接/响应预算创建集群连接；错误不会泄露节点信息。
+    /// 使用构造阶段已绑定的连接/响应预算创建集群连接；错误不会泄露节点信息。
     fn connect(&self) -> Result<Self::Connection, Self::Error> {
-        // 将同一客户端预算应用于上游 Cluster 配置，而非自行管理节点连接。
-        let cluster_config = ClusterConfig::new()
-            .set_connection_timeout(self.connection_timeout)
-            .set_response_timeout(self.response_timeout);
         let connection = self
             .client
-            .get_connection_with_config(cluster_config)
+            .get_connection()
             .map_err(|error| SyncManagerError::from_upstream(&error))?;
         Ok(ManagedConnection::new(connection))
     }

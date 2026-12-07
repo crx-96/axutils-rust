@@ -177,31 +177,26 @@ fn random_container_prefix_and_body_match_explicit_iv_at_block_boundaries() {
             let plaintext = vec![0xab; len];
             let iv = vec![0x34; mode.iv_length()];
             let expected = encrypt_explicit_iv(&plaintext, &key, &iv, mode).unwrap();
-            let ciphertext = container::encrypt_with_random(&plaintext, &key, mode, |length| {
-                assert_eq!(length, iv.len());
-                Ok(iv.clone())
+            let ciphertext = container::encrypt_with_random(&plaintext, &key, mode, |out| {
+                assert_eq!(out.len(), iv.len());
+                out.copy_from_slice(&iv);
+                Ok(())
             })
             .unwrap();
             let (stored_iv, body) = ciphertext.split_at(iv.len());
             assert_eq!(stored_iv, iv);
             assert_eq!(body, expected);
         }
-        assert_eq!(
-            container::encrypt_with_random(b"data", &key, mode, |_| Ok(Vec::new())),
-            Err(CryptoError::InvalidIvLength {
-                expected: mode.iv_length(),
-                length: 0,
-            })
-        );
     }
 }
 
 #[test]
-fn random_bytes_lengths() {
-    assert_eq!(random::random_bytes(12).unwrap().len(), 12);
-    assert_eq!(random::random_bytes(16).unwrap().len(), 16);
-    assert_eq!(random::random_bytes(24).unwrap().len(), 24);
-    assert_eq!(random::random_bytes(32).unwrap().len(), 32);
+fn fill_random_supports_iv_and_key_lengths() {
+    for len in [12, 16, 24, 32] {
+        let mut buf = vec![0u8; len];
+        random::fill_random(&mut buf).unwrap();
+        assert_eq!(buf.len(), len);
+    }
 }
 
 #[test]
@@ -213,7 +208,7 @@ fn generate_covers_all_key_sizes() {
 
 #[test]
 fn random_source_failures_map_to_random_source() {
-    fn fail(_: usize) -> Result<Vec<u8>, CryptoError> {
+    fn fail(_: &mut [u8]) -> Result<(), CryptoError> {
         Err(CryptoError::RandomSource)
     }
 

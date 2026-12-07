@@ -181,14 +181,20 @@ fn sanitized_error(error: GovernorError) -> Response<Body> {
 
 /// 服务运行期间的 stale-key 清理任务集合；正常结束时通知并等待，取消时通知退出。
 pub(in crate::axum) struct GovernorCleanupGuard {
-    /// 广播停止状态，发送端关闭也会让任务退出。
-    stop: WatchSender<bool>,
+    /// 广播停止状态，无清理任务时为 None；发送端关闭也会让任务退出。
+    stop: Option<WatchSender<bool>>,
     /// 每个已安装 limiter 对应的任务句柄，正常关闭时逐个等待。
     handles: Vec<JoinHandle<()>>,
 }
 impl GovernorCleanupGuard {
     /// 为每个 limiter 启动清理任务，使用独立计时器以兼容无 Tokio time driver 的 runtime。
     pub(in crate::axum) fn start(jobs: &[Arc<dyn Fn() + Send + Sync>]) -> Self {
+        if jobs.is_empty() {
+            return Self {
+                stop: None,
+                handles: Vec::new(),
+            };
+        }
         // watch 保存状态而非瞬时通知，即使任务尚未首次 poll，也能观察到停止。
         let (stop, receiver) = watch_channel(false);
         let handles = jobs
@@ -209,12 +215,17 @@ impl GovernorCleanupGuard {
                 })
             })
             .collect();
-        Self { stop, handles }
+        Self {
+            stop: Some(stop),
+            handles,
+        }
     }
     /// 请求停止并等待所有任务；任一异常退出统一返回不含 panic payload 的错误。
     pub(in crate::axum) async fn stop(mut self) -> Result<(), AxumError> {
-        // 所有接收端已经退出时 send 失败也是已停止；仍需回收剩余 JoinHandle。
-        let _ = self.stop.send(true);
+        // 取出发送端后发送一次停止信号，避免随后的 Drop 再次广播；所有接收端已退出仍回收剩余句柄。
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(true);
+        }
         let mut failed = false;
         for handle in std::mem::take(&mut self.handles) {
             failed |= handle.await.is_err();
@@ -229,7 +240,9 @@ impl GovernorCleanupGuard {
 impl Drop for GovernorCleanupGuard {
     /// 异常退出无法 await，只发出持久停止状态；任务在下次调度时退出。
     fn drop(&mut self) {
-        let _ = self.stop.send(true);
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(true);
+        }
     }
 }
 

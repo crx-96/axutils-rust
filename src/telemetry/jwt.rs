@@ -3,20 +3,19 @@ use std::time::Instant;
 use crate::jwt::JwtError;
 
 pub(crate) fn record_client_init(result: &Result<(), JwtError>, started: Instant) {
-    let duration_ms = super::duration_ms(started);
     match result {
         Ok(()) => ::tracing::debug!(
             target: "axutils::jwt",
             operation = "codec_init",
             outcome = "success",
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
         Err(error) => ::tracing::warn!(
             target: "axutils::jwt",
             operation = "codec_init",
             outcome = "error",
             error_kind = error_kind(error),
-            duration_ms,
+            duration_ms = super::duration_ms(started),
         ),
     }
 }

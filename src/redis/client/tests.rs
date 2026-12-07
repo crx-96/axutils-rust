@@ -4,10 +4,25 @@ use super::backend::should_discard_multiplexed_transaction_connection;
 use super::{
     backend::{should_discard_connection, should_discard_transaction_connection},
     decode::{check_hash_entries, check_optional_values, decode_collection},
-    input::{collect_keys, collect_raw_pairs},
+    input::{build_keys_command, build_mset_bytes_command},
 };
 use crate::redis::{RedisConfig, RedisError, RedisTransportErrorKind};
-use ::redis::{ErrorKind, RedisError as UpstreamRedisError, ServerErrorKind};
+use ::redis::{Arg, ErrorKind, RedisError as UpstreamRedisError, ServerErrorKind};
+
+fn command_args(command: Option<::redis::Cmd>) -> Vec<Vec<u8>> {
+    command
+        .into_iter()
+        .flat_map(|cmd| {
+            cmd.args_iter()
+                .skip(1)
+                .filter_map(|arg| match arg {
+                    Arg::Simple(bytes) => Some(bytes.to_vec()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
 #[test]
 fn construction_is_local_and_supports_clone() {
@@ -20,56 +35,60 @@ fn construction_is_local_and_supports_clone() {
 #[cfg(feature = "redis-cluster")]
 #[test]
 fn cluster_multi_key_input_rejects_cross_slot_before_transport() {
-    use super::input::collect_value_pairs;
+    use super::input::build_mset_command;
 
     let config = RedisConfig::cluster(["redis://127.0.0.1:7000/0"]).unwrap();
     assert_eq!(
-        collect_keys(["{first}:a", "{second}:b"], &config),
-        Err(RedisError::CrossSlot)
+        build_keys_command("MGET", ["{first}:a", "{second}:b"], &config).unwrap_err(),
+        RedisError::CrossSlot
     );
     assert_eq!(
-        collect_raw_pairs([("{first}:a", "value"), ("{second}:b", "value")], &config),
-        Err(RedisError::CrossSlot)
+        build_mset_bytes_command([("{first}:a", "value"), ("{second}:b", "value")], &config)
+            .unwrap_err(),
+        RedisError::CrossSlot
     );
     assert_eq!(
-        collect_value_pairs([("{first}:a", 1_u8), ("{second}:b", 2_u8)], &config),
-        Err(RedisError::CrossSlot)
+        build_mset_command([("{first}:a", 1_u8), ("{second}:b", 2_u8)], &config).unwrap_err(),
+        RedisError::CrossSlot
     );
 }
 
 #[cfg(feature = "redis-cluster")]
 #[test]
 fn cluster_multi_key_input_preserves_tags_values_and_validation_priority() {
-    use super::input::collect_value_pairs;
+    use super::input::build_mset_command;
 
     let config = RedisConfig::cluster(["redis://127.0.0.1:7000/0"]).unwrap();
     let keys = [b"\x00{same}:a".as_slice(), b"\xff{same}:b".as_slice()];
     assert_eq!(
-        collect_keys(keys, &config).unwrap(),
+        command_args(build_keys_command("MGET", keys, &config).unwrap()),
         keys.map(<[u8]>::to_vec)
     );
     assert!(
-        collect_keys(std::iter::empty::<&str>(), &config)
+        build_keys_command("MGET", std::iter::empty::<&str>(), &config)
             .unwrap()
-            .is_empty()
+            .is_none()
     );
-    assert!(collect_keys(["one"], &config).is_ok());
+    assert!(build_keys_command("MGET", ["one"], &config).is_ok());
     assert_eq!(
-        collect_raw_pairs([("{same}:a", "{first}"), ("{same}:b", "{second}")], &config).unwrap(),
+        command_args(
+            build_mset_bytes_command([("{same}:a", "{first}"), ("{same}:b", "{second}")], &config)
+                .unwrap()
+        ),
         ["{same}:a", "{first}", "{same}:b", "{second}"].map(|value| value.as_bytes().to_vec())
     );
-    assert!(collect_value_pairs([("{same}:a", 1_u8), ("{same}:b", 2_u8)], &config).is_ok());
+    assert!(build_mset_command([("{same}:a", 1_u8), ("{same}:b", 2_u8)], &config).is_ok());
     assert_eq!(
-        collect_keys(["{first}:a", "{second}:b", ""], &config),
-        Err(RedisError::InvalidKey)
+        build_keys_command("MGET", ["{first}:a", "{second}:b", ""], &config).unwrap_err(),
+        RedisError::InvalidKey
     );
     let one_item = config.with_max_batch_items(1).unwrap();
     assert_eq!(
-        collect_keys(["{first}:a", "{second}:b"], &one_item),
-        Err(RedisError::ValueTooLarge { limit: 1 })
+        build_keys_command("MGET", ["{first}:a", "{second}:b"], &one_item).unwrap_err(),
+        RedisError::ValueTooLarge { limit: 1 }
     );
     let single = RedisConfig::single("redis://127.0.0.1:6379/0").unwrap();
-    assert!(collect_keys(["{first}:a", "{second}:b"], &single).is_ok());
+    assert!(build_keys_command("MGET", ["{first}:a", "{second}:b"], &single).is_ok());
 }
 
 #[cfg(feature = "redis-cluster")]
@@ -94,12 +113,12 @@ fn local_batch_and_response_limits_are_checked_before_network() {
         .with_max_collection_items(1)
         .unwrap();
     assert_eq!(
-        collect_keys(["a", "b"], &config),
-        Err(RedisError::ValueTooLarge { limit: 1 })
+        build_keys_command("MGET", ["a", "b"], &config).unwrap_err(),
+        RedisError::ValueTooLarge { limit: 1 }
     );
     assert_eq!(
-        collect_raw_pairs([("a", [1_u8, 2, 3])], &config),
-        Err(RedisError::ValueTooLarge { limit: 2 })
+        build_mset_bytes_command([("a", [1_u8, 2, 3])], &config).unwrap_err(),
+        RedisError::ValueTooLarge { limit: 2 }
     );
     assert_eq!(
         decode_collection::<u8>(vec![vec![1], vec![2]], &config),
@@ -113,7 +132,7 @@ fn local_batch_and_response_limits_are_checked_before_network() {
 
 #[test]
 fn hash_pair_collectors_keep_empty_and_exact_budget_contracts() {
-    use super::input::{collect_hash_pairs, collect_hash_raw_pairs};
+    use super::input::{build_hset_bytes_command, build_hset_command};
 
     let config = RedisConfig::single("redis://127.0.0.1:6379/0")
         .unwrap()
@@ -122,28 +141,30 @@ fn hash_pair_collectors_keep_empty_and_exact_budget_contracts() {
         .with_max_batch_bytes(3)
         .unwrap();
     assert_eq!(
-        collect_hash_raw_pairs("k", [("f", "v")], &config).unwrap(),
+        command_args(build_hset_bytes_command("k", [("f", "v")], &config).unwrap()),
         [b"k".to_vec(), b"f".to_vec(), b"v".to_vec()]
     );
     assert_eq!(
-        collect_hash_pairs("k", [("f", 1_u8)], &config).unwrap(),
+        command_args(build_hset_command("k", [("f", 1_u8)], &config).unwrap()),
         [b"k".to_vec(), b"f".to_vec(), vec![1]]
     );
     assert_eq!(
-        collect_hash_raw_pairs("key", [("f", "v")], &config),
-        Err(RedisError::ValueTooLarge { limit: 3 })
+        build_hset_bytes_command("key", [("f", "v")], &config).unwrap_err(),
+        RedisError::ValueTooLarge { limit: 3 }
     );
     assert_eq!(
-        collect_hash_pairs("k", [("f", 1_u8), ("g", 2_u8)], &config),
-        Err(RedisError::ValueTooLarge { limit: 1 })
+        build_hset_command("k", [("f", 1_u8), ("g", 2_u8)], &config).unwrap_err(),
+        RedisError::ValueTooLarge { limit: 1 }
     );
-    assert_eq!(
-        collect_hash_pairs("long-key", std::iter::empty::<(&str, u8)>(), &config).unwrap(),
-        [b"long-key".to_vec()]
+    assert!(
+        build_hset_command("long-key", std::iter::empty::<(&str, u8)>(), &config)
+            .unwrap()
+            .is_none()
     );
-    assert_eq!(
-        collect_hash_raw_pairs("long-key", std::iter::empty::<(&str, &str)>(), &config).unwrap(),
-        [b"long-key".to_vec()]
+    assert!(
+        build_hset_bytes_command("long-key", std::iter::empty::<(&str, &str)>(), &config)
+            .unwrap()
+            .is_none()
     );
 }
 

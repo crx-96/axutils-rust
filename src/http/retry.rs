@@ -64,12 +64,8 @@ impl RetryPolicy {
         base_delay: Duration,
         max_delay: Duration,
     ) -> Result<Self, HttpError> {
-        // 保证初始延迟为正且不大于封顶值，后续计算可以安全饱和到 max_delay。
-        if base_delay.is_zero()
-            || base_delay > max_delay
-            || max_delay > MAX_DELAY
-            || max_delay.is_zero()
-        {
+        // 保证初始延迟为正且不大于封顶值（同时蕴含 max_delay > 0），后续可安全饱和到 max_delay。
+        if base_delay.is_zero() || base_delay > max_delay || max_delay > MAX_DELAY {
             return Err(HttpError::InvalidConfig { field: "backoff" });
         }
         self.base_delay = base_delay;
@@ -169,9 +165,9 @@ impl RetryPolicy {
 
     /// 返回从 1 开始的重试序号所对应的指数退避，溢出时饱和到配置上限。
     pub(super) fn delay_for_retry(&self, retry_number: u32) -> Duration {
-        // 序号和乘法都显式有界；最终延迟还受整个请求 deadline 约束。
+        // 指数已收敛至 0..=16，左移恒不溢出；最终延迟还受整个请求 deadline 约束。
         let exponent = retry_number.saturating_sub(1).min(16);
-        let factor = 1u32.checked_shl(exponent).unwrap_or(u32::MAX);
+        let factor = 1u32 << exponent;
         self.base_delay
             .checked_mul(factor)
             .unwrap_or(self.max_delay)

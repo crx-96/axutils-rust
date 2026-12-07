@@ -21,4 +21,3 @@ pub use key::{JwtSigningKey, JwtVerificationKey};
 
 pub(crate) use algorithm::EcCurve;
 pub(crate) use algorithm::KeyFamily;
-pub(crate) use config::JwtConfigParts;

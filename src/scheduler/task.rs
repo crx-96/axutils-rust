@@ -5,7 +5,10 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     ops::RangeInclusive,
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 #[cfg(panic = "unwind")]
 use std::{panic::catch_unwind, time::Duration};
@@ -42,6 +45,10 @@ pub struct TaskId {
 pub(crate) struct Shared {
     /// 本实例的标识。实例标识耗尽时保留 None，注册任务时返回容量错误。
     scheduler_id: Option<u64>,
+    /// 关闭状态镜像，仅在持有 `state` 锁时置位，供注册入口无锁快速短路。
+    shutdown: AtomicBool,
+    /// 当前活跃的显式 time runtime 登记数量，用于常见路径跳过额外的注册表加锁。
+    timed_runtime_count: AtomicUsize,
     /// 只在短暂登记/移除阶段持有的注册表锁。
     state: Mutex<State>,
 }
@@ -70,6 +77,8 @@ impl Shared {
             .next();
         Self {
             scheduler_id,
+            shutdown: AtomicBool::new(false),
+            timed_runtime_count: AtomicUsize::new(0),
             state: Mutex::new(State {
                 shutdown: false,
                 max_tasks: config.max_tasks,
@@ -90,13 +99,13 @@ impl Shared {
         F: Fn() -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        // 关闭错误优先；校验完成后仍在预留阶段重新检查，以覆盖并发关闭。
-        if self.lock().shutdown {
+        // 关闭错误优先；此处无锁快速短路，预留临界区内仍以 state.shutdown 为权威状态。
+        if self.shutdown.load(Ordering::Acquire) {
             return Err(SchedulerError::Shutdown);
         }
         let schedule = schedule::validate(schedule)?;
-        let handle = self.runtime_with_time_driver()?;
-        let task_id = self.reserve()?;
+        let handle = Handle::try_current().map_err(|_| SchedulerError::RuntimeRequired)?;
+        let task_id = self.reserve_on_runtime(&handle)?;
         let cleanup = TaskCleanup {
             shared: Arc::downgrade(self),
             task_id,
@@ -115,6 +124,11 @@ impl Shared {
     /// 在同一临界区拒绝关闭/满额状态，并为锁外提交保留唯一 ID 与容量。
     fn reserve(&self) -> Result<TaskId, SchedulerError> {
         let mut state = self.lock();
+        self.reserve_locked(&mut state)
+    }
+
+    /// 在已持锁状态下执行关闭检查、容量检查和任务占位。
+    fn reserve_locked(&self, state: &mut State) -> Result<TaskId, SchedulerError> {
         if state.shutdown {
             return Err(SchedulerError::Shutdown);
         }
@@ -164,6 +178,7 @@ impl Shared {
         let tasks = {
             let mut state = self.lock();
             state.shutdown = true;
+            self.shutdown.store(true, Ordering::Release);
             std::mem::take(&mut state.tasks)
         };
         // 预留项无需句柄；提交方稍后观察占位消失后会取消自己的任务。
@@ -197,16 +212,37 @@ impl Drop for TaskCleanup {
 }
 
 impl Shared {
-    /// 在当前 runtime 上校验计时能力。abort 构建只接受宿主已显式启用的 driver。
-    fn runtime_with_time_driver(&self) -> Result<Handle, SchedulerError> {
-        let handle = Handle::try_current().map_err(|_| SchedulerError::RuntimeRequired)?;
-        if self.lock().timed_runtimes.contains(&handle.id()) {
-            return Ok(handle);
+    /// 校验当前 runtime 的计时能力并合并任务占位，避免常规路径重复加锁。
+    fn reserve_on_runtime(&self, handle: &Handle) -> Result<TaskId, SchedulerError> {
+        let runtime_id = handle.id();
+        if self.timed_runtime_count.load(Ordering::Acquire) > 0 {
+            // 已登记显式 time runtime 时，在同一次加锁内同时验证计时能力并完成占位。
+            let mut state = self.lock();
+            if state.shutdown {
+                return Err(SchedulerError::Shutdown);
+            }
+            if state.timed_runtimes.contains(&runtime_id) {
+                return self.reserve_locked(&mut state);
+            }
+            drop(state);
+            // 未命中登记表时退回锁外探测外部 runtime，保持未确认 driver 前不报满额错误。
+            if probe_time_driver() {
+                return self.reserve();
+            }
+            return Err(SchedulerError::RuntimeRequired);
         }
-        // Tokio 没有稳定的 driver 查询 API。仅在 panic 可展开时兼容外部构建的 runtime。
-        #[cfg(panic = "unwind")]
-        if catch_unwind(|| time::sleep(Duration::ZERO)).is_ok() {
-            return Ok(handle);
+
+        // 未登记显式 runtime 的常见路径：先在锁外探测外部 runtime，成功则仅需一次加锁完成占位。
+        if probe_time_driver() {
+            return self.reserve();
+        }
+        // 兜底复查一次登记表（覆盖 abort 构建或并发刚完成的 with_enabled_time）。
+        let mut state = self.lock();
+        if state.shutdown {
+            return Err(SchedulerError::Shutdown);
+        }
+        if state.timed_runtimes.contains(&runtime_id) {
+            return self.reserve_locked(&mut state);
         }
         Err(SchedulerError::RuntimeRequired)
     }
@@ -218,9 +254,33 @@ impl Shared {
         run: impl FnOnce(&Runtime) -> T,
     ) -> T {
         let id = runtime.handle().id();
-        self.lock().timed_runtimes.insert(id);
-        let _registration = TimeRegistration { shared: self, id };
+        let inserted = {
+            let mut state = self.lock();
+            let inserted = state.timed_runtimes.insert(id);
+            if inserted {
+                self.timed_runtime_count.fetch_add(1, Ordering::Release);
+            }
+            inserted
+        };
+        let _registration = TimeRegistration {
+            shared: self,
+            id,
+            inserted,
+        };
         run(runtime)
+    }
+}
+
+/// 探测当前外部 Tokio runtime 是否启用了 time driver；abort 构建不支持捕获 panic，直接返回 false。
+fn probe_time_driver() -> bool {
+    // Tokio 没有稳定的 driver 查询 API。仅在 panic 可展开时兼容外部构建的 runtime。
+    #[cfg(panic = "unwind")]
+    {
+        catch_unwind(|| time::sleep(Duration::ZERO)).is_ok()
+    }
+    #[cfg(not(panic = "unwind"))]
+    {
+        false
     }
 }
 
@@ -230,12 +290,21 @@ struct TimeRegistration<'a> {
     shared: &'a Shared,
     /// 由宿主作用域持有且仍存活的 runtime 标识。
     id: Id,
+    /// 本次作用域是否新增了该 runtime 的登记；嵌套重入时不提前撤销外层登记。
+    inserted: bool,
 }
 
 impl Drop for TimeRegistration<'_> {
     /// 正常退出或展开时都先移除能力登记，再由外层释放 runtime。
     fn drop(&mut self) {
-        self.shared.lock().timed_runtimes.remove(&self.id);
+        if self.inserted {
+            let mut state = self.shared.lock();
+            if state.timed_runtimes.remove(&self.id) {
+                self.shared
+                    .timed_runtime_count
+                    .fetch_sub(1, Ordering::Release);
+            }
+        }
     }
 }
 

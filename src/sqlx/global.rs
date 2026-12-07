@@ -25,9 +25,9 @@ impl SqlxUtils {
             Err(SqlxError::AlreadyInitialized)
         } else {
             match SqlxClient::connect(config).await {
-                Ok(client) => match CLIENT.set(client.clone()) {
+                Ok(client) => match CLIENT.set(client) {
                     Ok(()) => Ok(()),
-                    Err(_) => {
+                    Err(client) => {
                         let cleanup_result = client.close_async().await;
                         #[cfg(feature = "tracing")]
                         if let Err(error) = &cleanup_result {

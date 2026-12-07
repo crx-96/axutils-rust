@@ -225,15 +225,20 @@ pub(crate) async fn create_temp_file_async(
     ensure_runtime()?;
     config.validate_directory_async(OPERATION).await?;
 
-    let directory = config.backend_directory();
+    // 校验通过后解构所有权，配置了目录时最多克隆一次；默认目录仅在失败路径解析。
+    let FsTempConfig {
+        directory,
+        prefix,
+        suffix,
+    } = config;
     let mut builder = BackendTempFile::builder();
-    if let Some(prefix) = config.prefix {
+    if let Some(prefix) = prefix {
         builder = builder.prefix(prefix);
     }
-    if let Some(suffix) = config.suffix {
+    if let Some(suffix) = suffix {
         builder = builder.suffix(suffix);
     }
-    if config.directory.is_some() {
+    if let Some(ref directory) = directory {
         builder = builder.dir(directory.clone());
     }
     builder
@@ -242,7 +247,7 @@ pub(crate) async fn create_temp_file_async(
         .map(|inner| FsAsyncTempFile { inner })
         .map_err(|error| FsTempError::Create {
             operation: OPERATION,
-            path: directory,
+            path: directory.unwrap_or_else(std::env::temp_dir),
             kind: async_error_kind(error),
         })
 }
@@ -256,15 +261,20 @@ pub(crate) async fn create_temp_dir_async(
     ensure_runtime()?;
     config.validate_directory_async(OPERATION).await?;
 
-    let directory = config.backend_directory();
+    // 校验通过后解构所有权，配置了目录时最多克隆一次；默认目录仅在失败路径解析。
+    let FsTempConfig {
+        directory,
+        prefix,
+        suffix,
+    } = config;
     let mut builder = BackendTempDir::builder();
-    if let Some(prefix) = config.prefix {
+    if let Some(prefix) = prefix {
         builder = builder.prefix(prefix);
     }
-    if let Some(suffix) = config.suffix {
+    if let Some(suffix) = suffix {
         builder = builder.suffix(suffix);
     }
-    if config.directory.is_some() {
+    if let Some(ref directory) = directory {
         builder = builder.dir(directory.clone());
     }
     builder
@@ -273,7 +283,7 @@ pub(crate) async fn create_temp_dir_async(
         .map(|inner| FsAsyncTempDir { inner })
         .map_err(|error| FsTempError::Create {
             operation: OPERATION,
-            path: directory,
+            path: directory.unwrap_or_else(std::env::temp_dir),
             kind: async_error_kind(error),
         })
 }
