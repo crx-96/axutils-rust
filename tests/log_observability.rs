@@ -7,6 +7,8 @@ use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
 #[cfg(feature = "config")]
 use std::path::PathBuf;
+#[cfg(feature = "http")]
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "http")]
 use std::thread;
@@ -591,7 +593,7 @@ fn captures_http_retry_and_timeout_failure_events() {
             .expect("retry response");
         assert_eq!(response.status(), 200);
 
-        let (timeout_url, timeout_server) = spawn_delayed_http_server(Duration::from_millis(50));
+        let (timeout_url, timeout_server) = spawn_blocked_http_server();
         let timeout_config = HttpConfig::builder()
             .base_url(&timeout_url)
             .expect("timeout base URL")
@@ -612,14 +614,17 @@ fn captures_http_retry_and_timeout_failure_events() {
                 HttpRequest::new(HttpMethod::Get, format!("/timeout/{HTTP_SENTINEL}"))
                     .expect("timeout request"),
             );
-        assert!(matches!(
-            timeout_result,
-            Err(HttpError::Transport {
-                kind: HttpTransportErrorKind::Timeout,
-                ..
-            })
-        ));
-        timeout_server.join().expect("timeout server");
+        timeout_server.finish();
+        assert!(
+            matches!(
+                timeout_result,
+                Err(HttpError::Transport {
+                    kind: HttpTransportErrorKind::Timeout,
+                    ..
+                })
+            ),
+            "unexpected timeout result: {timeout_result:?}"
+        );
     });
 
     retry_server.join().expect("retry server");
@@ -761,20 +766,78 @@ fn spawn_status_http_server(statuses: Vec<u16>) -> (String, thread::JoinHandle<(
 }
 
 #[cfg(feature = "http")]
-fn spawn_delayed_http_server(delay: Duration) -> (String, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind delayed HTTP server");
+struct BlockedHttpServer {
+    release_tx: Option<mpsc::Sender<()>>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(feature = "http")]
+impl BlockedHttpServer {
+    fn release(&mut self) -> Option<thread::Result<()>> {
+        if let Some(tx) = self.release_tx.take() {
+            let _ = tx.send(());
+        }
+        self.handle.take().map(thread::JoinHandle::join)
+    }
+
+    fn finish(mut self) {
+        if let Some(result) = self.release() {
+            result.expect("blocked HTTP server");
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+impl Drop for BlockedHttpServer {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
+#[cfg(feature = "http")]
+fn spawn_blocked_http_server() -> (String, BlockedHttpServer) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind blocked HTTP server");
     listener
         .set_nonblocking(true)
-        .expect("set delayed HTTP listener nonblocking");
+        .expect("set blocked HTTP listener nonblocking");
     let address = format!("http://{}", listener.local_addr().expect("server address"));
+    let (release_tx, release_rx) = mpsc::channel();
     let handle = thread::spawn(move || {
-        let mut stream = accept_request(&listener, "delayed HTTP request");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream
+                        .set_nonblocking(false)
+                        .expect("set blocking HTTP I/O");
+                    break stream;
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    // 客户端在建连前就耗尽时间预算并释放门控时直接退出，避免 accept 等待超期。
+                    match release_rx.try_recv() {
+                        Ok(()) | Err(TryRecvError::Disconnected) => return,
+                        Err(TryRecvError::Empty) => {}
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for blocked HTTP request"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("accept blocked HTTP request: {error}"),
+            }
+        };
         read_request(&mut stream);
-        thread::sleep(delay);
-        let _ = stream
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        // 由客户端完成/超时后再放行关闭连接，杜绝服务端先返回 200 OK 的竞态。
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
     });
-    (address, handle)
+    (
+        address,
+        BlockedHttpServer {
+            release_tx: Some(release_tx),
+            handle: Some(handle),
+        },
+    )
 }
 
 #[cfg(feature = "http")]
