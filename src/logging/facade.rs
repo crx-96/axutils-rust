@@ -17,6 +17,7 @@ static INITIALIZATION_LOCK: Mutex<()> = Mutex::new(());
 /// 该类型只通过 `utils` 命名空间公开；成功调用 [`Self::init`] 后，全局 subscriber 不能 reset、
 /// replace、关闭或重新配置。`init` 使用同步 formatter 和同步 writer，文件日志可能阻塞产生日志的
 /// 线程。
+#[derive(Debug)]
 pub struct LogUtils;
 
 impl LogUtils {

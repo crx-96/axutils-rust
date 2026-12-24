@@ -18,13 +18,10 @@ impl RedisClient {
         key_value: K,
         field_value: F,
     ) -> Result<Option<T>, RedisError> {
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let field_value = commands::field(&field_value, &self.inner.config)?;
-        let command = commands::command("HGET", [key_value, field_value]);
+        let command =
+            commands::hash_field_command("HGET", key_value, field_value, &self.inner.config)?;
         let value: Option<Vec<u8>> = self.execute_async(&command).await?;
-        value
-            .map(|bytes| codec::decode(&bytes, self.inner.config.max_value_bytes))
-            .transpose()
+        commands::decode_optional_value(value, &self.inner.config)
     }
 
     /// 异步读取 Hash 中的 raw 字节。
@@ -41,13 +38,10 @@ impl RedisClient {
         key_value: K,
         field_value: F,
     ) -> Result<Option<Vec<u8>>, RedisError> {
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let field_value = commands::field(&field_value, &self.inner.config)?;
-        let command = commands::command("HGET", [key_value, field_value]);
+        let command =
+            commands::hash_field_command("HGET", key_value, field_value, &self.inner.config)?;
         let value: Option<Vec<u8>> = self.execute_async(&command).await?;
-        value
-            .map(|bytes| commands::check_value_response(&bytes, &self.inner.config).map(|()| bytes))
-            .transpose()
+        commands::check_optional_value(value, &self.inner.config)
     }
 
     /// 异步写入一个 MessagePack Hash field。
@@ -65,10 +59,8 @@ impl RedisClient {
         field_value: F,
         value: T,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let field_value = commands::field(&field_value, &self.inner.config)?;
-        let value = commands::encoded(&value, &self.inner.config)?;
-        let command = commands::command("HSET", [key_value, field_value, value.as_slice()]);
+        let command =
+            commands::hash_set_encoded_command(key_value, field_value, &value, &self.inner.config)?;
         self.execute_async(&command).await
     }
 
@@ -87,10 +79,8 @@ impl RedisClient {
         field_value: F,
         value: V,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let field_value = commands::field(&field_value, &self.inner.config)?;
-        let value = commands::raw(&value, &self.inner.config)?;
-        let command = commands::command("HSET", [key_value, field_value, value]);
+        let command =
+            commands::hash_set_raw_command(key_value, field_value, value, &self.inner.config)?;
         self.execute_async(&command).await
     }
 
@@ -130,9 +120,7 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, RedisError> {
-        // 先本地校验 key，再请求整组 field/value。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let command = commands::command("HGETALL", [key_value]);
+        let command = commands::key_command("HGETALL", key_value, &self.inner.config)?;
         // 在执行层严格解码协议回复，再对整批二进制数据应用本地预算。
         let decode::HashReply(entries) = self.execute_async(&command).await?;
         decode::check_hash_entries(entries, &self.inner.config)
@@ -152,9 +140,8 @@ impl RedisClient {
         key_value: K,
         field_value: F,
     ) -> Result<u64, RedisError> {
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let field_value = commands::field(&field_value, &self.inner.config)?;
-        let command = commands::command("HDEL", [key_value, field_value]);
+        let command =
+            commands::hash_field_command("HDEL", key_value, field_value, &self.inner.config)?;
         self.execute_async(&command).await
     }
 
@@ -172,9 +159,8 @@ impl RedisClient {
         key_value: K,
         field_value: F,
     ) -> Result<bool, RedisError> {
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let field_value = commands::field(&field_value, &self.inner.config)?;
-        let command = commands::command("HEXISTS", [key_value, field_value]);
+        let command =
+            commands::hash_field_command("HEXISTS", key_value, field_value, &self.inner.config)?;
         self.execute_async(&command).await
     }
 
@@ -188,8 +174,7 @@ impl RedisClient {
     /// let _ = RedisClient::hlen_async::<&str>;
     /// ```
     pub async fn hlen_async<K: AsRef<[u8]>>(&self, key_value: K) -> Result<u64, RedisError> {
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let command = commands::command("HLEN", [key_value]);
+        let command = commands::key_command("HLEN", key_value, &self.inner.config)?;
         self.execute_async(&command).await
     }
 

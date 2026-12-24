@@ -1,10 +1,11 @@
 #![cfg(feature = "http")]
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axutils::http::{
     HttpClient, HttpConfig, HttpError, HttpMethod, HttpRequest, HttpTransportErrorKind, RetryPolicy,
@@ -27,38 +28,102 @@ const FIXTURE_CA_PEM: &[u8] = include_bytes!("fixtures/http_tls/ca.crt");
 const FIXTURE_KEY_PEM: &[u8] = include_bytes!("fixtures/http_tls/server.key");
 const RESPONSE: &[u8] = b"http-tls-fixture";
 
-fn spawn_tls_server() -> (String, String, thread::JoinHandle<()>) {
+struct TlsTestServer {
+    wake_addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl TlsTestServer {
+    fn wake_if_needed(&self) {
+        let finished = *self
+            .done
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !finished {
+            self.stop.store(true, Ordering::Release);
+            let _ = TcpStream::connect_timeout(&self.wake_addr, Duration::from_millis(200));
+        }
+    }
+
+    fn join(mut self) -> thread::Result<()> {
+        let (lock, cvar) = &*self.done;
+        let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (guard, _) = cvar
+            .wait_timeout_while(guard, Duration::from_secs(5), |finished| !*finished)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*guard {
+            drop(guard);
+            self.wake_if_needed();
+        } else {
+            drop(guard);
+        }
+        self.handle
+            .take()
+            .map(thread::JoinHandle::join)
+            .unwrap_or(Ok(()))
+    }
+}
+
+impl Drop for TlsTestServer {
+    fn drop(&mut self) {
+        if self.handle.is_some() {
+            self.wake_if_needed();
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+fn spawn_tls_server() -> (String, String, TlsTestServer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind TLS fixture server");
-    listener
-        .set_nonblocking(true)
-        .expect("set TLS fixture listener nonblocking");
-    let port = listener
-        .local_addr()
-        .expect("TLS fixture server address")
-        .port();
+    let local_addr = listener.local_addr().expect("TLS fixture server address");
+    let port = local_addr.port();
     let localhost_url = format!("https://localhost:{port}/fixture");
     let ip_url = format!("https://127.0.0.1:{port}/fixture");
     let config = Arc::new(server_config());
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_stop = Arc::clone(&stop);
+    let worker_done = Arc::clone(&done);
 
     let handle = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "TLS fixture server did not receive a client connection"
-                    );
-                    thread::sleep(Duration::from_millis(1));
-                }
-                Err(error) => panic!("accept TLS fixture connection: {error}"),
+        struct DoneGuard(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for DoneGuard {
+            fn drop(&mut self) {
+                let mut finished = self
+                    .0
+                    .0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *finished = true;
+                self.0.1.notify_all();
             }
-        };
+        }
+        let _done_guard = DoneGuard(worker_done);
+
+        let (stream, _) = listener
+            .accept()
+            .unwrap_or_else(|error| panic!("accept TLS fixture connection: {error}"));
+        if worker_stop.load(Ordering::Acquire) {
+            panic!("TLS fixture server did not receive a client connection");
+        }
         serve_tls(stream, config);
     });
 
-    (localhost_url, ip_url, handle)
+    (
+        localhost_url,
+        ip_url,
+        TlsTestServer {
+            wake_addr: local_addr,
+            stop,
+            done,
+            handle: Some(handle),
+        },
+    )
 }
 
 fn server_config() -> ServerConfig {

@@ -1,3 +1,4 @@
+use super::*;
 use jsonwebtoken::{DecodingKey, EncodingKey};
 use serde::{Deserialize, Serialize};
 

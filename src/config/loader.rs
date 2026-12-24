@@ -24,6 +24,7 @@ const MAX_MAX_DEPTH: usize = 256;
 ///
 /// 配置方法消费并返回加载器；读取方法借用加载器，不保留文件句柄或缓存，因此同一实例
 /// 可以安全地重复用于多次读取。
+#[derive(Debug)]
 pub struct ConfigLoader {
     /// 文件读取使用的显式格式；为 None 时按文件名或扩展名识别。
     pub(super) format_override: Option<ConfigFormat>,
@@ -358,5 +359,19 @@ impl ConfigLoader {
             Some(format) => Ok(format),
             None => ConfigFormat::from_path(path),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConfigLoader;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn config_loader_is_send_sync_and_debug() {
+        assert_send_sync::<ConfigLoader>();
+        let loader = ConfigLoader::new();
+        assert!(format!("{loader:?}").contains("ConfigLoader"));
     }
 }

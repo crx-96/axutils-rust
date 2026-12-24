@@ -104,11 +104,14 @@ impl Pending {
             return (Vec::new(), next_due);
         }
 
-        // 在同一临界区内按键序原地移出前 take_count 个到期条目；take 耗尽即停止遍历，不克隆键也不二次查找。
-        let batch = entries
-            .extract_if(.., |_, attempt| attempt.due <= now)
-            .take(take_count)
-            .collect();
+        // 在同一临界区内按已算出的有界条数预分配容器并原地移出前 take_count 个到期条目，
+        // 避免过滤迭代器下界为 0 导致多次扩容重分配，也不克隆键或二次查找。
+        let mut batch = Vec::with_capacity(take_count);
+        batch.extend(
+            entries
+                .extract_if(.., |_, attempt| attempt.due <= now)
+                .take(take_count),
+        );
         (batch, None)
     }
 

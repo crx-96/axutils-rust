@@ -118,3 +118,49 @@ impl fmt::Display for TimeZoneOffsetError {
 }
 
 impl std::error::Error for TimeZoneOffsetError {}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{TimeZoneOffset, TimeZoneOffsetError};
+
+    #[test]
+    fn constructs_valid_offsets_and_constants() {
+        assert_eq!(TimeZoneOffset::UTC.as_seconds(), 0);
+        assert_eq!(TimeZoneOffset::DEFAULT.as_seconds(), 28_800);
+        assert_eq!(TimeZoneOffset::default(), TimeZoneOffset::DEFAULT);
+        assert_eq!(TimeZoneOffset::from_hours(0).unwrap(), TimeZoneOffset::UTC);
+        assert_eq!(
+            TimeZoneOffset::from_hours(-23).unwrap().as_seconds(),
+            -82_800
+        );
+        assert_eq!(TimeZoneOffset::from_hours(23).unwrap().as_seconds(), 82_800);
+        assert_eq!(
+            TimeZoneOffset::from_seconds(-86_399).unwrap().as_seconds(),
+            -86_399
+        );
+        assert_eq!(
+            TimeZoneOffset::from_seconds(86_399).unwrap().as_seconds(),
+            86_399
+        );
+
+        let mut set = HashSet::new();
+        set.insert(TimeZoneOffset::from_hours(8).unwrap());
+        assert!(set.contains(&TimeZoneOffset::DEFAULT));
+    }
+
+    #[test]
+    fn rejects_out_of_range_offsets_with_stable_display() {
+        for hours in [-24, i32::MIN, 24, i32::MAX] {
+            let err = TimeZoneOffset::from_hours(hours).unwrap_err();
+            assert_eq!(err, TimeZoneOffsetError::HoursOutOfRange { hours });
+            assert_eq!(err.to_string(), "fixed UTC offset hours are out of range");
+        }
+        for seconds in [-86_400, i32::MIN, 86_400, i32::MAX] {
+            let err = TimeZoneOffset::from_seconds(seconds).unwrap_err();
+            assert_eq!(err, TimeZoneOffsetError::SecondsOutOfRange { seconds });
+            assert_eq!(err.to_string(), "fixed UTC offset seconds are out of range");
+        }
+    }
+}

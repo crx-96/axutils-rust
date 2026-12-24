@@ -1,15 +1,12 @@
 use std::sync::Arc;
 
+#[cfg(feature = "redis-cluster-async")]
+use ::redis::cluster_async::ClusterConnection;
 use ::redis::{
     AsyncConnectionConfig, Client as UpstreamClient,
     aio::{ConnectionManager, ConnectionManagerConfig},
 };
-#[cfg(feature = "redis-cluster-async")]
-use ::redis::{cluster::ClusterClient, cluster_async::ClusterConnection};
-use tokio::{
-    runtime::Handle as RuntimeHandle,
-    sync::{Mutex as AsyncMutex, OnceCell},
-};
+use tokio::runtime::Handle as RuntimeHandle;
 
 use super::super::super::{
     config::{ASYNC_RECONNECT_MAX_DELAY, ASYNC_RECONNECT_RETRIES},
@@ -17,7 +14,9 @@ use super::super::super::{
     lock,
     transaction::RedisTransaction,
 };
-use super::super::backend::{self, AsyncBackend, RedisClient};
+#[cfg(feature = "redis-cluster-async")]
+use super::super::backend::AsyncClusterBackend;
+use super::super::backend::{self, AsyncBackend, AsyncSingleBackend, RedisClient};
 
 #[cfg(feature = "tracing")]
 use crate::telemetry::redis as redis_trace;
@@ -40,24 +39,16 @@ impl RedisClient {
             Err(RedisError::RuntimeRequired)
         } else {
             match &self.inner.async_backend {
-                AsyncBackend::Single(single) => {
-                    match self
-                        .async_single_connection(&single.client, &single.manager)
+                AsyncBackend::Single(single) => match self.async_single_connection(single).await {
+                    Ok(mut connection) => command
+                        .query_async(&mut connection)
                         .await
-                    {
-                        Ok(mut connection) => command
-                            .query_async(&mut connection)
-                            .await
-                            .map_err(|error| RedisError::from_upstream(&error)),
-                        Err(error) => Err(error),
-                    }
-                }
+                        .map_err(|error| RedisError::from_upstream(&error)),
+                    Err(error) => Err(error),
+                },
                 #[cfg(feature = "redis-cluster-async")]
                 AsyncBackend::Cluster(cluster) => {
-                    match self
-                        .async_cluster_connection(&cluster.client, &cluster.connection)
-                        .await
-                    {
+                    match self.async_cluster_connection(cluster).await {
                         Ok(mut connection) => command
                             .query_async(&mut connection)
                             .await
@@ -97,17 +88,23 @@ impl RedisClient {
         self.execute_async(&command).await
     }
 
-    /// 同批普通命令共享一次首连结果，后续命令可重试失败或复用已连接的 manager。
+    /// 同批普通命令共享一次首连结果，后续命令可重试失败或无锁复用已连接的 manager。
     async fn async_single_connection(
         &self,
-        client: &UpstreamClient,
-        manager: &AsyncMutex<Arc<OnceCell<Result<ConnectionManager, RedisError>>>>,
+        single: &AsyncSingleBackend,
     ) -> Result<ConnectionManager, RedisError> {
+        // 仅成功态写入 OnceLock；已就绪时直接无锁克隆，避免常规命令争用异步互斥锁。
+        if let Some(connection) = single.ready.get() {
+            return Ok(connection.clone());
+        }
         // 锁只保护轮次选择。已登记的调用持有旧轮的 Arc，返回失败时无需再修改槽。
         let attempt = {
-            let mut current = manager.lock().await;
+            let mut current = single.manager.lock().await;
             match current.get() {
-                Some(Ok(connection)) => return Ok(connection.clone()),
+                Some(Ok(connection)) => {
+                    let _ = single.ready.set(connection.clone());
+                    return Ok(connection.clone());
+                }
                 Some(Err(_)) => *current = Arc::default(),
                 None => {}
             }
@@ -115,10 +112,14 @@ impl RedisClient {
         };
         // 由等待者驱动握手。初始化者被取消时 OnceCell 允许其他等待者接手；
         // 所有调用取消后，没有独立的首连任务继续重试。
-        attempt
-            .get_or_init(|| self.connect_single_manager(client))
+        let result = attempt
+            .get_or_init(|| self.connect_single_manager(&single.client))
             .await
-            .clone()
+            .clone();
+        if let Ok(connection) = &result {
+            let _ = single.ready.set(connection.clone());
+        }
+        result
     }
 
     /// 在本轮初始化者的 future 内按配置建立单机 manager，记录实际握手的结果。
@@ -161,17 +162,22 @@ impl RedisClient {
     #[cfg(feature = "redis-cluster-async")]
     async fn async_cluster_connection(
         &self,
-        client: &ClusterClient,
-        connection: &AsyncMutex<Option<ClusterConnection>>,
+        cluster: &AsyncClusterBackend,
     ) -> Result<ClusterConnection, RedisError> {
+        // 仅成功态写入 OnceLock；建连完成后常规命令免取互斥锁直接克隆共享连接。
+        if let Some(connection) = cluster.ready.get() {
+            return Ok(connection.clone());
+        }
         // 首次连接在槽锁内受有界超时保护地串行建立；取消会释放锁，后续调用仅克隆已建连接。
-        let mut guard = connection.lock().await;
+        let mut guard = cluster.connection.lock().await;
         if let Some(connection) = guard.as_ref() {
+            let _ = cluster.ready.set(connection.clone());
             return Ok(connection.clone());
         }
         #[cfg(feature = "tracing")]
         let started = std::time::Instant::now();
-        let connection_result = client
+        let connection_result = cluster
+            .client
             .get_async_connection()
             .await
             .map_err(|error| RedisError::from_upstream(&error));
@@ -190,6 +196,7 @@ impl RedisClient {
         }
         let connection = connection_result?;
         *guard = Some(connection.clone());
+        let _ = cluster.ready.set(connection.clone());
         Ok(connection)
     }
 

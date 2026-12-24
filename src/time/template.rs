@@ -1,13 +1,11 @@
 use std::fmt;
-#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
-use std::fmt::Write as _;
 
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 use super::TimeZoneOffset;
 
-#[cfg(any(feature = "chrono", feature = "time", feature = "jiff"))]
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 pub(crate) const DATE_TEMPLATE: &str = "yyyy-MM-dd";
-#[cfg(any(feature = "chrono", feature = "time", feature = "jiff"))]
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 pub(crate) const DATETIME_TEMPLATE: &str = "yyyy-MM-dd HH:mm:ss";
 
 /// 统一日期模板中的 token 类别。
@@ -187,6 +185,40 @@ impl SupportedToken {
 /// 按统一日期模板渲染时间值，遇到未闭合字面量、未知 token 或不匹配值类别时返回结构化错误。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 pub(crate) fn render(template: &str, value: RenderValue) -> Result<String, TimeFormatError> {
+    // 命中默认日期或日期时间模板时直接按字节写入，避免遍历解析与 fmt 派发开销。
+    if template == DATE_TEMPLATE {
+        let date = match value {
+            RenderValue::Date(date)
+            | RenderValue::DateTime(date, _)
+            | RenderValue::DateTimeWithOffset(date, _, _) => date,
+        };
+        let mut output = String::with_capacity(10);
+        push_year(&mut output, date.year);
+        output.push('-');
+        push_2digits(&mut output, date.month);
+        output.push('-');
+        push_2digits(&mut output, date.day);
+        return Ok(output);
+    }
+    if template == DATETIME_TEMPLATE
+        && let RenderValue::DateTime(date, time) | RenderValue::DateTimeWithOffset(date, time, _) =
+            value
+    {
+        let mut output = String::with_capacity(19);
+        push_year(&mut output, date.year);
+        output.push('-');
+        push_2digits(&mut output, date.month);
+        output.push('-');
+        push_2digits(&mut output, date.day);
+        output.push(' ');
+        push_2digits(&mut output, time.hour);
+        output.push(':');
+        push_2digits(&mut output, time.minute);
+        output.push(':');
+        push_2digits(&mut output, time.second);
+        return Ok(output);
+    }
+
     let mut output = String::with_capacity(template.len());
     let bytes = template.as_bytes();
     let mut index = 0;
@@ -236,19 +268,17 @@ pub(crate) fn render(template: &str, value: RenderValue) -> Result<String, TimeF
 /// 匹配输入前缀对应的合法模板 token 及其字节长度。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
 fn token_at(input: &[u8]) -> Option<(SupportedToken, usize)> {
-    const TOKENS: [(&[u8], SupportedToken); 8] = [
-        (b"yyyy", SupportedToken::Year),
-        (b"SSS", SupportedToken::Millisecond),
-        (b"XXX", SupportedToken::Offset),
-        (b"MM", SupportedToken::Month),
-        (b"dd", SupportedToken::Day),
-        (b"HH", SupportedToken::Hour),
-        (b"mm", SupportedToken::Minute),
-        (b"ss", SupportedToken::Second),
-    ];
-    TOKENS
-        .into_iter()
-        .find_map(|(text, token)| input.starts_with(text).then_some((token, text.len())))
+    match *input.first()? {
+        b'y' if input.starts_with(b"yyyy") => Some((SupportedToken::Year, 4)),
+        b'S' if input.starts_with(b"SSS") => Some((SupportedToken::Millisecond, 3)),
+        b'X' if input.starts_with(b"XXX") => Some((SupportedToken::Offset, 3)),
+        b'M' if input.starts_with(b"MM") => Some((SupportedToken::Month, 2)),
+        b'd' if input.starts_with(b"dd") => Some((SupportedToken::Day, 2)),
+        b'H' if input.starts_with(b"HH") => Some((SupportedToken::Hour, 2)),
+        b'm' if input.starts_with(b"mm") => Some((SupportedToken::Minute, 2)),
+        b's' if input.starts_with(b"ss") => Some((SupportedToken::Second, 2)),
+        _ => None,
+    }
 }
 
 /// 校验 token 与值类别的兼容性并将对应字段写入输出缓冲区。
@@ -259,43 +289,43 @@ fn render_token(
     value: RenderValue,
     position: usize,
 ) -> Result<(), TimeFormatError> {
-    let result = match (token, value) {
+    match (token, value) {
         (
             SupportedToken::Year,
             RenderValue::Date(date)
             | RenderValue::DateTime(date, _)
             | RenderValue::DateTimeWithOffset(date, _, _),
-        ) => write_year(output, date.year),
+        ) => push_year(output, date.year),
         (
             SupportedToken::Month,
             RenderValue::Date(date)
             | RenderValue::DateTime(date, _)
             | RenderValue::DateTimeWithOffset(date, _, _),
-        ) => write!(output, "{:02}", date.month),
+        ) => push_2digits(output, date.month),
         (
             SupportedToken::Day,
             RenderValue::Date(date)
             | RenderValue::DateTime(date, _)
             | RenderValue::DateTimeWithOffset(date, _, _),
-        ) => write!(output, "{:02}", date.day),
+        ) => push_2digits(output, date.day),
         (
             SupportedToken::Hour,
             RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
-        ) => write!(output, "{:02}", time.hour),
+        ) => push_2digits(output, time.hour),
         (
             SupportedToken::Minute,
             RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
-        ) => write!(output, "{:02}", time.minute),
+        ) => push_2digits(output, time.minute),
         (
             SupportedToken::Second,
             RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
-        ) => write!(output, "{:02}", time.second),
+        ) => push_2digits(output, time.second),
         (
             SupportedToken::Millisecond,
             RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
-        ) => write!(output, "{:03}", time.nanosecond / 1_000_000),
+        ) => push_3digits(output, (time.nanosecond / 1_000_000) as u16),
         (SupportedToken::Offset, RenderValue::DateTimeWithOffset(_, _, offset)) => {
-            write_offset(output, offset)
+            push_offset(output, offset)
         }
         _ => {
             return Err(TimeFormatError::TokenNotSupportedForValue {
@@ -304,38 +334,68 @@ fn render_token(
                 value_kind: value.kind(),
             });
         }
-    };
-    result.expect("writing to String cannot fail");
+    }
     Ok(())
+}
+
+/// 将两位无符号整数按十进制前导补零写入输出缓冲区。
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
+fn push_2digits(output: &mut String, value: u8) {
+    debug_assert!(value < 100);
+    let digits = [b'0' + value / 10, b'0' + value % 10];
+    output.push(digits[0] as char);
+    output.push(digits[1] as char);
+}
+
+/// 将三位无符号整数按十进制前导补零写入输出缓冲区。
+#[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
+fn push_3digits(output: &mut String, value: u16) {
+    debug_assert!(value < 1000);
+    output.push((b'0' + (value / 100) as u8) as char);
+    output.push((b'0' + ((value / 10) % 10) as u8) as char);
+    output.push((b'0' + (value % 10) as u8) as char);
 }
 
 /// 写入至少四位的带符号公历年份。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
-fn write_year(output: &mut String, year: i32) -> fmt::Result {
-    if year < 0 {
-        write!(output, "-{:04}", -(i64::from(year)))
+fn push_year(output: &mut String, year: i32) {
+    let abs = if year < 0 {
+        output.push('-');
+        year.unsigned_abs()
     } else {
-        write!(output, "{year:04}")
+        year as u32
+    };
+    if abs < 10_000 {
+        output.push((b'0' + (abs / 1_000) as u8) as char);
+        output.push((b'0' + ((abs / 100) % 10) as u8) as char);
+        output.push((b'0' + ((abs / 10) % 10) as u8) as char);
+        output.push((b'0' + (abs % 10) as u8) as char);
+    } else {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{abs:04}");
     }
 }
 
 /// 将固定 UTC 偏移格式化为 `Z` 或 `±HH:MM[:SS]`。
 #[cfg(any(feature = "chrono", feature = "time", feature = "jiff", test))]
-fn write_offset(output: &mut String, offset: TimeZoneOffset) -> fmt::Result {
+fn push_offset(output: &mut String, offset: TimeZoneOffset) {
     let seconds = offset.as_seconds();
     if seconds == 0 {
-        return output.write_char('Z');
+        output.push('Z');
+        return;
     }
-    let sign = if seconds < 0 { '-' } else { '+' };
+    output.push(if seconds < 0 { '-' } else { '+' });
     let absolute = seconds.unsigned_abs();
-    let hours = absolute / 3_600;
-    let minutes = absolute % 3_600 / 60;
-    let secs = absolute % 60;
-    write!(output, "{sign}{hours:02}:{minutes:02}")?;
+    let hours = (absolute / 3_600) as u8;
+    let minutes = (absolute % 3_600 / 60) as u8;
+    let secs = (absolute % 60) as u8;
+    push_2digits(output, hours);
+    output.push(':');
+    push_2digits(output, minutes);
     if secs != 0 {
-        write!(output, ":{secs:02}")?;
+        output.push(':');
+        push_2digits(output, secs);
     }
-    Ok(())
 }
 
 #[cfg(test)]

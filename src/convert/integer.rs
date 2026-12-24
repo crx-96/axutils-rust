@@ -25,6 +25,13 @@ pub struct IntegerBuffer {
     inner: ItoaBuffer,
 }
 
+impl std::fmt::Debug for IntegerBuffer {
+    /// 仅输出类型名称，避免暴露内部栈缓冲字节。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IntegerBuffer").finish_non_exhaustive()
+    }
+}
+
 impl IntegerBuffer {
     /// 创建一个新的整数格式化 buffer。
     ///
@@ -183,9 +190,9 @@ impl ConvertUtils {
     where
         I: IntegerValue,
     {
-        let mut output = String::with_capacity(40);
-        Self::append_integer(&mut output, value);
-        output
+        // 借用栈缓冲按实际字符长度一次精确分配，避免固定 40 字节预分配浪费。
+        let mut buffer = IntegerBuffer::new();
+        Self::integer_to_str(value, &mut buffer).to_owned()
     }
 
     /// 使用目标整数类型的标准库解析器把字符串解析为整数。

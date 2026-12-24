@@ -1,4 +1,4 @@
-use std::{num::ParseFloatError, str::FromStr};
+use std::{fmt, num::ParseFloatError, str::FromStr};
 
 #[cfg(feature = "ryu")]
 use ryu::Buffer as RyuBuffer;
@@ -86,6 +86,21 @@ enum FloatBackend {
 /// ```
 pub struct FloatBuffer {
     backend: FloatBackend,
+}
+
+impl fmt::Debug for FloatBuffer {
+    /// 仅展示当前绑定的浮点格式化后端，不暴露内部未初始化栈字节。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let backend = match &self.backend {
+            #[cfg(feature = "ryu")]
+            FloatBackend::Ryu(_) => "ryu",
+            #[cfg(feature = "zmij")]
+            FloatBackend::Zmij(_) => "zmij",
+        };
+        f.debug_struct("FloatBuffer")
+            .field("backend", &backend)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FloatBuffer {

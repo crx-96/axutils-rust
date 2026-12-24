@@ -189,6 +189,9 @@ pub(crate) async fn copy_file_async(source: PathBuf, destination: PathBuf) -> Re
         .map_err(|error| pair_io_error(OP_COPY_FILE, &source, &destination, &error))
 }
 
+/// 单次异步文件读取初始预分配上限（1 MiB），防止恶意或虚拟文件超大元数据触发过度预分配。
+const MAX_INITIAL_READ_CAPACITY: usize = 1024 * 1024;
+
 /// 在调用方 runtime 中按上限加一字节读取，超过预算时失败并保留调用入口的操作分类。
 async fn read_bytes_with_operation_async(
     path: &Path,
@@ -202,7 +205,14 @@ async fn read_bytes_with_operation_async(
     let file = AsyncFile::open(path)
         .await
         .map_err(|error| io_error(operation, path, &error))?;
-    let mut buffer = Vec::new();
+    // 参考文件元数据做有界预分配，减少常规文件的多次扩容；查询失败则回退零预分配。
+    let initial_capacity = file
+        .metadata()
+        .await
+        .ok()
+        .and_then(|meta| usize::try_from(meta.len()).ok())
+        .map_or(0, |len| len.min(max_bytes).min(MAX_INITIAL_READ_CAPACITY));
+    let mut buffer = Vec::with_capacity(initial_capacity);
     file.take(budget)
         .read_to_end(&mut buffer)
         .await

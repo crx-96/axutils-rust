@@ -87,33 +87,88 @@ impl PathUtils {
         I: IntoIterator<Item = P>,
         P: AsRef<Path>,
     {
-        let mut joined = PathBuf::new();
+        #[cfg(not(windows))]
+        {
+            // 非 Windows 平台绝对路径必以根开头，可在单遍迭代中边拼接边折叠，避免二次分配。
+            let mut normalized = PathBuf::new();
+            let mut normal_depth = 0usize;
+            let mut has_root = false;
 
-        for path in paths {
-            joined.push(path);
+            for segment in paths {
+                let segment = segment.as_ref();
+                if segment.is_absolute() {
+                    normalized.clear();
+                    normal_depth = 0;
+                    has_root = true;
+                }
+                Self::push_normalized_components(
+                    &mut normalized,
+                    &mut normal_depth,
+                    has_root,
+                    segment.components(),
+                );
+            }
+
+            if normalized.as_os_str().is_empty() {
+                normalized.push(".");
+            }
+            normalized
         }
 
-        Self::normalize(&joined)
+        #[cfg(windows)]
+        {
+            // Windows 保留 PathBuf::push 对盘符前缀与根相对路径（如 `\foo`）的原生替换规则。
+            let mut joined = PathBuf::new();
+            for path in paths {
+                joined.push(path);
+            }
+            Self::normalize(&joined)
+        }
+    }
+
+    /// 按组件栈状态折叠 `.` 与 `..` 并写入目标缓冲区。
+    fn push_normalized_components<'a>(
+        normalized: &mut PathBuf,
+        normal_depth: &mut usize,
+        has_root: bool,
+        components: impl Iterator<Item = Component<'a>>,
+    ) {
+        for component in components {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if *normal_depth > 0 {
+                        normalized.pop();
+                        *normal_depth -= 1;
+                    } else if !has_root {
+                        normalized.push("..");
+                    }
+                }
+                Component::Normal(segment) => {
+                    normalized.push(segment);
+                    *normal_depth += 1;
+                }
+                component => {
+                    normalized.push(component.as_os_str());
+                    *normal_depth = 0;
+                }
+            }
+        }
     }
 
     /// 在词法层面折叠 `.` 与 `..`，不访问文件系统；有根路径不会越出根目录。
+    #[cfg(windows)]
     fn normalize(path: &Path) -> PathBuf {
         let has_root = path.has_root();
-        let mut normalized = PathBuf::new();
+        let mut normalized = PathBuf::with_capacity(path.as_os_str().len());
+        let mut normal_depth = 0usize;
 
-        for component in path.components() {
-            match component {
-                Component::CurDir => {}
-                Component::ParentDir => match normalized.components().next_back() {
-                    Some(Component::Normal(_)) => {
-                        normalized.pop();
-                    }
-                    _ if !has_root => normalized.push(".."),
-                    _ => {}
-                },
-                component => normalized.push(component.as_os_str()),
-            }
-        }
+        Self::push_normalized_components(
+            &mut normalized,
+            &mut normal_depth,
+            has_root,
+            path.components(),
+        );
 
         // 有根路径至少保留根或前缀组件且不会被 pop，因此结果为空时必为无根空路径。
         if normalized.as_os_str().is_empty() {

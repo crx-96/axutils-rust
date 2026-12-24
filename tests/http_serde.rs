@@ -2,10 +2,11 @@
 
 use std::io::ErrorKind;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axutils::http::{HttpClient, HttpConfig, HttpError, HttpRequestOptions, RetryPolicy};
 use serde::{Deserialize, Serialize};
@@ -28,34 +29,88 @@ struct Payload {
 
 type CapturedRequests = Arc<Mutex<Vec<Vec<u8>>>>;
 
-fn spawn_server(expected_requests: usize) -> (String, CapturedRequests, thread::JoinHandle<()>) {
+struct TestServer {
+    wake_addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl TestServer {
+    fn wake_if_needed(&self) {
+        let finished = *self
+            .done
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !finished {
+            self.stop.store(true, Ordering::Release);
+            let _ = TcpStream::connect_timeout(&self.wake_addr, Duration::from_millis(200));
+        }
+    }
+
+    fn join(mut self) -> thread::Result<()> {
+        let (lock, cvar) = &*self.done;
+        let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (guard, _) = cvar
+            .wait_timeout_while(guard, Duration::from_secs(5), |finished| !*finished)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*guard {
+            drop(guard);
+            self.wake_if_needed();
+        } else {
+            drop(guard);
+        }
+        self.handle
+            .take()
+            .map(thread::JoinHandle::join)
+            .unwrap_or(Ok(()))
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if self.handle.is_some() {
+            self.wake_if_needed();
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+fn spawn_server(expected_requests: usize) -> (String, CapturedRequests, TestServer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind test server");
-    listener
-        .set_nonblocking(true)
-        .expect("set test listener nonblocking");
-    let address = format!("http://{}", listener.local_addr().expect("server address"));
+    let local_addr = listener.local_addr().expect("server address");
+    let address = format!("http://{local_addr}");
     let requests = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::clone(&requests);
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_stop = Arc::clone(&stop);
+    let worker_done = Arc::clone(&done);
     let handle = thread::spawn(move || {
+        struct DoneGuard(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for DoneGuard {
+            fn drop(&mut self) {
+                let mut finished = self
+                    .0
+                    .0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *finished = true;
+                self.0.1.notify_all();
+            }
+        }
+        let _done_guard = DoneGuard(worker_done);
+
         for received in 0..expected_requests {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                        assert!(
-                            Instant::now() < deadline,
-                            "test server received {received} of {expected_requests} expected requests"
-                        );
-                        thread::sleep(Duration::from_millis(1));
-                    }
-                    Err(error) => panic!("accept test request: {error}"),
-                }
-            };
-            // Windows 的 accepted socket 可能继承非阻塞模式；读取超时不会切换该模式。
-            stream
-                .set_nonblocking(false)
-                .expect("set test request stream blocking");
+            let (mut stream, _) = listener
+                .accept()
+                .unwrap_or_else(|error| panic!("accept test request: {error}"));
+            if worker_stop.load(Ordering::Acquire) {
+                panic!("test server received {received} of {expected_requests} expected requests");
+            }
             let request = read_request(&mut stream);
             let is_head = request.starts_with(b"HEAD ");
             let is_bytes = request
@@ -95,7 +150,16 @@ fn spawn_server(expected_requests: usize) -> (String, CapturedRequests, thread::
             stream.flush().expect("flush response");
         }
     });
-    (address, requests, handle)
+    (
+        address,
+        requests,
+        TestServer {
+            wake_addr: local_addr,
+            stop,
+            done,
+            handle: Some(handle),
+        },
+    )
 }
 
 fn read_request(stream: &mut TcpStream) -> Vec<u8> {
@@ -507,7 +571,7 @@ async fn async_head_shortcuts_preserve_empty_body_and_json_error_contract() {
 }
 
 #[cfg(feature = "http-async")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn async_serde_methods_cover_common_verbs_and_bytes() {
     let (address, requests, server) = spawn_server(8);
     let client = client(&address);

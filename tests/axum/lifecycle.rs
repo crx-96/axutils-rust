@@ -230,3 +230,59 @@ fn global_axum_utils_initializes_only_once() {
         Err(AxumError::AlreadyInitialized)
     ));
 }
+
+#[test]
+fn global_axum_utils_concurrent_first_init_is_isolated_in_child_process() {
+    let exe = std::env::current_exe().expect("current axum test executable");
+    let output = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "lifecycle::child_axum_utils_concurrent_init_case",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("AXUTILS_AXUM_CONCURRENT_INIT_CHILD", "1")
+        .output()
+        .expect("spawn isolated AxumUtils concurrent init child");
+    assert!(
+        output.status.success(),
+        "AxumUtils concurrent init child failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "由父测试以独立进程方式执行"]
+fn child_axum_utils_concurrent_init_case() {
+    use std::sync::{Arc, Barrier};
+
+    if std::env::var_os("AXUTILS_AXUM_CONCURRENT_INIT_CHILD").is_none() {
+        return;
+    }
+
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            AxumUtils::init(server())
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    let mut already_count = 0usize;
+    for handle in handles {
+        match handle.join().expect("init worker thread") {
+            Ok(()) => ok_count += 1,
+            Err(AxumError::AlreadyInitialized) => already_count += 1,
+            Err(other) => panic!("unexpected AxumUtils::init error: {other:?}"),
+        }
+    }
+
+    assert_eq!(ok_count, 1);
+    assert_eq!(already_count, 3);
+    assert!(AxumUtils::is_initialized());
+    assert!(AxumUtils::server().is_ok());
+}

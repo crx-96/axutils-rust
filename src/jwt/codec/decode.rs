@@ -1,4 +1,5 @@
-use serde::de::{DeserializeOwned, IgnoredAny};
+use jsonwebtoken::crypto as jwt_crypto;
+use serde::de::DeserializeOwned;
 
 use super::super::{claims, clock, header};
 use super::{JwtCodec, MAX_TOKEN_BYTES, ensure_crypto_provider, error_map};
@@ -62,7 +63,7 @@ impl JwtCodec {
         let decoded_payload = claims::decode_payload(payload)?;
         claims::preflight_claims(&decoded_payload)?;
 
-        // 后端只负责固定算法验签，标准项保留本库的严格类型与时间规则。
+        // 直接调用固定算法底层验签，省去后端二次拆分、重复 Base64 解码与丢弃式 JSON 解析。
         let verification_key = self
             .verification_key
             .as_ref()
@@ -73,14 +74,19 @@ impl JwtCodec {
             .verification_key_format
             .get_or_init(|| verification_key.validate_for_decode(algorithm)))?;
 
-        // 忽略后端的 claims 返回值。验签成功后，两个读取方都使用预检过的 payload 字节。
         ensure_crypto_provider()?;
-        jsonwebtoken::decode::<IgnoredAny>(
-            token,
+        let signing_input = &token[..header.len() + 1 + payload.len()];
+        let verified = jwt_crypto::verify(
+            signature,
+            signing_input.as_bytes(),
             verification_key.backend(),
-            &self.backend_validation,
+            algorithm,
         )
         .map_err(|error| error_map::map_decode_error(&error, verification_key.family()))?;
+        if !verified {
+            return Err(JwtError::InvalidToken { segment: "token" });
+        }
+
         let now = if self.validation.validate_exp || self.validation.validate_nbf {
             Some(match fixed_now {
                 Some(now) => now,

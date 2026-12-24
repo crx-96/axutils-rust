@@ -1,27 +1,30 @@
 #![cfg(feature = "tracing")]
 
+#[cfg(feature = "http")]
+use std::io::Read;
 use std::io::Write;
 #[cfg(feature = "http")]
-use std::io::{ErrorKind, Read};
-#[cfg(feature = "http")]
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 #[cfg(feature = "config")]
 use std::path::PathBuf;
 #[cfg(feature = "http")]
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::Condvar;
+#[cfg(feature = "http")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "http")]
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "http")]
 use std::thread;
 #[cfg(any(feature = "http", feature = "sqlx", feature = "sqlx-sqlite"))]
 use std::time::Duration;
-#[cfg(feature = "http")]
-use std::time::Instant;
 
 #[cfg(feature = "config")]
 use axutils::config::{ConfigFormat, ConfigLoader};
 #[cfg(feature = "http")]
 use axutils::http::{
-    HttpClient, HttpConfig, HttpError, HttpMethod, HttpRequest, HttpTransportErrorKind, RetryPolicy,
+    DeduplicationPolicy, HttpClient, HttpConfig, HttpError, HttpMethod, HttpRequest,
+    HttpTransportErrorKind, RetryPolicy,
 };
 #[cfg(any(feature = "sqlx", feature = "sqlx-sqlite"))]
 use axutils::sqlx::{SqlxClient, SqlxConfig, SqlxError};
@@ -32,6 +35,12 @@ use axutils::sqlx::{SqlxClient, SqlxConfig, SqlxError};
     feature = "sqlx-sqlite"
 ))]
 use tokio::runtime::Builder as RuntimeBuilder;
+#[cfg(feature = "http")]
+use tracing::{
+    Event, Metadata, Subscriber,
+    field::{Field, Visit},
+    span::{Attributes, Id, Record},
+};
 use tracing::{Level, subscriber};
 use tracing_subscriber::fmt::writer::MakeWriter;
 
@@ -720,32 +729,135 @@ fn has_field(line: &str, name: &str, value: &str) -> bool {
 }
 
 #[cfg(feature = "http")]
-fn spawn_http_server() -> (String, thread::JoinHandle<()>) {
+struct HttpTestServer {
+    wake_addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(feature = "http")]
+impl HttpTestServer {
+    fn wake_if_needed(&self) {
+        let finished = *self
+            .done
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !finished {
+            self.stop.store(true, Ordering::Release);
+            let _ = TcpStream::connect_timeout(&self.wake_addr, Duration::from_millis(200));
+        }
+    }
+
+    fn join(mut self) -> thread::Result<()> {
+        let (lock, cvar) = &*self.done;
+        let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (guard, _) = cvar
+            .wait_timeout_while(guard, Duration::from_secs(5), |finished| !*finished)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*guard {
+            drop(guard);
+            self.wake_if_needed();
+        } else {
+            drop(guard);
+        }
+        self.handle
+            .take()
+            .map(thread::JoinHandle::join)
+            .unwrap_or(Ok(()))
+    }
+}
+
+#[cfg(feature = "http")]
+impl Drop for HttpTestServer {
+    fn drop(&mut self) {
+        if self.handle.is_some() {
+            self.wake_if_needed();
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+fn spawn_http_server() -> (String, HttpTestServer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback HTTP server");
-    listener
-        .set_nonblocking(true)
-        .expect("set loopback HTTP listener nonblocking");
-    let address = format!("http://{}", listener.local_addr().expect("server address"));
+    let local_addr = listener.local_addr().expect("server address");
+    let address = format!("http://{local_addr}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_stop = Arc::clone(&stop);
+    let worker_done = Arc::clone(&done);
     let handle = thread::spawn(move || {
-        let mut stream = accept_request(&listener, "loopback request");
+        struct DoneGuard(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for DoneGuard {
+            fn drop(&mut self) {
+                let mut finished = self
+                    .0
+                    .0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *finished = true;
+                self.0.1.notify_all();
+            }
+        }
+        let _done_guard = DoneGuard(worker_done);
+
+        let (mut stream, _) = listener
+            .accept()
+            .unwrap_or_else(|error| panic!("accept loopback request: {error}"));
+        if worker_stop.load(Ordering::Acquire) {
+            panic!("timed out waiting for loopback request");
+        }
         read_request(&mut stream);
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
             .expect("write loopback response");
     });
-    (address, handle)
+    (
+        address,
+        HttpTestServer {
+            wake_addr: local_addr,
+            stop,
+            done,
+            handle: Some(handle),
+        },
+    )
 }
 
 #[cfg(feature = "http")]
-fn spawn_status_http_server(statuses: Vec<u16>) -> (String, thread::JoinHandle<()>) {
+fn spawn_status_http_server(statuses: Vec<u16>) -> (String, HttpTestServer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind status HTTP server");
-    listener
-        .set_nonblocking(true)
-        .expect("set status HTTP listener nonblocking");
-    let address = format!("http://{}", listener.local_addr().expect("server address"));
+    let local_addr = listener.local_addr().expect("server address");
+    let address = format!("http://{local_addr}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_stop = Arc::clone(&stop);
+    let worker_done = Arc::clone(&done);
     let handle = thread::spawn(move || {
+        struct DoneGuard(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for DoneGuard {
+            fn drop(&mut self) {
+                let mut finished = self
+                    .0
+                    .0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *finished = true;
+                self.0.1.notify_all();
+            }
+        }
+        let _done_guard = DoneGuard(worker_done);
+
         for status in statuses {
-            let mut stream = accept_request(&listener, "status HTTP request");
+            let (mut stream, _) = listener
+                .accept()
+                .unwrap_or_else(|error| panic!("accept status HTTP request: {error}"));
+            if worker_stop.load(Ordering::Acquire) {
+                panic!("timed out waiting for status HTTP request");
+            }
             read_request(&mut stream);
             let body = if status >= 500 {
                 b"retry".as_slice()
@@ -762,11 +874,21 @@ fn spawn_status_http_server(statuses: Vec<u16>) -> (String, thread::JoinHandle<(
             stream.write_all(body).expect("write status response body");
         }
     });
-    (address, handle)
+    (
+        address,
+        HttpTestServer {
+            wake_addr: local_addr,
+            stop,
+            done,
+            handle: Some(handle),
+        },
+    )
 }
 
 #[cfg(feature = "http")]
 struct BlockedHttpServer {
+    wake_addr: SocketAddr,
+    stop: Arc<AtomicBool>,
     release_tx: Option<mpsc::Sender<()>>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -774,6 +896,9 @@ struct BlockedHttpServer {
 #[cfg(feature = "http")]
 impl BlockedHttpServer {
     fn release(&mut self) -> Option<thread::Result<()>> {
+        if !self.stop.swap(true, Ordering::AcqRel) {
+            let _ = TcpStream::connect_timeout(&self.wake_addr, Duration::from_millis(200));
+        }
         if let Some(tx) = self.release_tx.take() {
             let _ = tx.send(());
         }
@@ -797,36 +922,18 @@ impl Drop for BlockedHttpServer {
 #[cfg(feature = "http")]
 fn spawn_blocked_http_server() -> (String, BlockedHttpServer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind blocked HTTP server");
-    listener
-        .set_nonblocking(true)
-        .expect("set blocked HTTP listener nonblocking");
-    let address = format!("http://{}", listener.local_addr().expect("server address"));
+    let local_addr = listener.local_addr().expect("server address");
+    let address = format!("http://{local_addr}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
     let (release_tx, release_rx) = mpsc::channel();
     let handle = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    stream
-                        .set_nonblocking(false)
-                        .expect("set blocking HTTP I/O");
-                    break stream;
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    // 客户端在建连前就耗尽时间预算并释放门控时直接退出，避免 accept 等待超期。
-                    match release_rx.try_recv() {
-                        Ok(()) | Err(TryRecvError::Disconnected) => return,
-                        Err(TryRecvError::Empty) => {}
-                    }
-                    assert!(
-                        Instant::now() < deadline,
-                        "timed out waiting for blocked HTTP request"
-                    );
-                    thread::sleep(Duration::from_millis(1));
-                }
-                Err(error) => panic!("accept blocked HTTP request: {error}"),
-            }
-        };
+        let (mut stream, _) = listener
+            .accept()
+            .unwrap_or_else(|error| panic!("accept blocked HTTP request: {error}"));
+        if worker_stop.load(Ordering::Acquire) {
+            return;
+        }
         read_request(&mut stream);
         // 由客户端完成/超时后再放行关闭连接，杜绝服务端先返回 200 OK 的竞态。
         let _ = release_rx.recv_timeout(Duration::from_secs(5));
@@ -834,30 +941,12 @@ fn spawn_blocked_http_server() -> (String, BlockedHttpServer) {
     (
         address,
         BlockedHttpServer {
+            wake_addr: local_addr,
+            stop,
             release_tx: Some(release_tx),
             handle: Some(handle),
         },
     )
-}
-
-#[cfg(feature = "http")]
-fn accept_request(listener: &TcpListener, label: &str) -> TcpStream {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                stream
-                    .set_nonblocking(false)
-                    .expect("set blocking HTTP I/O");
-                return stream;
-            }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                assert!(Instant::now() < deadline, "timed out waiting for {label}");
-                thread::sleep(Duration::from_millis(1));
-            }
-            Err(error) => panic!("accept {label}: {error}"),
-        }
-    }
 }
 
 #[cfg(feature = "http")]
@@ -906,4 +995,343 @@ fn unique_config_path(suffix: &str) -> PathBuf {
         "axutils-log-observability-{suffix}-{}-{CONFIG_SENTINEL}.json",
         std::process::id()
     ))
+}
+
+#[cfg(feature = "http")]
+struct LeaderDispatchVisitor {
+    operation: Option<String>,
+    outcome: Option<String>,
+}
+
+#[cfg(feature = "http")]
+impl Visit for LeaderDispatchVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "operation" => self.operation = Some(value.to_owned()),
+            "outcome" => self.outcome = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "operation" => self.operation = Some(format!("{value:?}").trim_matches('"').to_owned()),
+            "outcome" => self.outcome = Some(format!("{value:?}").trim_matches('"').to_owned()),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+struct PanicOnceOnLeaderSubscriber {
+    panicked: std::sync::atomic::AtomicBool,
+    on_leader_tx: Mutex<Option<mpsc::Sender<()>>>,
+    follower_seen_tx: Mutex<Option<mpsc::Sender<()>>>,
+    follower_seen_rx: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+#[cfg(feature = "http")]
+impl PanicOnceOnLeaderSubscriber {
+    fn new(on_leader_tx: mpsc::Sender<()>) -> Arc<Self> {
+        let (follower_seen_tx, follower_seen_rx) = mpsc::channel();
+        Arc::new(Self {
+            panicked: std::sync::atomic::AtomicBool::new(false),
+            on_leader_tx: Mutex::new(Some(on_leader_tx)),
+            follower_seen_tx: Mutex::new(Some(follower_seen_tx)),
+            follower_seen_rx: Mutex::new(Some(follower_seen_rx)),
+        })
+    }
+}
+
+#[cfg(feature = "http")]
+struct SharedSubscriber(Arc<PanicOnceOnLeaderSubscriber>);
+
+#[cfg(feature = "http")]
+impl Subscriber for SharedSubscriber {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.target() == "axutils::http"
+    }
+
+    fn new_span(&self, _span: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+    fn event(&self, event: &Event<'_>) {
+        if event.metadata().target() != "axutils::http" {
+            return;
+        }
+        let mut visitor = LeaderDispatchVisitor {
+            operation: None,
+            outcome: None,
+        };
+        event.record(&mut visitor);
+        if visitor.operation.as_deref() != Some("request_dispatch") {
+            return;
+        }
+        match visitor.outcome.as_deref() {
+            Some("follower") => {
+                if let Some(tx) = self
+                    .0
+                    .follower_seen_tx
+                    .lock()
+                    .expect("follower_seen_tx lock")
+                    .take()
+                {
+                    let _ = tx.send(());
+                }
+            }
+            Some("leader")
+                if !self
+                    .0
+                    .panicked
+                    .swap(true, std::sync::atomic::Ordering::SeqCst) =>
+            {
+                // 在 leader 已写入 in_flight 的窗口唤醒同键 follower，确认其进入 follower 后再模拟 subscriber panic。
+                if let Some(tx) = self
+                    .0
+                    .on_leader_tx
+                    .lock()
+                    .expect("on_leader_tx lock")
+                    .take()
+                {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self
+                    .0
+                    .follower_seen_rx
+                    .lock()
+                    .expect("follower_seen_rx lock")
+                    .take()
+                {
+                    let _ = rx.recv_timeout(Duration::from_secs(2));
+                }
+                panic!("simulated leader telemetry subscriber panic");
+            }
+            _ => {}
+        }
+    }
+
+    fn enter(&self, _span: &Id) {}
+
+    fn exit(&self, _span: &Id) {}
+}
+
+#[test]
+#[cfg(feature = "http")]
+fn http_sync_leader_telemetry_panic_releases_in_flight_and_cancels_follower() {
+    let (url, server) = spawn_status_http_server(vec![200, 200]);
+    let policy = DeduplicationPolicy::with_completed_ttl(Duration::from_secs(30), 1, 8, 1024)
+        .expect("deduplication policy");
+    let config = HttpConfig::builder()
+        .base_url(&url)
+        .expect("base URL")
+        .request_timeout(Duration::from_secs(5))
+        .expect("request timeout")
+        .deduplication_policy(policy)
+        .build()
+        .expect("HTTP config");
+    let client = Arc::new(HttpClient::new(config).expect("HTTP client"));
+
+    let (on_leader_tx, on_leader_rx) = mpsc::channel();
+    let shared_sub = PanicOnceOnLeaderSubscriber::new(on_leader_tx);
+
+    let follower_client = Arc::clone(&client);
+    let follower_sub = Arc::clone(&shared_sub);
+    let follower = thread::spawn(move || {
+        on_leader_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("leader dispatch signal");
+        subscriber::with_default(SharedSubscriber(follower_sub), || {
+            follower_client.execute(HttpRequest::new(HttpMethod::Get, "/same").expect("request"))
+        })
+    });
+
+    let leader_sub = Arc::clone(&shared_sub);
+    let leader_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        subscriber::with_default(SharedSubscriber(leader_sub), || {
+            client.execute(HttpRequest::new(HttpMethod::Get, "/same").expect("request"))
+        })
+    }));
+    assert!(
+        leader_result.is_err(),
+        "leader subscriber panic must propagate rather than be swallowed"
+    );
+
+    let follower_result = follower.join().expect("follower thread");
+    assert!(
+        matches!(follower_result, Err(HttpError::CoalescedRequestCancelled)),
+        "expected follower to receive CoalescedRequestCancelled after leader panic, got: {follower_result:?}"
+    );
+
+    // 验证旧在途键已清理、无错误缓存，且 max_inflight_keys=1 的容量已回收。
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let normal_sub = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_target(true)
+        .with_max_level(Level::DEBUG)
+        .with_writer(Capture(Arc::clone(&capture)))
+        .finish();
+    subscriber::with_default(normal_sub, || {
+        let same_resp = client
+            .execute(HttpRequest::new(HttpMethod::Get, "/same").expect("request"))
+            .expect("same key request should succeed after leader panic cleanup");
+        assert_eq!(same_resp.status(), 200);
+
+        let other_resp = client
+            .execute(HttpRequest::new(HttpMethod::Get, "/other").expect("request"))
+            .expect("different key request should also succeed");
+        assert_eq!(other_resp.status(), 200);
+    });
+
+    server.join().expect("HTTP server");
+    let output = captured(&capture);
+    assert_event_count(
+        &output,
+        "axutils::http",
+        "request_dispatch",
+        Some("sync"),
+        "leader",
+        2,
+    );
+    assert_event_count(
+        &output,
+        "axutils::http",
+        "request_dispatch",
+        Some("sync"),
+        "cache_hit",
+        0,
+    );
+    assert_event_count(
+        &output,
+        "axutils::http",
+        "request_dispatch",
+        Some("sync"),
+        "capacity_bypass",
+        0,
+    );
+}
+
+#[test]
+#[cfg(feature = "http-async")]
+fn http_async_leader_telemetry_panic_releases_in_flight_and_cancels_follower() {
+    use tokio::task;
+    use tracing::instrument::WithSubscriber;
+
+    let (url, server) = spawn_status_http_server(vec![200, 200]);
+    let policy = DeduplicationPolicy::with_completed_ttl(Duration::from_secs(30), 1, 8, 1024)
+        .expect("deduplication policy");
+    let config = HttpConfig::builder()
+        .base_url(&url)
+        .expect("base URL")
+        .request_timeout(Duration::from_secs(5))
+        .expect("request timeout")
+        .deduplication_policy(policy)
+        .build()
+        .expect("HTTP config");
+    let client = Arc::new(HttpClient::new(config).expect("HTTP client"));
+
+    let runtime = RuntimeBuilder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio multi-thread runtime");
+
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    runtime.block_on(async {
+        let (on_leader_tx, on_leader_rx) = mpsc::channel();
+        let shared_sub = PanicOnceOnLeaderSubscriber::new(on_leader_tx);
+
+        let follower_client = Arc::clone(&client);
+        let follower_sub = Arc::clone(&shared_sub);
+        let follower_task = task::spawn(async move {
+            task::spawn_blocking(move || {
+                on_leader_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("async leader dispatch signal");
+            })
+            .await
+            .expect("wait leader signal");
+            follower_client
+                .execute_async(HttpRequest::new(HttpMethod::Get, "/same").expect("request"))
+                .with_subscriber(SharedSubscriber(follower_sub))
+                .await
+        });
+
+        let leader_client = Arc::clone(&client);
+        let leader_sub = Arc::clone(&shared_sub);
+        let leader_task = task::spawn(
+            async move {
+                leader_client
+                    .execute_async(HttpRequest::new(HttpMethod::Get, "/same").expect("request"))
+                    .await
+            }
+            .with_subscriber(SharedSubscriber(leader_sub)),
+        );
+
+        let leader_join = leader_task.await;
+        assert!(
+            leader_join.is_err() && leader_join.unwrap_err().is_panic(),
+            "async leader subscriber panic must propagate as task panic"
+        );
+
+        let follower_result = follower_task.await.expect("follower task join");
+        assert!(
+            matches!(follower_result, Err(HttpError::CoalescedRequestCancelled)),
+            "expected async follower to receive CoalescedRequestCancelled after leader panic, got: {follower_result:?}"
+        );
+
+        // 验证异步在途占位已释放、未缓存错误，且容量槽位恢复正常。
+        let normal_sub = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_target(true)
+            .with_max_level(Level::DEBUG)
+            .with_writer(Capture(Arc::clone(&capture)))
+            .finish();
+        async {
+            let same_resp = client
+                .execute_async(HttpRequest::new(HttpMethod::Get, "/same").expect("request"))
+                .await
+                .expect("async same key request should succeed after leader panic cleanup");
+            assert_eq!(same_resp.status(), 200);
+
+            let other_resp = client
+                .execute_async(HttpRequest::new(HttpMethod::Get, "/other").expect("request"))
+                .await
+                .expect("async different key request should also succeed");
+            assert_eq!(other_resp.status(), 200);
+        }
+        .with_subscriber(normal_sub)
+        .await;
+    });
+
+    server.join().expect("HTTP server");
+    let output = captured(&capture);
+    assert_event_count(
+        &output,
+        "axutils::http",
+        "request_dispatch",
+        Some("async"),
+        "leader",
+        2,
+    );
+    assert_event_count(
+        &output,
+        "axutils::http",
+        "request_dispatch",
+        Some("async"),
+        "cache_hit",
+        0,
+    );
+    assert_event_count(
+        &output,
+        "axutils::http",
+        "request_dispatch",
+        Some("async"),
+        "capacity_bypass",
+        0,
+    );
 }

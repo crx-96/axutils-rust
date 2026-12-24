@@ -11,8 +11,19 @@ use super::{
     stats::FsTransferStats,
 };
 
-fn read_chunk<R: Read>(reader: &mut R, chunk_size: usize) -> io::Result<Option<Vec<u8>>> {
-    let mut chunk = vec![0; chunk_size];
+/// 同步按固定块大小读取流，优先复用上一轮回收的缓冲区以减少逐块堆分配。
+fn read_chunk<R: Read>(
+    reader: &mut R,
+    chunk_size: usize,
+    reusable: Option<Vec<u8>>,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut chunk = match reusable {
+        Some(mut buffer) => {
+            buffer.resize(chunk_size, 0);
+            buffer
+        }
+        None => vec![0; chunk_size],
+    };
     let mut filled = 0;
     while filled < chunk_size {
         match reader.read(&mut chunk[filled..]) {
@@ -29,6 +40,7 @@ fn read_chunk<R: Read>(reader: &mut R, chunk_size: usize) -> io::Result<Option<V
     Ok(Some(chunk))
 }
 
+/// 按块串行执行同步流式读取、处理与有界写入，并在安全容量范围内回收输出缓冲供下轮复用。
 pub(super) fn process<R, W, C>(
     reader: &mut R,
     writer: &mut W,
@@ -43,9 +55,11 @@ where
     C: FsChunkProcessor,
 {
     let mut stats = FsTransferStats::default();
+    let max_reusable_capacity = options.chunk_size.saturating_mul(2);
+    let mut reusable: Option<Vec<u8>> = None;
     loop {
-        let Some(chunk) =
-            read_chunk(reader, options.chunk_size).map_err(|error| source_io(source, error))?
+        let Some(chunk) = read_chunk(reader, options.chunk_size, reusable.take())
+            .map_err(|error| source_io(source, error))?
         else {
             break;
         };
@@ -66,6 +80,10 @@ where
             writer
                 .write_all(&output)
                 .map_err(|error| destination_io(destination, error))?;
+        }
+        // 仅在容量处于 [chunk_size, 2 * chunk_size] 区间时回收复用，避免超大输出长期占用内存。
+        if output.capacity() >= options.chunk_size && output.capacity() <= max_reusable_capacity {
+            reusable = Some(output);
         }
         stats.input_bytes = next_input;
         stats.output_bytes = next_output;

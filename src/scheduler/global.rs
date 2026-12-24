@@ -8,6 +8,7 @@ static SCHEDULER: OnceLock<Scheduler> = OnceLock::new();
 ///
 /// `shutdown` 后全局位置仍保持已初始化，不能 reset 或 replace；需要可控生命周期时直接持有
 /// [`Scheduler`]。
+#[derive(Debug)]
 pub struct SchedulerUtils;
 
 impl SchedulerUtils {
@@ -30,5 +31,18 @@ impl SchedulerUtils {
     /// 注册操作会保留底层 [`SchedulerError::Shutdown`] 语义。
     pub fn scheduler() -> Result<&'static Scheduler, SchedulerError> {
         SCHEDULER.get().ok_or(SchedulerError::NotInitialized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SchedulerUtils;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn scheduler_utils_is_send_sync_and_debug() {
+        assert_send_sync::<SchedulerUtils>();
+        assert_eq!(format!("{SchedulerUtils:?}"), "SchedulerUtils");
     }
 }

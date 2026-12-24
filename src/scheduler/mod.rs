@@ -27,6 +27,13 @@ pub struct Scheduler {
     shared: Arc<Shared>,
 }
 
+impl std::fmt::Debug for Scheduler {
+    /// 仅输出类型名称与摘要占位，不暴露内部任务状态或回调。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scheduler").finish_non_exhaustive()
+    }
+}
+
 impl Scheduler {
     /// 校验配置并创建调度器；不会创建 runtime 或后台任务。
     ///

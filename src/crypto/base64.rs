@@ -16,6 +16,42 @@ pub enum Base64Alphabet {
     UrlSafe,
 }
 
+/// 标准字母表 + 规范填充的编译期静态引擎，避免每次编解码重建 320B 查找表。
+const STANDARD_ENGINE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(true)
+        .with_decode_padding_mode(DecodePaddingMode::RequireCanonical)
+        .with_decode_allow_trailing_bits(false),
+);
+
+/// 标准字母表 + 无填充的编译期静态引擎。
+const STANDARD_NO_PAD_ENGINE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_padding_mode(DecodePaddingMode::RequireNone)
+        .with_decode_allow_trailing_bits(false),
+);
+
+/// URL-safe 字母表 + 规范填充的编译期静态引擎。
+const URL_SAFE_ENGINE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(true)
+        .with_decode_padding_mode(DecodePaddingMode::RequireCanonical)
+        .with_decode_allow_trailing_bits(false),
+);
+
+/// URL-safe 字母表 + 无填充的编译期静态引擎。
+const URL_SAFE_NO_PAD_ENGINE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_padding_mode(DecodePaddingMode::RequireNone)
+        .with_decode_allow_trailing_bits(false),
+);
+
 /// Base64 编解码设置：字母表与是否包含 `=` 填充。
 ///
 /// 编码与解码使用同一份设置；解码严格拒绝与设置不符的填充和非规范尾随比特，不做“自动探测”。
@@ -90,21 +126,15 @@ impl Base64Options {
         self.padding
     }
 
-    fn engine(&self) -> GeneralPurpose {
-        let alphabet_ref = match self.alphabet {
-            Base64Alphabet::Standard => &alphabet::STANDARD,
-            Base64Alphabet::UrlSafe => &alphabet::URL_SAFE,
-        };
-        let padding_mode = if self.padding {
-            DecodePaddingMode::RequireCanonical
-        } else {
-            DecodePaddingMode::RequireNone
-        };
-        let config = GeneralPurposeConfig::new()
-            .with_encode_padding(self.padding)
-            .with_decode_padding_mode(padding_mode)
-            .with_decode_allow_trailing_bits(false);
-        GeneralPurpose::new(alphabet_ref, config)
+    /// 返回与当前字母表及填充设置对应的静态 Base64 引擎，避免重复构造解码表。
+    #[inline]
+    fn engine(&self) -> &'static GeneralPurpose {
+        match (self.alphabet, self.padding) {
+            (Base64Alphabet::Standard, true) => &STANDARD_ENGINE,
+            (Base64Alphabet::Standard, false) => &STANDARD_NO_PAD_ENGINE,
+            (Base64Alphabet::UrlSafe, true) => &URL_SAFE_ENGINE,
+            (Base64Alphabet::UrlSafe, false) => &URL_SAFE_NO_PAD_ENGINE,
+        }
     }
 }
 

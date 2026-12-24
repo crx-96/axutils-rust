@@ -10,6 +10,7 @@ static JWT_CODEC: OnceLock<JwtCodec> = OnceLock::new();
 ///
 /// 必须先成功调用 [`Self::init`]；第一个成功配置会永久保留，不能 reset、replace 或热轮换。
 /// 需要多组 key 或不同验证规则时，请直接持有多个 [`JwtCodec`] 实例。
+#[derive(Debug)]
 pub struct JwtUtils;
 
 impl JwtUtils {
@@ -39,5 +40,18 @@ impl JwtUtils {
     /// key、token 或原始验证状态的读取入口。
     pub fn codec() -> Result<&'static JwtCodec, JwtError> {
         JWT_CODEC.get().ok_or(JwtError::NotInitialized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JwtUtils;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn jwt_utils_is_send_sync_and_debug() {
+        assert_send_sync::<JwtUtils>();
+        assert_eq!(format!("{JwtUtils:?}"), "JwtUtils");
     }
 }

@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::super::super::{
-    codec, commands,
+    commands,
     error::RedisError,
     lock::{self, RedisLockGuard},
 };
@@ -23,15 +23,9 @@ impl RedisClient {
         &self,
         key_value: K,
     ) -> Result<Option<T>, RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("GET", [key_value]);
+        let command = commands::key_command("GET", key_value, &self.inner.config)?;
         let value: Option<Vec<u8>> = self.execute_sync(&command)?;
-        // 缺失值保留 None；存在值经单值预算检查后才返回或反序列化。
-        value
-            .map(|bytes| codec::decode(&bytes, self.inner.config.max_value_bytes))
-            .transpose()
+        commands::decode_optional_value(value, &self.inner.config)
     }
 
     /// 读取 raw 字节；key 不存在时返回 `None`。
@@ -44,15 +38,9 @@ impl RedisClient {
     /// let _ = RedisClient::get_bytes::<&str>;
     /// ```
     pub fn get_bytes<K: AsRef<[u8]>>(&self, key_value: K) -> Result<Option<Vec<u8>>, RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("GET", [key_value]);
+        let command = commands::key_command("GET", key_value, &self.inner.config)?;
         let value: Option<Vec<u8>> = self.execute_sync(&command)?;
-        // 缺失值保留 None；存在值经单值预算检查后才返回或反序列化。
-        value
-            .map(|bytes| commands::check_value_response(&bytes, &self.inner.config).map(|()| bytes))
-            .transpose()
+        commands::check_optional_value(value, &self.inner.config)
     }
 
     /// 写入 MessagePack 值。
@@ -69,11 +57,7 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<(), RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let value = commands::encoded(&value, &self.inner.config)?;
-        // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("SET", [key_value, value.as_slice()]);
+        let command = commands::key_encoded_command("SET", key_value, &value, &self.inner.config)?;
         self.execute_sync::<()>(&command)
     }
 
@@ -91,11 +75,7 @@ impl RedisClient {
         key_value: K,
         value: V,
     ) -> Result<(), RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let value = commands::raw(&value, &self.inner.config)?;
-        // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("SET", [key_value, value]);
+        let command = commands::key_raw_command("SET", key_value, value, &self.inner.config)?;
         self.execute_sync::<()>(&command)
     }
 
@@ -114,13 +94,8 @@ impl RedisClient {
         value: T,
         ttl: Duration,
     ) -> Result<(), RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let value = commands::encoded(&value, &self.inner.config)?;
-        let millis = commands::duration_millis(ttl)?;
-        // TTL/NX 等选项作为独立参数发送，保留 Redis 的原子命令语义。
-        let mut command = ::redis::cmd("SET");
-        command.arg(key_value).arg(value).arg("PX").arg(millis);
+        let command =
+            commands::set_encoded_command(key_value, &value, Some(ttl), false, &self.inner.config)?;
         self.execute_sync::<()>(&command)
     }
 
@@ -139,13 +114,8 @@ impl RedisClient {
         value: V,
         ttl: Duration,
     ) -> Result<(), RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let value = commands::raw(&value, &self.inner.config)?;
-        let millis = commands::duration_millis(ttl)?;
-        // TTL/NX 等选项作为独立参数发送，保留 Redis 的原子命令语义。
-        let mut command = ::redis::cmd("SET");
-        command.arg(key_value).arg(value).arg("PX").arg(millis);
+        let command =
+            commands::set_raw_command(key_value, value, Some(ttl), false, &self.inner.config)?;
         self.execute_sync::<()>(&command)
     }
 
@@ -163,12 +133,8 @@ impl RedisClient {
         key_value: K,
         value: T,
     ) -> Result<bool, RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let value = commands::encoded(&value, &self.inner.config)?;
-        // TTL/NX 等选项作为独立参数发送，保留 Redis 的原子命令语义。
-        let mut command = ::redis::cmd("SET");
-        command.arg(key_value).arg(value).arg("NX");
+        let command =
+            commands::set_encoded_command(key_value, &value, None, true, &self.inner.config)?;
         // NX 返回 None 表示已有 key；只有收到非空成功响应才报告写入或租约获取成功。
         let result: Option<String> = self.execute_sync(&command)?;
         Ok(result.is_some())
@@ -193,18 +159,8 @@ impl RedisClient {
         value: T,
         ttl: Duration,
     ) -> Result<bool, RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let value = commands::encoded(&value, &self.inner.config)?;
-        let millis = commands::duration_millis(ttl)?;
-        // TTL/NX 等选项作为独立参数发送，保留 Redis 的原子命令语义。
-        let mut command = ::redis::cmd("SET");
-        command
-            .arg(key_value)
-            .arg(value)
-            .arg("PX")
-            .arg(millis)
-            .arg("NX");
+        let command =
+            commands::set_encoded_command(key_value, &value, Some(ttl), true, &self.inner.config)?;
         // NX 返回 None 表示已有 key；只有收到非空成功响应才报告写入或租约获取成功。
         let result: Option<String> = self.execute_sync(&command)?;
         Ok(result.is_some())
@@ -284,12 +240,7 @@ impl RedisClient {
         key_value: K,
         value: V,
     ) -> Result<bool, RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let value = commands::raw(&value, &self.inner.config)?;
-        // TTL/NX 等选项作为独立参数发送，保留 Redis 的原子命令语义。
-        let mut command = ::redis::cmd("SET");
-        command.arg(key_value).arg(value).arg("NX");
+        let command = commands::set_raw_command(key_value, value, None, true, &self.inner.config)?;
         // NX 返回 None 表示已有 key；只有收到非空成功响应才报告写入或租约获取成功。
         let result: Option<String> = self.execute_sync(&command)?;
         Ok(result.is_some())
@@ -313,18 +264,8 @@ impl RedisClient {
         value: V,
         ttl: Duration,
     ) -> Result<bool, RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        let value = commands::raw(&value, &self.inner.config)?;
-        let millis = commands::duration_millis(ttl)?;
-        // TTL/NX 等选项作为独立参数发送，保留 Redis 的原子命令语义。
-        let mut command = ::redis::cmd("SET");
-        command
-            .arg(key_value)
-            .arg(value)
-            .arg("PX")
-            .arg(millis)
-            .arg("NX");
+        let command =
+            commands::set_raw_command(key_value, value, Some(ttl), true, &self.inner.config)?;
         // NX 返回 None 表示已有 key；只有收到非空成功响应才报告写入或租约获取成功。
         let result: Option<String> = self.execute_sync(&command)?;
         Ok(result.is_some())

@@ -1,5 +1,7 @@
 //! 共享客户端状态与惰性后端装配；同步连接管理由 pool 模块负责。
 
+#[cfg(feature = "redis-async")]
+use std::sync::OnceLock;
 use std::{fmt, sync::Arc};
 
 #[cfg(feature = "redis-cluster")]
@@ -22,10 +24,11 @@ mod pool;
 pub(super) use pool::should_discard_multiplexed_transaction_connection;
 #[cfg(feature = "redis-cluster")]
 use pool::{ClusterManager, ClusterPool};
-use pool::{SingleManager, SinglePool};
 pub(super) use pool::{
-    pool_error, should_discard_connection, should_discard_transaction_connection,
+    ManagedConnection, SyncManagerError, pool_error, should_discard_connection,
+    should_discard_transaction_connection,
 };
+use pool::{SingleManager, SinglePool};
 
 #[cfg(test)]
 mod fake;
@@ -70,6 +73,8 @@ pub(super) enum SyncBackend {
 pub(super) struct AsyncSingleBackend {
     /// 只保存本地连接配置的上游客户端。
     pub(super) client: UpstreamClient,
+    /// 首连成功后缓存的只读快路径；常规命令免取异步互斥锁直接克隆，失败态绝不写入。
+    pub(super) ready: OnceLock<ConnectionManager>,
     /// 普通命令共享当前轮的首连结果；新调用只替换已失败的一轮。
     pub(super) manager: AsyncMutex<Arc<OnceCell<Result<ConnectionManager, RedisError>>>>,
     /// 串行化异步事务并暂存上一笔可靠结束的事务连接；取出期间取消会丢弃连接。
@@ -81,6 +86,8 @@ pub(super) struct AsyncSingleBackend {
 pub(super) struct AsyncClusterBackend {
     /// 仅包含本地引导节点配置的上游客户端。
     pub(super) client: ClusterClient,
+    /// 首次建连成功后缓存的只读快路径；常规命令免取异步互斥锁直接克隆，失败态绝不写入。
+    pub(super) ready: OnceLock<AsyncClusterConnection>,
     /// 集群连接初始化槽；后续克隆共享上游路由状态。
     pub(super) connection: AsyncMutex<Option<AsyncClusterConnection>>,
 }
@@ -142,6 +149,7 @@ impl RedisClient {
                 #[cfg(feature = "redis-async")]
                 let async_backend = AsyncBackend::Single(Box::new(AsyncSingleBackend {
                     client: client.clone(),
+                    ready: OnceLock::new(),
                     manager: AsyncMutex::default(),
                     transaction: AsyncMutex::new(None),
                 }));
@@ -162,6 +170,7 @@ impl RedisClient {
                 #[cfg(feature = "redis-cluster-async")]
                 let async_backend = AsyncBackend::Cluster(Box::new(AsyncClusterBackend {
                     client: client.clone(),
+                    ready: OnceLock::new(),
                     connection: AsyncMutex::new(None),
                 }));
                 #[cfg(all(feature = "redis-async", not(feature = "redis-cluster-async")))]

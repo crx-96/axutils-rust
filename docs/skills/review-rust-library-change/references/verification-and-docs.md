@@ -12,6 +12,9 @@
 
 快速、领域、完整非 live 和发布前检查的命令及适用范围集中在 develop。公共 API 或 feature
 变化时关注正向与相关负向证据；跨模块、共享边界或影响难以收敛时扩大到组合和完整验证。
+`cargo-nextest` 仅用于加速常规单元/集成测试，不跑 `feature_matrix`/`docs_examples` 且不替代
+`cargo test --doc`；`cargo-llvm-cov` 输出排除 `tests/`/`benches/` 的趋势汇总与 LCOV，用于识别
+契约覆盖盲区；`cargo-semver-checks` 与 `cargo-deny` 守住公共兼容与依赖合规边界。
 检查范围服务于实际风险，不为节省步骤省略关键回归，也不把每次局部变化扩展为全库审计。
 适用检查通过后，有新改动、失败或未解决疑点时再扩大或重复。
 

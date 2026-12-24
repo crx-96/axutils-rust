@@ -40,11 +40,16 @@ jobs:
         run: cargo clippy --no-default-features --all-targets -- -D warnings
       - name: 检查全部 feature 的所有目标
         run: cargo clippy --all-features --all-targets -- -D warnings
+      - name: 检查全部基准目标编译
+        run: cargo check --benches --all-features
 
   tests:
     name: Tests (${{ matrix.os }}, ${{ matrix.toolchain }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      # 将测试并发度与顶层 CARGO_BUILD_JOBS 解耦，避免高链接压力与运行时测试线程互相耦合。
+      TEST_THREADS: "4"
     strategy:
       fail-fast: false
       matrix:
@@ -85,15 +90,49 @@ jobs:
       - name: 检查无默认 feature 的 library
         run: cargo check --lib --no-default-features
       - name: 测试无默认 feature
-        run: cargo test --no-default-features --no-fail-fast -- --test-threads=4
-      # 普通 cargo test 包含单元、集成和 Rustdoc 测试，保持 live 用例 ignored。
+        run: cargo test --no-default-features --no-fail-fast -- --test-threads="$TEST_THREADS"
+      # 普通 cargo test 包含单元、集成和 Rustdoc 测试，保持 live 用例 ignored；MSRV 保留全量 --all-features。
       - name: 测试全部 feature
-        run: cargo test --all-features --no-fail-fast -- --test-threads=4
+        run: cargo test --all-features --no-fail-fast -- --test-threads="$TEST_THREADS"
+      # 代表性最小单域 feature 运行时回归（防隐式 feature 耦合，不替代全量测试）。
+      - name: 测试最小单域 feature 运行时组合
+        if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'stable'
+        run: |
+          cargo test --no-default-features --features http --test http -- --test-threads="$TEST_THREADS"
+          cargo test --no-default-features --features sqlx-sqlite --test sqlx -- --test-threads="$TEST_THREADS"
+          cargo test --no-default-features --features redis-invalidation --test redis -- --test-threads="$TEST_THREADS"
 
-  feature-matrix:
-    name: Feature and API matrix
+  feature-matrix-shared:
+    name: Feature matrix (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: shard-1
+            cases: >-
+              cases::common_capability_matrix
+              cases::http_downstream_compression_contract
+              cases::config_and_jwt_downstream_arbitrary_precision_contract
+              cases::scheduler_abort_runtime_contract
+              cases::semantic_phone_and_template_matrix
+              cases::semantic_tokio_scheduler_matrix
+          - shard: shard-2
+            cases: >-
+              cases::semantic_axum_matrix
+              cases::semantic_fs_matrix
+              cases::semantic_config_matrix
+              cases::semantic_email_matrix
+              cases::semantic_http_matrix
+              cases::semantic_redis_matrix
+          - shard: shard-3
+            cases: >-
+              cases::semantic_redis_invalidation_matrix
+              cases::semantic_sqlx_matrix
+              cases::semantic_legacy_path_negative_matrix
+              cases::semantic_retained_feature_matrix
+              cases::semantic_retained_feature_negative_matrix
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -102,24 +141,45 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      # runner 使用离线模式，先预取下游压缩和 JWT 双 provider 的额外依赖。
+        with:
+          key: feature-matrix-${{ matrix.shard }}
+      # runner 使用离线模式，先预取下游压缩、配置/JWT 精度及调度器 abort fixture 的额外依赖。
       - name: 准备离线矩阵依赖
         run: |
           cargo fetch
           cargo fetch --manifest-path tests/fixtures/http_compression/Cargo.toml
           cargo fetch --manifest-path tests/fixtures/config/arbitrary_precision/Cargo.toml
-      - name: 检查矩阵结构
+          cargo fetch --manifest-path tests/fixtures/scheduler_abort/Cargo.toml
+      - name: 检查矩阵结构与 manifest feature 完整性
         run: cargo test --no-default-features --test feature_matrix
-      # 只开启指定测试目标的 ignored 用例，不开启 SMTP / Redis live 测试。
-      - name: 检查完整 feature、公共 API 和依赖隔离
-        run: cargo test --no-default-features --test feature_matrix -- --ignored --test-threads=1 --nocapture
+      # 仅调度 17 个共享缓存组中的当前分片，不开启 SMTP / Redis live 测试。
+      - name: 检查共享缓存分片（${{ matrix.shard }}）
+        run: cargo test --no-default-features --test feature_matrix -- --ignored --exact --test-threads=1 --nocapture ${{ matrix.cases }}
+
+  feature-matrix-isolated:
+    name: Feature matrix (isolated removed-provider)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: 准备离线依赖
+        run: cargo fetch
+      # 第 18 组使用独立 TemporaryTarget，单独调度不混入共享缓存 shard。
+      - name: 检查独立 provider 移除负向矩阵
+        run: cargo test --no-default-features --test feature_matrix -- --ignored --exact --test-threads=1 --nocapture cases::semantic_removed_provider_feature_matrix
 
   docs:
-    name: Documentation and package
+    name: Documentation
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      RUSTDOCFLAGS: -D warnings
+      RUSTDOCFLAGS: -D warnings -W missing_docs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -138,6 +198,100 @@ jobs:
         run: cargo test --no-default-features --test docs_examples
       - name: 编译全部 Markdown 示例
         run: cargo test --no-default-features --test docs_examples -- --ignored --test-threads=1 --nocapture
-      # 仅验证本地发布包和其中的全部 feature，不上传 crates.io。
+
+  package:
+    name: Package verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: 准备离线打包依赖
+        run: cargo fetch
+      # 独立验证本地发布包和其中的全部 feature，不上传 crates.io。
       - name: 验证 library 发布包
         run: cargo package --all-features
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: 安装 cargo-llvm-cov
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          if curl -fsSL --retry 3 "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" -o "$tmp/pkg.tar.gz" \
+            && tar -xzf "$tmp/pkg.tar.gz" -C "$tmp"; then
+            install -m 0755 "$(find "$tmp" -type f -name cargo-llvm-cov | head -n 1)" "$HOME/.cargo/bin/cargo-llvm-cov"
+          else
+            cargo install --locked cargo-llvm-cov --version 0.9.4
+          fi
+          rm -rf "$tmp"
+      - name: 下载依赖
+        run: cargo fetch
+      # 首轮仅输出基线与趋势汇总报告，不设硬性覆盖率水线；忽略测试与基准目录。
+      - name: 采集覆盖率基线与趋势报告
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-default-features --no-report -- --test-threads=4
+          cargo llvm-cov --all-features --no-report -- --test-threads=4
+          cargo llvm-cov report --ignore-filename-regex '(^|/)(tests|benches)/' --summary-only
+          cargo llvm-cov report --ignore-filename-regex '(^|/)(tests|benches)/' --lcov --output-path target/lcov.info
+
+  policy:
+    name: Policy (cargo-deny & semver-checks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # 完整历史用于 cargo-semver-checks 定位 3.2.0 基线提交 44f9ca8。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: 安装 cargo-deny 与 cargo-semver-checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          install_bin() {
+            local bin="$1" crate="$2" ver="$3" url="$4"
+            local tmp
+            tmp="$(mktemp -d)"
+            if curl -fsSL --retry 3 "$url" -o "$tmp/pkg.tar.gz" && tar -xzf "$tmp/pkg.tar.gz" -C "$tmp"; then
+              install -m 0755 "$(find "$tmp" -type f -name "$bin" | head -n 1)" "$HOME/.cargo/bin/$bin"
+            else
+              cargo install --locked "$crate" --version "$ver"
+            fi
+            rm -rf "$tmp"
+          }
+          install_bin cargo-deny cargo-deny 0.22.3 \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz"
+          install_bin cargo-semver-checks cargo-semver-checks 0.52.0 \
+            "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
+      - name: 下载依赖
+        run: cargo fetch
+      # CI 联网模式下高危 advisory、未许可许可证或非法来源一律硬阻断。
+      - name: 运行 cargo-deny 依赖安全与合规检查
+        run: cargo deny check
+      - name: 运行 cargo-semver-checks 公共 API 兼容性检查
+        run: cargo semver-checks check-release --baseline-rev 44f9ca8 --all-features

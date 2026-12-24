@@ -5,7 +5,7 @@
 
 ```toml
 [dependencies]
-axutils = { version = "3.2", features = ["jwt"] }
+axutils = { version = "3.3", features = ["jwt"] }
 serde = { version = "1", features = ["derive"] }
 ```
 

@@ -24,6 +24,13 @@ pub struct UuidBuffer {
     bytes: [u8; 36],
 }
 
+impl std::fmt::Debug for UuidBuffer {
+    /// 仅输出类型名称，避免打印未格式化或残留的栈字节数组。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UuidBuffer").finish_non_exhaustive()
+    }
+}
+
 impl UuidBuffer {
     /// 创建一个新的 UUID 格式化 buffer。
     ///

@@ -17,10 +17,7 @@ impl RedisClient {
     /// let _ = RedisClient::delete::<&str>;
     /// ```
     pub fn delete<K: AsRef<[u8]>>(&self, key_value: K) -> Result<u64, RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("DEL", [key_value]);
+        let command = commands::key_command("DEL", key_value, &self.inner.config)?;
         self.execute_sync(&command)
     }
 
@@ -57,10 +54,7 @@ impl RedisClient {
     /// let _ = RedisClient::exists::<&str>;
     /// ```
     pub fn exists<K: AsRef<[u8]>>(&self, key_value: K) -> Result<bool, RedisError> {
-        // 在取得连接前校验 key 借用切片；后续参数校验失败也不会发送命令。
-        let key_value = commands::key(&key_value, &self.inner.config)?;
-        // 按 Redis 参数顺序装配已校验输入，二进制内容不经字符串拼接。
-        let command = commands::command("EXISTS", [key_value]);
+        let command = commands::key_command("EXISTS", key_value, &self.inner.config)?;
         self.execute_sync(&command)
     }
 

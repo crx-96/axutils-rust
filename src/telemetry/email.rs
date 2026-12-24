@@ -39,22 +39,9 @@ pub(crate) fn record_transport_init(result: Result<(), &EmailError>) {
     }
 }
 
+/// 记录邮件客户端全局初始化结果与脱敏耗时事件。
 pub(crate) fn record_client_init(result: &Result<(), EmailError>, started: Instant) {
-    match result {
-        Ok(()) => ::tracing::debug!(
-            target: "axutils::email",
-            operation = "client_init",
-            outcome = "success",
-            duration_ms = super::duration_ms(started),
-        ),
-        Err(error) => ::tracing::warn!(
-            target: "axutils::email",
-            operation = "client_init",
-            outcome = "error",
-            error_kind = error_kind(error),
-            duration_ms = super::duration_ms(started),
-        ),
-    }
+    super::record_client_init_event!("axutils::email", "client_init", result, started, error_kind);
 }
 
 fn error_kind(error: &EmailError) -> &'static str {

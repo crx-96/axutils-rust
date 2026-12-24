@@ -8,15 +8,10 @@ use regex::Regex;
 use libphonenumber::{self as phone, Type, metadata::DATABASE};
 
 const EMAIL_PATTERN: &str = r"^[^\s@.]+(?:\.[^\s@.]+)*@[^\s@.]+(?:\.[^\s@.]+)+$";
-const EMAIL_STRICT_LOCAL_PATTERN: &str =
-    r"\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*\z";
-const PHONE_CN_PATTERN: &str = r"^1[3-9][0-9]{9}$";
 const EMAIL_MAX_LENGTH: usize = 254;
 const EMAIL_LOCAL_MAX_LENGTH: usize = 64;
 
 static EMAIL_REGEX: OnceLock<Regex> = OnceLock::new();
-static EMAIL_STRICT_LOCAL_REGEX: OnceLock<Regex> = OnceLock::new();
-static PHONE_CN_REGEX: OnceLock<Regex> = OnceLock::new();
 
 /// 电子邮箱和手机号码格式校验工具。
 #[derive(Debug, Clone, Copy, Default)]
@@ -79,14 +74,7 @@ impl RegUtils {
             return false;
         }
 
-        let local_is_valid = EMAIL_STRICT_LOCAL_REGEX
-            .get_or_init(|| {
-                Regex::new(EMAIL_STRICT_LOCAL_PATTERN)
-                    .expect("the strict email local-part pattern must be valid")
-            })
-            .is_match(local);
-
-        local_is_valid && is_strict_email_domain(domain)
+        is_strict_email_local(local) && is_strict_email_domain(domain)
     }
 
     /// 校验字符串是否符合中国大陆手机号码格式。
@@ -105,12 +93,11 @@ impl RegUtils {
     /// assert!(!RegUtils::is_phone_cn("1381234567"));
     /// ```
     pub fn is_phone_cn(value: &str) -> bool {
-        PHONE_CN_REGEX
-            .get_or_init(|| {
-                Regex::new(PHONE_CN_PATTERN)
-                    .expect("the mainland China phone pattern must be valid")
-            })
-            .is_match(value)
+        let bytes = value.as_bytes();
+        bytes.len() == 11
+            && bytes[0] == b'1'
+            && matches!(bytes[1], b'3'..=b'9')
+            && bytes[2..].iter().all(u8::is_ascii_digit)
     }
 
     /// 校验字符串是否为有效的国际手机号码。
@@ -157,6 +144,57 @@ impl RegUtils {
             && number.number_type(&DATABASE) == Type::Mobile
             && number.to_string() == value
     }
+}
+
+/// 校验严格邮箱 local-part 是否符合 `dot-atom` 字节规则。
+fn is_strict_email_local(local: &str) -> bool {
+    let bytes = local.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+
+    // 要求首尾及 `.` 两侧均为合法 atom 字节，拒绝前导、末尾或连续 `.`。
+    let mut expect_atom = true;
+    for &byte in bytes {
+        if byte == b'.' {
+            if expect_atom {
+                return false;
+            }
+            expect_atom = true;
+        } else if is_strict_email_local_atom_byte(byte) {
+            expect_atom = false;
+        } else {
+            return false;
+        }
+    }
+
+    !expect_atom
+}
+
+/// 判断字节是否属于严格邮箱 local-part 允许的 `atext` 字符集。
+const fn is_strict_email_local_atom_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'/'
+                | b'='
+                | b'?'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'{'
+                | b'|'
+                | b'}'
+                | b'~'
+        )
 }
 
 fn is_strict_email_domain(value: &str) -> bool {
@@ -330,6 +368,44 @@ mod tests {
             assert!(
                 !RegUtils::is_phone_cn(value),
                 "expected an invalid mainland China mobile number: {value}"
+            );
+        }
+        assert!(!RegUtils::is_phone_cn("13812345678\n"));
+        assert!(!RegUtils::is_phone_cn(""));
+    }
+
+    #[test]
+    fn strict_email_local_bytes_match_dot_atom_specification() {
+        for byte in 0u8..=127 {
+            let ch = byte as char;
+            let addr = format!("a{ch}b@example.com");
+            let expected = ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch,
+                    '!' | '#'
+                        | '$'
+                        | '%'
+                        | '&'
+                        | '\''
+                        | '*'
+                        | '+'
+                        | '-'
+                        | '/'
+                        | '='
+                        | '?'
+                        | '^'
+                        | '_'
+                        | '`'
+                        | '{'
+                        | '|'
+                        | '}'
+                        | '~'
+                        | '.'
+                );
+            assert_eq!(
+                RegUtils::is_email_strict(&addr),
+                expected,
+                "mismatch for ASCII byte {byte:#x} ({ch:?})"
             );
         }
     }

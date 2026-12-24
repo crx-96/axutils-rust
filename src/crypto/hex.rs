@@ -2,8 +2,36 @@
 
 use crate::crypto::CryptoError;
 
+/// 小写十六进制字符表。
 const LOWER: &[u8; 16] = b"0123456789abcdef";
+/// 大写十六进制字符表。
 const UPPER: &[u8; 16] = b"0123456789ABCDEF";
+/// 非法十六进制字节在解码查找表中的哨兵值。
+const INVALID_NIBBLE: u8 = 0xFF;
+
+/// 编译期生成的 256 字节单遍十六进制解码查找表；非法字符映射为 `INVALID_NIBBLE`。
+const HEX_DECODE_LUT: [u8; 256] = build_decode_lut();
+
+/// 在编译期构造 256 项十六进制解码 LUT，支持大小写 ASCII 十六进制字符。
+const fn build_decode_lut() -> [u8; 256] {
+    let mut lut = [INVALID_NIBBLE; 256];
+    let mut b = b'0';
+    while b <= b'9' {
+        lut[b as usize] = b - b'0';
+        b += 1;
+    }
+    let mut b = b'a';
+    while b <= b'f' {
+        lut[b as usize] = b - b'a' + 10;
+        b += 1;
+    }
+    let mut b = b'A';
+    while b <= b'F' {
+        lut[b as usize] = b - b'A' + 10;
+        b += 1;
+    }
+    lut
+}
 
 /// 使用给定 ASCII 映射表将原始字节直接编码到 `String`，避免二次 UTF-8 验证扫描。
 fn encode(input: &[u8], table: &[u8; 16]) -> Result<String, CryptoError> {
@@ -25,14 +53,17 @@ fn encode(input: &[u8], table: &[u8; 16]) -> Result<String, CryptoError> {
     Ok(out)
 }
 
+/// 将字节切片编码为小写十六进制字符串。
 pub(crate) fn encode_lower(input: &[u8]) -> Result<String, CryptoError> {
     encode(input, LOWER)
 }
 
+/// 将字节切片编码为大写十六进制字符串。
 pub(crate) fn encode_upper(input: &[u8]) -> Result<String, CryptoError> {
     encode(input, UPPER)
 }
 
+/// 将固定 16 字节摘要编码为 32 字符小写十六进制字符串。
 #[cfg(feature = "md5")]
 pub(crate) fn encode_lower_fixed(input: &[u8; 16]) -> String {
     let mut out = String::with_capacity(32);
@@ -43,6 +74,7 @@ pub(crate) fn encode_lower_fixed(input: &[u8; 16]) -> String {
     out
 }
 
+/// 单遍使用 256B 查找表校验并解码十六进制字符串，保持奇偶校验优先与首个非法位置语义。
 pub(crate) fn decode(input: &str) -> Result<Vec<u8>, CryptoError> {
     let bytes = input.as_bytes();
     if !bytes.len().is_multiple_of(2) {
@@ -50,31 +82,25 @@ pub(crate) fn decode(input: &str) -> Result<Vec<u8>, CryptoError> {
             length: bytes.len(),
         });
     }
-    for (position, &b) in bytes.iter().enumerate() {
-        if !b.is_ascii_hexdigit() {
-            return Err(CryptoError::InvalidHex { position });
-        }
-    }
     let mut out = Vec::new();
     out.try_reserve_exact(bytes.len() / 2)
         .map_err(|_| CryptoError::OutputTooLarge {
             operation: "hex_decode",
         })?;
-    for chunk in bytes.as_chunks::<2>().0 {
-        let hi = hex_value(chunk[0]);
-        let lo = hex_value(chunk[1]);
+    for (pair_index, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let hi = HEX_DECODE_LUT[chunk[0] as usize];
+        let lo = HEX_DECODE_LUT[chunk[1] as usize];
+        if (hi | lo) & 0xF0 != 0 {
+            let position = if hi == INVALID_NIBBLE {
+                pair_index * 2
+            } else {
+                pair_index * 2 + 1
+            };
+            return Err(CryptoError::InvalidHex { position });
+        }
         out.push((hi << 4) | lo);
     }
     Ok(out)
-}
-
-fn hex_value(b: u8) -> u8 {
-    match b {
-        b'0'..=b'9' => b - b'0',
-        b'a'..=b'f' => b - b'a' + 10,
-        b'A'..=b'F' => b - b'A' + 10,
-        _ => unreachable!("validated as ASCII hex digit before calling hex_value"),
-    }
 }
 
 #[cfg(test)]
@@ -108,6 +134,14 @@ mod tests {
         assert_eq!(
             hex_codec::decode("zz").unwrap_err(),
             CryptoError::InvalidHex { position: 0 }
+        );
+        assert_eq!(
+            hex_codec::decode("0g").unwrap_err(),
+            CryptoError::InvalidHex { position: 1 }
+        );
+        assert_eq!(
+            hex_codec::decode("00ff!0").unwrap_err(),
+            CryptoError::InvalidHex { position: 4 }
         );
     }
 

@@ -52,14 +52,14 @@ impl HttpClient {
         {
             return None;
         }
-        Some(Arc::new(RequestKey {
-            method: prepared.method.clone(),
-            url: prepared.url.as_str().to_owned(),
-            headers: prepared.headers.entries().to_vec(),
-            body: prepared.body.clone(),
-            retry_policy: prepared.retry_policy.clone(),
-            deduplication_policy: prepared.deduplication_policy.clone(),
-        }))
+        Some(Arc::new(RequestKey::new(
+            prepared.method.clone(),
+            prepared.url.as_str().to_owned(),
+            Arc::clone(&prepared.headers),
+            prepared.body.clone(),
+            prepared.retry_policy.clone(),
+            prepared.deduplication_policy.clone(),
+        )))
     }
 
     /// 发布同步 leader 的结果，并在满足策略时写入完成缓存。
@@ -71,21 +71,24 @@ impl HttpClient {
         result: &Result<HttpResponse, HttpError>,
     ) {
         // 同一状态锁下完成缓存写入和在途删除，使新请求不会落在两个状态之间。
-        let mut state = recover_lock(&self.sync_state);
-        if prepared.deduplication_policy.cache_enabled()
-            && let Ok(response) = result
-            && cache_eligible(prepared, response)
         {
-            state.cache.insert(
-                Arc::clone(key),
-                response.clone(),
-                Instant::now() + prepared.deduplication_policy.ttl(),
-                prepared.deduplication_policy.max_completed_entries(),
-                prepared.deduplication_policy.max_cached_body_bytes(),
-            );
+            let mut state = recover_lock(&self.sync_state);
+            if prepared.deduplication_policy.cache_enabled()
+                && let Ok(response) = result
+                && cache_eligible(prepared, response)
+            {
+                state.cache.insert(
+                    Arc::clone(key),
+                    response.clone(),
+                    Instant::now() + prepared.deduplication_policy.ttl(),
+                    prepared.deduplication_policy.max_completed_entries(),
+                    prepared.deduplication_policy.max_cached_body_bytes(),
+                );
+            }
+            // 失败也必须撤销占位，释放键供后续新请求进入。
+            state.in_flight.remove(key);
         }
-        // 失败也必须撤销占位并发布结果，让 follower 获得同一稳定错误。
-        state.in_flight.remove(key);
+        // 在外层状态锁释放后再发布结果并唤醒既有 follower，避免持外锁竞争完成槽锁与条件变量。
         flight.publish(result.clone());
     }
 
@@ -98,22 +101,25 @@ impl HttpClient {
         prepared: &PreparedRequest,
         result: &Result<HttpResponse, HttpError>,
     ) {
-        // 异步网络阶段不持锁；只有发布时短暂同步修改索引、缓存和完成槽。
-        let mut state = recover_lock(&self.async_state);
-        if prepared.deduplication_policy.cache_enabled()
-            && let Ok(response) = result
-            && cache_eligible(prepared, response)
+        // 异步网络阶段不持锁；先在短临界区内原子完成缓存写入与在途删除。
         {
-            state.cache.insert(
-                Arc::clone(key),
-                response.clone(),
-                Instant::now() + prepared.deduplication_policy.ttl(),
-                prepared.deduplication_policy.max_completed_entries(),
-                prepared.deduplication_policy.max_cached_body_bytes(),
-            );
+            let mut state = recover_lock(&self.async_state);
+            if prepared.deduplication_policy.cache_enabled()
+                && let Ok(response) = result
+                && cache_eligible(prepared, response)
+            {
+                state.cache.insert(
+                    Arc::clone(key),
+                    response.clone(),
+                    Instant::now() + prepared.deduplication_policy.ttl(),
+                    prepared.deduplication_policy.max_completed_entries(),
+                    prepared.deduplication_policy.max_cached_body_bytes(),
+                );
+            }
+            // 取消或网络失败同样撤销在途键，不缓存错误结果。
+            state.in_flight.remove(key);
         }
-        // 取消或网络失败同样释放键并唤醒 follower，不缓存错误结果。
-        state.in_flight.remove(key);
+        // 释放外层状态锁后唤醒已持有 Arc<AsyncFlight> 的既有 follower。
         flight.publish(result.clone());
     }
 }
@@ -286,4 +292,136 @@ pub(super) fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::recover_lock;
+    use crate::http::coalesce::{DispatchRole, SyncFlight};
+    use crate::http::{
+        DeduplicationPolicy, HttpClient, HttpConfig, HttpHeaders, HttpMethod, HttpRequest,
+        HttpResponse,
+    };
+
+    #[test]
+    fn unlock_before_publish_preserves_cache_hit_and_single_in_flight_invariant() {
+        // 1. 启用完成缓存时：解锁与 publish 间隙到达的新请求应命中已写入缓存，旧 follower 仍获结果。
+        let cache_policy =
+            DeduplicationPolicy::with_completed_ttl(Duration::from_secs(30), 4, 8, 1024)
+                .expect("cache policy");
+        let client = HttpClient::new(
+            HttpConfig::builder()
+                .deduplication_policy(cache_policy)
+                .build()
+                .expect("config"),
+        )
+        .expect("client");
+        let prepared = client
+            .prepare(HttpRequest::new(HttpMethod::Get, "https://example.invalid/gap").expect("req"))
+            .expect("prepared");
+        let key = client.coalesce_key(&prepared).expect("key");
+        let old_flight = match recover_lock(&client.sync_state).select_role(
+            &key,
+            &prepared.deduplication_policy,
+            SyncFlight::new,
+        ) {
+            DispatchRole::Leader(flight) => flight,
+            _ => panic!("first caller must be leader"),
+        };
+        let follower_flight = match recover_lock(&client.sync_state).select_role(
+            &key,
+            &prepared.deduplication_policy,
+            SyncFlight::new,
+        ) {
+            DispatchRole::Follower(flight) => flight,
+            _ => panic!("second caller must be follower"),
+        };
+
+        let follower = thread::spawn(move || {
+            follower_flight
+                .wait(Instant::now() + Duration::from_secs(2))
+                .expect("follower response")
+        });
+
+        let response = HttpResponse::new(200, HttpHeaders::new(), b"cached-ok".to_vec(), 1);
+        // 模拟解锁后、publish 前并发新请求落入间隙：外锁释放后缓存已就绪且旧在途已清。
+        {
+            let mut state = recover_lock(&client.sync_state);
+            state.cache.insert(
+                Arc::clone(&key),
+                response.clone(),
+                Instant::now() + Duration::from_secs(30),
+                8,
+                1024,
+            );
+            state.in_flight.remove(&key);
+        }
+        let gap_role = recover_lock(&client.sync_state).select_role(
+            &key,
+            &prepared.deduplication_policy,
+            SyncFlight::new,
+        );
+        match gap_role {
+            DispatchRole::Cached(cached) => assert_eq!(cached.body(), b"cached-ok"),
+            _ => panic!("new request in unlock-before-publish gap should hit completed cache"),
+        }
+        old_flight.publish(Ok(response));
+        assert_eq!(follower.join().expect("follower").body(), b"cached-ok");
+
+        // 2. 非缓存模式：外锁释放后原 leader 已移出 in_flight，新请求成为唯一新 leader，
+        //    不会产生双在途占位，既有 follower 经旧 Arc<SyncFlight> 仍收到单次发布。
+        let inflight_only = DeduplicationPolicy::in_flight(4).expect("in-flight policy");
+        let client2 = HttpClient::new(
+            HttpConfig::builder()
+                .deduplication_policy(inflight_only)
+                .build()
+                .expect("config"),
+        )
+        .expect("client2");
+        let prepared2 = client2
+            .prepare(
+                HttpRequest::new(HttpMethod::Get, "https://example.invalid/gap-nc").expect("req"),
+            )
+            .expect("prepared2");
+        let key2 = client2.coalesce_key(&prepared2).expect("key2");
+        let old_flight2 = match recover_lock(&client2.sync_state).select_role(
+            &key2,
+            &prepared2.deduplication_policy,
+            SyncFlight::new,
+        ) {
+            DispatchRole::Leader(flight) => flight,
+            _ => panic!("leader expected"),
+        };
+        let follower_flight2 = Arc::clone(&old_flight2);
+        let follower2 = thread::spawn(move || {
+            follower_flight2
+                .wait(Instant::now() + Duration::from_secs(2))
+                .expect("follower2 response")
+        });
+
+        client2.finish_sync(
+            &key2,
+            &old_flight2,
+            &prepared2,
+            &Ok(HttpResponse::new(
+                200,
+                HttpHeaders::new(),
+                b"old-ok".to_vec(),
+                1,
+            )),
+        );
+        assert_eq!(follower2.join().expect("follower2").body(), b"old-ok");
+        assert!(recover_lock(&client2.sync_state).in_flight.is_empty());
+        let next_role = recover_lock(&client2.sync_state).select_role(
+            &key2,
+            &prepared2.deduplication_policy,
+            SyncFlight::new,
+        );
+        assert!(matches!(next_role, DispatchRole::Leader(_)));
+        assert_eq!(recover_lock(&client2.sync_state).in_flight.len(), 1);
+    }
 }

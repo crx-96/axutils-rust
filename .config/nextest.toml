@@ -1,0 +1,14 @@
+# cargo-nextest 配置：仅用于常规单元与集成测试，不运行离线矩阵、文档示例 harness 与 live 测试。
+
+[profile.default]
+default-filter = "not binary(feature_matrix) and not binary(docs_examples)"
+slow-timeout = { period = "30s", terminate-after = 4 }
+fail-fast = false
+status-level = "pass"
+final-status-level = "flaky"
+
+[profile.ci]
+default-filter = "not binary(feature_matrix) and not binary(docs_examples)"
+slow-timeout = { period = "60s", terminate-after = 4 }
+fail-fast = false
+failure-output = "immediate-final"

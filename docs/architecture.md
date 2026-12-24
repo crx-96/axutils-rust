@@ -34,15 +34,16 @@ src/
     <capability>.rs           具体职责；增长后配同名子目录
     <capability>/             按协议、算法、同步/异步等职责展开
   utils/
-    mod.rs                    工具公共入口及 feature gate
-    <domain>_utils.rs         已有领域工具的重导出叶
-    <tool>_utils.rs            独立无状态工具及必要的私有子模块
+    mod.rs                    工具公共入口、feature gate 与领域 *Utils 重导出
+    <tool>_utils.rs           独立无状态工具及必要的私有子模块
   telemetry/                  私有、按领域划分的 tracing 事件适配
 tests/
   <domain>.rs                 按领域组织的集成测试 target
   <domain>/                  该 target 专用的用例与辅助模块
   support/                   多个 target 共用的测试支撑
   fixtures/                  静态样本与独立下游编译 crate
+benches/
+  <domain>.rs                 按领域物理隔离的 criterion 性能基准 target
 docs/
   architecture.md             本基线
   module-map.md              当前能力映射
@@ -66,15 +67,19 @@ config/                      被忽略的本地测试配置
 领域实现 ──→ telemetry::<domain> ──→ tracing 事件
 ```
 
-- `utils/mod.rs` 统一重导出。已有领域的 `*_utils.rs` 叶只聚合入口，实现留在领域内部；
-  `FormatUtils`、`PathUtils`、`RandomUtils`、`RegUtils` 等独立无状态工具可在 `utils` 内实现。
+- `utils/mod.rs` 直接重导出各领域内部的 `global`/`facade` 工具入口，不再保留私有 `*_utils.rs` 转发壳；
+  `FormatUtils`、`PathUtils`、`RandomUtils`、`RegUtils` 等独立无状态工具保留在 `utils` 内实现。
   新工具若引入 client、领域模型、配置生命周期或多后端 I/O，应建立领域模块，避免把业务堆入工具叶。
 - `global.rs` 管理全局实例，`facade.rs` 提供无状态便利操作；两者按实际职责择需使用。
   现有 Crypto/Logging 的 `facade.rs` 同时承担其专属初始化入口，可沿用；增加独立职责时再拆分。
   工具类型可以定义在领域私有模块中，但只通过 `utils` 暴露；领域业务实现不反向调用 `utils`。
+- 领域按能力分层组织：Core（默认零依赖：`concurrency`/`convert`/`crypto` 基础/`fs` 同步/`time` 基础/`tree`/`utils` 独立实现）、Primitives（可选纯计算/编码/校验）、Config & Logging、External Services（`http`/`email`/`jwt`/`redis`/`sqlx`）、Runtime & Server（`tokio`/`task-group`/`scheduler`/`axum`）及 Thin Facade & Telemetry（`utils/mod.rs`、`telemetry/`）。
 - 领域间复用应有明确语义，通过领域入口或范围受限的内部接口完成，不经全局 façade 获取依赖，
-  不导入其他领域的 transport/backend 私有细节。没有实际共同语义时保留局部实现，避免新增
-  含混的 `common`、`helpers` 或 `manager` 集合；共同抽象在拥有其语义的模块维护。
+  不导入其他领域的 transport/backend 私有细节。当前允许两条受控跨领域例外：① 显式依赖 `tokio`
+  的异步能力（如 `redis::invalidation`、`sqlx`、`scheduler`）可通过 `crate::tokio` 受控 `pub(crate)`
+  内部接口调用运行时能力，而不经 `TokioUtils` façade；② `telemetry` 只读引用各领域结果、错误与统计
+  getter 生成脱敏事件。没有实际共同语义时保留局部实现，避免新增含混的 `common`、`helpers` 或
+  `manager` 集合；共同抽象在拥有其语义的模块维护。
 - `telemetry` 仅在 `tracing` 下编译。它可以读取领域结果、错误和统计 getter 来生成脱敏事件；
   这是类型引用，不代表允许反向触发领域 I/O、初始化、重试或改变业务结果。领域无需启用
   `logging` 即可发出事件，事件适配不安装 subscriber、不获取全局 client。

@@ -27,3 +27,7 @@ Cargo.lock
 # Local SMTP integration-test credentials
 /config/
 /.omo/
+
+# Coverage temporary artifacts
+*.profraw
+lcov.info

@@ -10,7 +10,7 @@ use ::tokio::{task, time::Instant};
 
 #[cfg(feature = "tracing")]
 use crate::telemetry::redis_invalidation as invalidation_trace;
-use crate::tokio::{TokioTaskGuard, facade::TokioUtils};
+use crate::tokio::{self as tokio_runtime, TokioTaskGuard};
 
 use super::{RedisClient, RedisError};
 
@@ -190,7 +190,7 @@ impl RedisInvalidationQueue {
         if has_pending {
             // 不持条目锁创建任务；结束的守卫替换时无需等待旧任务结果。
             if worker.as_ref().is_none_or(TokioTaskGuard::is_finished) {
-                match TokioUtils::spawn(Self::run(
+                match tokio_runtime::spawn_in_current(Self::run(
                     Arc::clone(&self.pending),
                     self.client.clone(),
                     Arc::clone(&self.config),
@@ -225,7 +225,7 @@ impl RedisInvalidationQueue {
             if batch.is_empty() {
                 // 仅空批次使用等待期限。新的投递可提前唤醒，映射为空时只等待通知。
                 if let Some(due) = wake_at {
-                    let _ = TokioUtils::timeout(
+                    let _ = tokio_runtime::await_with_timeout(
                         due.saturating_duration_since(Instant::now()),
                         pending.ready.notified(),
                     )
@@ -241,7 +241,7 @@ impl RedisInvalidationQueue {
                     field: "io_timeout",
                 })
             } else {
-                match TokioUtils::timeout(
+                match tokio_runtime::await_with_timeout(
                     config.io_timeout,
                     client.delete_many_async(batch.iter().map(|(key, _)| key)),
                 )

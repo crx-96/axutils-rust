@@ -60,20 +60,26 @@ impl fmt::Debug for TokioError {
     }
 }
 impl fmt::Display for TokioError {
+    /// 以稳定、脱敏的英文短语输出错误原因，不暴露底层 I/O 或任务 panic 原始消息。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidConfig { field } => write!(f, "Tokio 配置无效：{field}"),
-            Self::RuntimeRequired => f.write_str("当前线程不在 Tokio runtime context 中"),
-            Self::NestedRuntime => {
-                f.write_str("不能在现有 Tokio runtime context 内创建或运行另一 runtime")
+            Self::InvalidConfig { field } => write!(f, "invalid Tokio configuration: {field}"),
+            Self::RuntimeRequired => {
+                f.write_str("current thread is not in a Tokio runtime context")
             }
-            Self::RuntimeBuild(_) => f.write_str("Tokio runtime 构建失败"),
-            Self::Join(_) => f.write_str("Tokio 任务 join 失败"),
-            Self::Timeout => f.write_str("操作超过时间预算"),
-            Self::Signal(_) => f.write_str("操作系统关闭信号处理失败"),
-            Self::TaskGroupClosed => f.write_str("Tokio 任务组已经关闭"),
+            Self::NestedRuntime => f.write_str(
+                "cannot create or run another Tokio runtime inside an existing runtime context",
+            ),
+            Self::RuntimeBuild(_) => f.write_str("failed to build Tokio runtime"),
+            Self::Join(_) => f.write_str("Tokio task join failed"),
+            Self::Timeout => f.write_str("operation timed out"),
+            Self::Signal(_) => f.write_str("OS shutdown signal handling failed"),
+            Self::TaskGroupClosed => f.write_str("Tokio task group is already closed"),
             Self::TaskGroupShutdownTimeout { remaining_tasks } => {
-                write!(f, "Tokio 任务组关闭超时，剩余任务：{remaining_tasks}")
+                write!(
+                    f,
+                    "Tokio task group shutdown timed out with {remaining_tasks} remaining tasks"
+                )
             }
         }
     }

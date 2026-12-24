@@ -138,6 +138,9 @@ pub(crate) fn copy_file(source: &Path, destination: &Path) -> Result<u64, FsErro
         .map_err(|error| pair_io_error(OP_COPY_FILE, source, destination, &error))
 }
 
+/// 单次文件读取初始预分配上限（1 MiB），防止恶意或虚拟文件超大元数据触发过度预分配。
+const MAX_INITIAL_READ_CAPACITY: usize = 1024 * 1024;
+
 /// 按上限加一字节读取，超过预算时失败并保留调用入口的操作分类。
 fn read_bytes_with_operation(
     path: &Path,
@@ -147,7 +150,13 @@ fn read_bytes_with_operation(
     // 预算先验校验；额外一字节用于区分恰好达到上限和真正超限。
     let budget = read_budget(max_bytes)?;
     let mut file = File::open(path).map_err(|error| io_error(operation, path, &error))?;
-    let mut buffer = Vec::new();
+    // 参考文件元数据做有界预分配，减少常规文件的多次扩容；查询失败则回退零预分配。
+    let initial_capacity = file
+        .metadata()
+        .ok()
+        .and_then(|meta| usize::try_from(meta.len()).ok())
+        .map_or(0, |len| len.min(max_bytes).min(MAX_INITIAL_READ_CAPACITY));
+    let mut buffer = Vec::with_capacity(initial_capacity);
     Read::by_ref(&mut file)
         .take(budget)
         .read_to_end(&mut buffer)

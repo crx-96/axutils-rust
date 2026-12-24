@@ -1,8 +1,8 @@
-//! `ConvertUtils` 静态工具类的兼容性导出。
+//! `ConvertUtils` 无状态工具入口定义。
 //!
-//! 与 `ConfigUtils` 一样，`ConvertUtils` 的面向调用方工具类位于 `src/utils/`，不保存全局
-//! 可变状态，也不需要实例化。整数、浮点和 UUID 的后端实现分别位于
-//! [`crate::convert`] 子模块；本文件只维护 `utils` 命名空间下的工具类公共入口。
+//! 与 `ConfigUtils` 一样，`ConvertUtils` 不保存全局可变状态，也不需要实例化。
+//! 整数、浮点和 UUID 的后端实现分别位于 [`crate::convert`] 子模块；本文件定义
+//! `ConvertUtils`，并由 [`crate::utils`] 统一重导出为公共工具入口 `axutils::utils::ConvertUtils`。
 
 /// 提供整数、浮点数和 UUID 转换入口的无状态工具类。
 ///

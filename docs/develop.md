@@ -66,9 +66,14 @@ Windows 或精简本机环境若缺少 `cmake`、`nasm`、`clang`、`perl` 等�
 # 完整非 live CI 验证（依次执行 quality + test + matrix + docs）
 .\scripts\docker-verify.ps1 ci
 
-# 局部矩阵、单文档示例、规范补充检查与发布前检查
+# 局部矩阵、单文档示例、规范补充检查、基准、覆盖率、合规门禁与发布前检查
 .\scripts\docker-verify.ps1 matrix common_capability_matrix
 .\scripts\docker-verify.ps1 docs-examples docs/examples/http.md
+.\scripts\docker-verify.ps1 nextest
+.\scripts\docker-verify.ps1 coverage
+.\scripts\docker-verify.ps1 bench --all-features --bench core_text
+.\scripts\docker-verify.ps1 policy
+.\scripts\docker-verify.ps1 policy --offline
 .\scripts\docker-verify.ps1 rustdoc-lint
 .\scripts\docker-verify.ps1 package
 
@@ -96,17 +101,21 @@ Windows 或精简本机环境若缺少 `cmake`、`nasm`、`clang`、`perl` 等�
 
 | 任务 | 环境与范围 |
 | --- | --- |
-| Format and Clippy | Linux / stable；格式检查，无默认及全部 feature 的所有目标 Clippy，警告视为失败 |
-| Tests | Linux、Windows / stable，以及 Linux / MSRV；无默认及全部 feature 的单元、集成和 Rustdoc 测试 |
-| Feature and API matrix | Linux / stable；矩阵结构、完整 ignored feature/API/依赖隔离及 HTTP 下游压缩契约 |
-| Documentation and package | Linux / stable；两种 feature 集的 API 文档、Markdown 元数据及全部示例编译、全部 feature 的本地打包验证 |
+| Format and Clippy | Linux / stable；格式检查，无默认及全部 feature 的所有目标 Clippy（`-D warnings`），以及 `cargo check --benches --all-features` |
+| Tests | Linux、Windows / stable，以及 Linux / MSRV；无默认及全部 feature 的单元、集成和 Rustdoc 测试（`TEST_THREADS` 与 `CARGO_BUILD_JOBS` 解耦；stable Linux 额外运行 `http`/`sqlx-sqlite`/`redis-invalidation` 最小单域回归） |
+| Feature matrix (`shard-1`..`shard-3`) | Linux / stable；根 manifest 全 feature 完整性结构测试 + 17 个共享缓存组拆分为 3 个并行 shard（各 shard 独立缓存 key） |
+| Feature matrix (isolated removed-provider) | Linux / stable；独立调度第 18 组 `semantic_removed_provider_feature_matrix`（独立 `TemporaryTarget`，不混入共享缓存） |
+| Documentation | Linux / stable；两种 feature 集的 API 文档（`-D warnings -W missing_docs`）、Markdown 元数据及全部示例编译 |
+| Package verification | Linux / stable；独立并行验证 `cargo package --all-features` 本地发布包 |
+| Coverage | Linux / stable；`cargo-llvm-cov` 输出无默认与全 feature 覆盖率基线与趋势摘要及 LCOV（首轮不设强制水线） |
+| Policy | Linux / stable；`cargo-deny` 依赖合规/安全检查与 `cargo-semver-checks --baseline-rev 44f9ca8 --all-features` 公共 API 兼容门禁 |
 
 MSRV 自动读取 manifest 的 `package.rust-version`，不在工作流另存版本号。工作流复用 Cargo
 依赖和构建缓存；根 `Cargo.lock` 继续保持不提交，CI 在干净检出中按 manifest 解析依赖，不使用
 要求预先存在锁文件的 `--locked`。更新依赖或 Rust stable 后出现失败，应按实际诊断处理。
 
 Feature matrix 和 Markdown runner 会在临时 crate 中执行 `cargo --offline`，因此 CI 先执行
-`cargo fetch`，并按 HTTP 压缩、Config/JWT 两个下游 fixture 的 manifest 预取额外依赖。全量 ignored 仅针对
+`cargo fetch`，并按 HTTP 压缩、Config/JWT 及 `scheduler_abort` 三个下游 fixture 的 manifest 预取额外依赖。全量 ignored 仅针对
 `feature_matrix` 和 `docs_examples` 两个测试目标，不开启 SMTP、Redis 单机或 Cluster 的 live
 用例，也不需要 `config/` 或服务凭据。Markdown 编译通过的含义仍见下方 harness 说明。
 
@@ -187,7 +196,7 @@ cargo test --no-default-features --test feature_matrix http_downstream_compressi
 ### Redis
 
 ```bash
-cargo test --no-default-features --features redis --test redis --test redis_global --test redis_serde
+cargo test --no-default-features --features redis --test redis --test redis_global
 cargo test --no-default-features --features redis-cluster --test redis_cluster --test redis_global_cluster
 cargo test --no-default-features --features redis-async --test redis_global_async
 cargo test --no-default-features --features redis-cluster-async --test redis_global_cluster_async
@@ -197,7 +206,7 @@ cargo test --no-default-features --features redis-invalidation,tracing --test lo
 cargo test --no-default-features --test feature_matrix semantic_redis_invalidation_matrix -- --ignored --test-threads=1 --nocapture
 ```
 
-上述命令不会执行 ignored 的真实服务测试。
+原 `redis_serde` 用例已并入 `--test redis`（子模块 `serde_cases::`）；上述命令不会执行 ignored 的真实服务测试。
 
 失效队列的单元和本地 RESP 集成测试覆盖去重、容量与在途请求、数量/字节分批、超时与有限重试、再次入队、worker
 唤醒/退出、立即失败时的调度让出和拥有者释放；专用 feature 矩阵覆盖单 feature、`tracing`/异步 Cluster
@@ -207,6 +216,7 @@ cargo test --no-default-features --test feature_matrix semantic_redis_invalidati
 ### SQLx、Scheduler 与 Axum
 
 ```bash
+cargo check --no-default-features --features sqlx
 cargo check --no-default-features --features sqlx-postgres
 cargo check --no-default-features --features sqlx-mysql
 cargo test --no-default-features --features sqlx-postgres --test sqlx
@@ -216,25 +226,37 @@ cargo test --no-default-features --features sqlx-sqlite --test sqlx
 cargo test --no-default-features --features scheduler --test scheduler --test scheduler_global
 cargo test --no-default-features --test feature_matrix scheduler_abort_runtime_contract -- --ignored
 cargo test --no-default-features --features axum --test axum
+cargo test --no-default-features --features axum-tower --test axum
+cargo test --no-default-features --features axum-tower-http --test axum
 cargo test --no-default-features --features axum-governor --test axum
 ```
 
-依赖树预期：SQLx 单 driver 与另外两个 driver 隔离；`scheduler` 单 feature 提供完整调度 API。
+`axum`、`scheduler` 与 `jwt` 已试点配置单 gate `[[test]] required-features`：全量 `--no-default-features`
+会自动跳过这三个 target，单独执行 `--no-default-features --test <name>` 时须显式开启对应 `--features <name>`，
+否则 Cargo 会直接提示缺少必需 feature。依赖树预期：SQLx 单 driver 与另外两个 driver 隔离；`scheduler` 单 feature 提供完整调度 API。
 SQLx 错误分类用例不连接数据库；SQLite 的既有 client 回归使用内存数据库。
 
-### 其他领域
+### 核心纯计算、编码、时间、JWT、Email 与日志
 
 ```bash
-cargo test --no-default-features --test tree --test concurrency --test format
-cargo test --no-default-features --features secure-random --lib --test crypto
-cargo test --no-default-features --features tokio --test concurrency --test tokio
+# 核心零依赖与纯逻辑聚合 target（原 convert/format/tree/concurrency 已合并为 core）
+cargo test --no-default-features --test core
+cargo test --no-default-features --features itoa,ryu,zmij,uuid --test core --test convert_alloc
+cargo test --no-default-features --features rand,regex,phone-validation,template-strfmt,template-minijinja --lib utils
+cargo test --no-default-features --features chrono,time,jiff --lib time
+cargo test --no-default-features --features chrono,time,jiff --test time
+cargo test --no-default-features --features base64,md5,aes,encoding_rs,secure-random --lib crypto
+cargo test --no-default-features --features base64,md5,aes,encoding_rs,secure-random --test crypto --test crypto_global --test crypto_aes_alloc
+cargo test --no-default-features --features tokio --test core --test tokio
+cargo test --no-default-features --features tokio,task-group --test tokio
 cargo test --no-default-features --features jwt --test jwt --test jwt_codec --test jwt_global
 cargo test --no-default-features --features email --test email_live
-cargo test --no-default-features --features logging --test log_global --test log_conflict
-cargo test --no-default-features --features tokio,task-group --test tokio
+cargo test --no-default-features --features email-async --lib email
+cargo test --no-default-features --features tracing --lib telemetry
+cargo test --no-default-features --features logging --test log_global --test log_lifecycle --test log_conflict --test log_observability
 ```
 
-`email_live` 在该命令中只运行本地配置解析测试；网络用例保持 ignored。
+`core` 内部通过子模块 `convert::`、`format::`、`tree::`、`concurrency::` 过滤；`email_live` 在该命令中只运行本地配置解析测试，网络用例保持 ignored。
 
 ## 完整非 live 验证
 
@@ -249,15 +271,41 @@ ignored 的 feature matrix、Markdown harness 或 live 场景，不能替代下�
 
 ```bash
 cargo check --all-features
-cargo test --lib --all-features -- --test-threads=4
-cargo test --tests --all-features -- --test-threads=4
+cargo test --all-features --no-fail-fast -- --test-threads=4
 cargo clippy --all-features --all-targets -- -D warnings
-cargo doc --no-deps --all-features
+RUSTDOCFLAGS="-D warnings -W missing_docs" cargo doc --no-deps --all-features
 cargo test --doc --all-features -- --test-threads=4
 ```
 
-示例中的线程数用于缓解 Windows 并发 linker 的页面文件压力，可按资源和隔离需求调整，
-测试集合保持一致。
+若需要分开执行单元测试与特定集成测试，请使用 `--lib` 搭配具体 `--test <target>`（避免同时串联
+`--lib` 与 `--tests` 导致库内单元测试被重复执行）。构建并发由 `CARGO_BUILD_JOBS`（或 `-j`）控制，
+运行期测试并发由 `--test-threads` 控制，两者可独立调优以适配宿主机内存与链接器压力。
+
+### Nextest、覆盖率、性能基准与合规门禁
+
+- **`cargo-nextest`**（配置见 `.config/nextest.toml`）：仅用于加速常规单元与集成测试，显式排除
+  `feature_matrix` 与 `docs_examples`，不替代 `cargo test --doc`。原生 `cargo test` 始终保持可用：
+  ```bash
+  cargo nextest run --no-default-features --no-fail-fast
+  cargo nextest run --all-features --no-fail-fast
+  ```
+- **`cargo-llvm-cov`**：采集 `--no-default-features` 与 `--all-features` 常规测试覆盖率并输出排除
+  `tests/` 与 `benches/` 的趋势汇总与 LCOV（首轮用于建立基线与趋势观察，不设硬性水线）：
+  ```bash
+  .\scripts\docker-verify.ps1 coverage
+  ```
+- **`criterion` 性能基准**（`benches/{http,redis,crypto_jwt,core_text,runtime_io}.rs`）：按领域物理隔离，
+  性能优化须在隔离环境下采集优化前后中位数与分布对比，未胜过噪声或常规路径回退时撤销改动：
+  ```bash
+  cargo check --benches --all-features
+  cargo bench --all-features --bench core_text
+  ```
+- **`cargo-deny` 与 `cargo-semver-checks`**：CI 联网模式强制检查高危 advisory、许可证、来源与相对
+  `44f9ca8`（`3.2.0`）的公共 API 兼容性；离线开发可用 `--offline` 跳过联网拉取 advisory DB：
+  ```bash
+  cargo deny check
+  cargo semver-checks check-release --baseline-rev 44f9ca8 --all-features
+  ```
 
 ### Feature/API/依赖矩阵
 
@@ -278,13 +326,16 @@ cargo test --no-default-features --test feature_matrix -- --ignored --test-threa
 
 Windows x64 缺少 NASM 时，可为本次测试进程设置 `AWS_LC_SYS_PREBUILT_NASM=1`，让 AWS-LC 使用其随包提供的预编译对象。
 
-`tests/feature_matrix/` 中的 14 个语义组和 3 个下游契约 fixture 共用
-`CARGO_TARGET_TMPDIR/feature-matrix` 构建缓存。每组使用私有源码副本、manifest 和
-`Cargo.lock`，结束时清理副本，保留编译产物供后续组和后续运行复用。缓存随外层
-`--target-dir` 定位，使用相同目标目录运行 `cargo clean` 即可清理。
+`tests/feature_matrix/` 共包含 **17 组共享缓存用例**（14 个语义组 + 3 个下游契约 fixture，共用
+`CARGO_TARGET_TMPDIR/feature-matrix` 与 `tests/support/lockfile_cache.rs` 原子 `Cargo.lock` 缓存）
+以及 **第 18 组独立负例** `semantic_removed_provider_feature_matrix`（使用独立 `TemporaryTarget`，在 CI 中
+单独调度，不混入共享缓存 shard）。fixture 刻意保留 `edition = "2021"` 以持续验证 Rust 2021 下游消费者对
+Edition 2024 `axutils` 的兼容性。每组使用私有源码副本、manifest 和锁文件，结束时清理副本，保留编译产物供后续
+复用；缓存随外层 `--target-dir` 定位，运行 `cargo clean` 即可清理。
 
-相同 feature/edge/invert 的 `cargo tree` 查询在本次运行中复用结果。负向 API 用例逐项检查
-编译器诊断，已移除的 provider feature 则核对 Cargo 解析错误中的完整 feature 名称。
+相同 feature/edge/invert 的 `cargo tree` 查询在本次运行中复用结果，并接入原子 `Cargo.lock` 缓存播种。
+非 ignored 结构测试包含根 `Cargo.toml` 全 feature 完整性校验，确保每个非 default feature 均有矩阵覆盖。
+负向 API 用例逐项检查编译器诊断，已移除的 provider feature 则核对 Cargo 解析错误中的完整 feature 名称。
 覆盖范围包括：
 
 - 默认正常依赖为空；
@@ -296,7 +347,7 @@ Windows x64 缺少 NASM 时，可为本次测试进程设置 `AWS_LC_SYS_PREBUIL
 - Scheduler 单 feature；
 - canonical path 正向和旧根/公开叶路径负向；
 - provider-only feature 与 allocator feature 已删除；
-- 时间无后缀 API 已删除。
+- 日期格式化无后缀 API 已删除（保留的旧 `timestamp*` 已标记 `#[deprecated]`）。
 
 仅验证本批通用能力的正负 API 与默认/安全随机生产依赖边界：
 

@@ -30,8 +30,9 @@
 - 公共错误保留可供调用方分支处理的分类，沿用各领域的类型化错误；第三方错误的 `Display`、
   `Debug` 和 `source()` 同样属于脱敏边界。允许忽略清理错误的路径说明可观察结果与恢复方式。
 - 公共兼容性核对覆盖路径和签名之外的 enum 穷尽匹配、公开字段、trait bounds、`Send`/`Sync`、
-  默认值、错误分类及 feature 可用性。只有需要封装不变量或预留扩展时才选用私有字段、builder
-  或 `#[non_exhaustive]`，不为统一风格改写现有类型。
+  `Debug`（脱敏且不滥加泛型 bounds）、默认值、错误分类及 feature 可用性；辅以 `cargo-semver-checks`
+  与 `cargo-deny` 守住公共 API 兼容与依赖安全基线。只有需要封装不变量或预留扩展时才选用私有字段、
+  builder 或 `#[non_exhaustive]`，不为统一风格改写现有类型。
 
 ## Feature 与依赖
 

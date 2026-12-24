@@ -65,27 +65,41 @@ impl HttpHeaders {
         name: impl AsRef<[u8]>,
         value: impl AsRef<[u8]>,
     ) -> Result<(), HttpError> {
-        // 先校验名称与值，再以只读遍历核算移除同名旧项后的预算，失败时不改动原集合。
+        // 先校验名称与值，再单遍统计待移除旧项并在原地或无匹配快路径完成更新，失败时不改动原集合。
         let normalized = validate_name(name.as_ref())?;
         let value = validate_value(value.as_ref())?;
-        let mut remaining_entries = 0usize;
-        let mut remaining_bytes = 0usize;
-        for entry in &self.entries {
-            if entry.name != normalized {
-                remaining_entries += 1;
-                remaining_bytes += entry.name.len() + entry.value.len();
+        let mut removed_entries = 0usize;
+        let mut removed_bytes = 0usize;
+        let mut first_match = None;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if entry.name == normalized {
+                if first_match.is_none() {
+                    first_match = Some(index);
+                }
+                removed_entries += 1;
+                removed_bytes += entry.name.len() + entry.value.len();
             }
         }
+        let remaining_entries = self.entries.len() - removed_entries;
+        let remaining_bytes = self.total_bytes - removed_bytes;
+        let added_bytes = normalized.len() + value.len();
         if remaining_entries >= MAX_HEADER_ENTRIES
-            || remaining_bytes
-                .saturating_add(normalized.len())
-                .saturating_add(value.len())
-                > MAX_HEADER_BYTES
+            || remaining_bytes.saturating_add(added_bytes) > MAX_HEADER_BYTES
         {
             return Err(HttpError::HeaderLimitExceeded);
         }
-        self.entries.retain(|entry| entry.name != normalized);
-        self.total_bytes = remaining_bytes + normalized.len() + value.len();
+        match removed_entries {
+            0 => {}
+            1 => {
+                if let Some(index) = first_match {
+                    self.entries.remove(index);
+                }
+            }
+            _ => {
+                self.entries.retain(|entry| entry.name != normalized);
+            }
+        }
+        self.total_bytes = remaining_bytes + added_bytes;
         self.entries.push(HeaderEntry {
             name: normalized,
             value,
@@ -172,6 +186,11 @@ impl HttpHeaders {
         request: Self,
         strip_sensitive_defaults: bool,
     ) -> Result<Self, HttpError> {
+        if defaults.is_empty() {
+            // 无默认头时只需零分配确认请求内无重复敏感头（防止复用的响应头绕过检查），直接移交所有权。
+            request.ensure_unique_sensitive_headers()?;
+            return Ok(request);
+        }
         // 先排除跨源敏感默认项与被请求覆盖的普通默认项，避免先构造中间过滤副本。
         let mut merged = Self::with_capacity(defaults.len() + request.len());
         for entry in &defaults.entries {
@@ -191,6 +210,24 @@ impl HttpHeaders {
             merged.push_request_entry(entry.name, entry.value)?;
         }
         Ok(merged)
+    }
+
+    /// 零分配确认集合中不存在重复的敏感请求头，防止将多值响应头直接复用于请求。
+    fn ensure_unique_sensitive_headers(&self) -> Result<(), HttpError> {
+        let (mut auth, mut cookie, mut set_cookie) = (false, false, false);
+        for entry in &self.entries {
+            let seen = match entry.name.as_str() {
+                "authorization" => &mut auth,
+                "cookie" => &mut cookie,
+                "set-cookie" => &mut set_cookie,
+                _ => continue,
+            };
+            if *seen {
+                return Err(HttpError::DuplicateSensitiveHeader);
+            }
+            *seen = true;
+        }
+        Ok(())
     }
 
     /// 测试辅助入口：按同源语义合并借用的默认与请求 header。
@@ -247,16 +284,20 @@ pub(super) fn is_sensitive_name(name: &str) -> bool {
     matches!(name, "authorization" | "cookie" | "set-cookie")
 }
 
-/// 校验 ASCII token 和长度，返回用于不区分大小写比较的小写名称。
+/// 单遍校验 ASCII token 并转为小写名称，避免二次扫描与重复 UTF-8 校验。
 fn validate_name(name: &[u8]) -> Result<String, HttpError> {
-    // token 校验同时保证 ASCII，因此下面的 UTF-8 转换具有已验证的不变量。
-    if name.is_empty()
-        || name.len() > MAX_HEADER_NAME_BYTES
-        || !name.iter().copied().all(is_token_byte)
-    {
+    if name.is_empty() || name.len() > MAX_HEADER_NAME_BYTES {
         return Err(HttpError::InvalidHeaderName);
     }
-    Ok(String::from_utf8(name.to_ascii_lowercase()).expect("HTTP token is ASCII"))
+    let mut normalized = String::with_capacity(name.len());
+    for &byte in name {
+        if !is_token_byte(byte) {
+            return Err(HttpError::InvalidHeaderName);
+        }
+        // is_token_byte 已保证字节属于 ASCII 子集，按 char 写入单字节 UTF-8 无额外校验开销。
+        normalized.push(byte.to_ascii_lowercase() as char);
+    }
+    Ok(normalized)
 }
 
 /// 限制 header 值大小并拒绝控制字符，保留合法的非 UTF-8 扩展字节。
@@ -273,8 +314,8 @@ fn validate_value(value: &[u8]) -> Result<Vec<u8>, HttpError> {
     Ok(value.to_vec())
 }
 
-/// 判断一个字节是否属于 HTTP 名称 token 的 ASCII 字符集合。
-fn is_token_byte(byte: u8) -> bool {
+/// 判断一个字节是否属于 HTTP token 的 ASCII 字符集合（header 名称与方法 token 共用）。
+pub(super) fn is_token_byte(byte: u8) -> bool {
     matches!(
         byte,
         b'0'..=b'9'

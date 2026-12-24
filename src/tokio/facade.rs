@@ -8,12 +8,12 @@ use ::tokio::{
     runtime::{Handle, Runtime},
     sync::mpsc,
     task::JoinHandle,
-    time::timeout as await_timeout,
 };
 
 use super::{TokioConfig, TokioError, TokioShutdownReason, wait_for_shutdown};
 
 /// 无状态 Tokio facade；普通方法使用调用方 runtime，只有显式 build/run 创建 runtime。
+#[derive(Debug)]
 pub struct TokioUtils;
 
 impl TokioUtils {
@@ -33,7 +33,7 @@ impl TokioUtils {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        Ok(Self::try_current_handle()?.spawn(f))
+        super::spawn_in_current(f)
     }
 
     /// 在显式 Handle 登记 Send future；返回原生 JoinHandle。
@@ -64,9 +64,7 @@ impl TokioUtils {
     where
         F: Future,
     {
-        await_timeout(duration, future)
-            .await
-            .map_err(|_| TokioError::Timeout)
+        super::await_with_timeout(duration, future).await
     }
 
     /// 创建容量 1..=1,000,000 的 Tokio mpsc channel。
@@ -106,5 +104,24 @@ impl TokioUtils {
     /// 等待操作系统关闭信号，平台行为和 runtime 要求见 [`wait_for_shutdown`]。
     pub async fn wait_for_shutdown() -> Result<TokioShutdownReason, TokioError> {
         wait_for_shutdown().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TokioUtils;
+    #[cfg(feature = "task-group")]
+    use crate::tokio::TokioTaskGroup;
+    use crate::tokio::TokioTaskGuard;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn tokio_types_are_send_sync_and_debug() {
+        assert_send_sync::<TokioUtils>();
+        assert_send_sync::<TokioTaskGuard<()>>();
+        #[cfg(feature = "task-group")]
+        assert_send_sync::<TokioTaskGroup>();
+        assert_eq!(format!("{TokioUtils:?}"), "TokioUtils");
     }
 }

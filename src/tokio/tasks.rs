@@ -8,7 +8,7 @@ use futures_timer::Delay;
 use std::{
     future::{Future, poll_fn},
     pin::pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, PoisonError, RwLock},
     task::Poll,
     time::Duration,
 };
@@ -28,8 +28,8 @@ struct Inner {
     tracker: TaskTracker,
     /// 调用方任务主动观察的协作式取消通知。
     cancel: CancellationToken,
-    /// `true` 表示永久拒绝新任务；登记计数必须在同一临界区完成。
-    gate: Mutex<bool>,
+    /// `true` 表示永久拒绝新任务；使用读写锁允许并发 `spawn` 并与 `close` 保持线性化。
+    gate: RwLock<bool>,
 }
 
 /// 在取消路径中保证任务仍拥有的捕获值先析构、跟踪凭证后析构的阻塞任务所有者。
@@ -73,7 +73,7 @@ impl TokioTaskGroup {
             inner: Arc::new(Inner {
                 tracker: TaskTracker::new(),
                 cancel: CancellationToken::new(),
-                gate: Mutex::new(false),
+                gate: RwLock::new(false),
             }),
         }
     }
@@ -101,7 +101,11 @@ impl TokioTaskGroup {
     /// # }
     /// ```
     pub fn is_closed(&self) -> bool {
-        *self.inner.gate.lock().unwrap_or_else(|e| e.into_inner())
+        *self
+            .inner
+            .gate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 返回 tracker 当前任务数量；这是观测值，不是新的同步保证。
@@ -130,8 +134,12 @@ impl TokioTaskGroup {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        // 登记与 close 共用门闩；先确认 runtime，再在锁内增加跟踪计数。
-        let g = self.inner.gate.lock().unwrap_or_else(|e| e.into_inner());
+        // 登记与 close 共用读写门闩；并发 spawn 共享读锁，先确认 runtime 再登记计数。
+        let g = self
+            .inner
+            .gate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         if *g {
             return Err(TokioError::TaskGroupClosed);
         }
@@ -157,8 +165,12 @@ impl TokioTaskGroup {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        // 门闩内只校验与预留计数，不执行可能同步析构用户捕获值的提交操作。
-        let g = self.inner.gate.lock().unwrap_or_else(|e| e.into_inner());
+        // 门闩读锁内只校验与预留计数，不执行可能同步析构用户捕获值的提交操作。
+        let g = self
+            .inner
+            .gate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         if *g {
             return Err(TokioError::TaskGroupClosed);
         }
@@ -183,8 +195,12 @@ impl TokioTaskGroup {
     /// # }
     /// ```
     pub fn close(&self) {
-        // 同一门闩将拒绝登记与关闭 tracker 线性化；此前接纳的任务已持有计数。
-        let mut g = self.inner.gate.lock().unwrap_or_else(|e| e.into_inner());
+        // 写锁将拒绝登记与关闭 tracker 线性化；此前接纳的任务已持有计数。
+        let mut g = self
+            .inner
+            .gate
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         if !*g {
             *g = true;
             self.inner.tracker.close();

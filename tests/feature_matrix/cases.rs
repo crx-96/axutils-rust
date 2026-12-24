@@ -543,37 +543,37 @@ fn semantic_legacy_path_negative_matrix() {
                 AtPath("E0433", "SqlxUtils", "axutils::SqlxUtils::init_async"),
                 AtPath("E0433", "LogUtils", "axutils::LogUtils::init"),
                 AtPath(
-                    "E0603",
+                    "E0433",
                     "redis_utils",
                     "axutils::utils::redis_utils::RedisUtils::client",
                 ),
                 AtPath(
-                    "E0603",
+                    "E0433",
                     "http_utils",
                     "axutils::utils::http_utils::HttpUtils::client",
                 ),
                 AtPath(
-                    "E0603",
+                    "E0433",
                     "config_utils",
                     "axutils::utils::config_utils::ConfigUtils::loader",
                 ),
                 AtPath(
-                    "E0603",
+                    "E0433",
                     "crypto_utils",
                     "axutils::utils::crypto_utils::CryptoUtils::hex_encode",
                 ),
                 AtPath(
-                    "E0603",
+                    "E0433",
                     "jwt_utils",
                     "axutils::utils::jwt_utils::JwtUtils::codec",
                 ),
                 AtPath(
-                    "E0603",
+                    "E0433",
                     "sqlx_utils",
                     "axutils::utils::sqlx_utils::SqlxUtils::init_async",
                 ),
                 AtPath(
-                    "E0603",
+                    "E0433",
                     "log_utils",
                     "axutils::utils::log_utils::LogUtils::init",
                 ),
@@ -771,4 +771,46 @@ fn tree_cache_key_normalization_is_stable() {
         "axum,tokio"
     );
     assert_eq!(support::normalize_feature_csv(" , "), "");
+}
+
+#[test]
+fn root_manifest_features_are_all_covered_in_feature_matrix() {
+    let manifest = include_str!("../../Cargo.toml");
+    let cases_source = include_str!("cases.rs");
+    let mut in_features = false;
+    let mut declared_features = Vec::new();
+
+    for raw_line in manifest.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_features = line == "[features]";
+            continue;
+        }
+        if !in_features {
+            continue;
+        }
+        if let Some((name, _)) = line.split_once('=') {
+            let feature = name.trim().trim_matches('"');
+            if !feature.is_empty() && feature != "default" {
+                declared_features.push(feature);
+            }
+        }
+    }
+
+    assert!(
+        !declared_features.is_empty(),
+        "root Cargo.toml [features] section must declare non-default features"
+    );
+
+    let missing: Vec<&str> = declared_features
+        .into_iter()
+        .filter(|feature| !cases_source.contains(&format!("\"{feature}\"")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "root Cargo.toml features missing from feature_matrix/cases.rs: {missing:?}"
+    );
 }

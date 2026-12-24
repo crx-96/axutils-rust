@@ -7,7 +7,11 @@
 //! [`ConfigError::UndefinedVariable`]，不会静默替换为空字符串。这些语义与 `dotenv`/`dotenvy`
 //! 存在已知差异，本 crate 不声称与其完全兼容。
 
-use std::{borrow::Cow, collections::BTreeMap, env as process_env};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, btree_map::Entry},
+    env as process_env,
+};
 
 use super::{error::ConfigError, value::ConfigValue};
 
@@ -49,10 +53,16 @@ pub(crate) fn parse_value(
         // parse_value_token 的所有路径均已保证 value.len() <= after_key，直接扣减不会下溢。
         remaining_bytes = after_key - value.len();
 
-        if table.contains_key(&key) {
-            return Err(ConfigError::DuplicateKey { key });
+        match table.entry(key) {
+            Entry::Occupied(entry) => {
+                return Err(ConfigError::DuplicateKey {
+                    key: entry.key().clone(),
+                });
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(ConfigValue::String(value));
+            }
         }
-        table.insert(key, ConfigValue::String(value));
 
         finish_line(&mut scanner, line)?;
     }

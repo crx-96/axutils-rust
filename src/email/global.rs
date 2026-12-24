@@ -13,6 +13,7 @@ static EMAIL_CLIENT: OnceLock<EmailClient> = OnceLock::new();
 ///
 /// 必须先成功调用 [`Self::init`]；初始化成功后只能保留第一个客户端，不能 reset、replace
 /// 或在运行时切换账号。需要多个账号或可控生命周期时，请直接持有多个 [`EmailClient`]。
+#[derive(Debug)]
 pub struct EmailUtils;
 
 impl EmailUtils {
@@ -61,7 +62,34 @@ mod tests {
     use std::sync::{Arc, Barrier};
 
     use super::EmailUtils;
-    use crate::email::{EmailConfig, EmailError, EmailSecurity};
+    use crate::email::{EmailClient, EmailConfig, EmailError, EmailMessage, EmailSecurity};
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn email_types_redact_debug_and_are_send_sync() {
+        assert_send_sync::<EmailUtils>();
+        assert_send_sync::<EmailClient>();
+        assert_send_sync::<EmailMessage>();
+
+        let cfg = config("smtp.example.com").unwrap();
+        let client = EmailClient::new(cfg).unwrap();
+        let client_debug = format!("{client:?}");
+        assert!(!client_debug.contains("sender@example.com"));
+        assert!(!client_debug.contains("secret-password"));
+
+        let message = EmailMessage::text(
+            vec!["secret-recipient@example.com".to_owned()],
+            "secret-subject",
+            "secret-body-content",
+        )
+        .unwrap();
+        let message_debug = format!("{message:?}");
+        assert!(!message_debug.contains("secret-recipient@example.com"));
+        assert!(!message_debug.contains("secret-subject"));
+        assert!(!message_debug.contains("secret-body-content"));
+        assert!(message_debug.contains("recipient_count: 1"));
+    }
 
     fn config(host: &str) -> Result<EmailConfig, EmailError> {
         EmailConfig::new(

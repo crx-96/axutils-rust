@@ -10,6 +10,7 @@ static CLIENT: OnceLock<SqlxClient> = OnceLock::new();
 ///
 /// `init_async` 成功后不能 reset/replace；关闭 pool 后仍保持 initialized 状态。需要多个数据库或可控
 /// 生命周期时，请直接持有多个 [`SqlxClient`]。
+#[derive(Debug)]
 pub struct SqlxUtils;
 
 impl SqlxUtils {

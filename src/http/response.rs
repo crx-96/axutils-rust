@@ -14,8 +14,8 @@ use super::headers::HttpHeaders;
 pub struct HttpResponse {
     /// 传输层解析出的 HTTP 状态码，4xx/5xx 不转为本地错误。
     status: u16,
-    /// 有界响应头集合，保留重复项的 provider 遍历顺序。
-    headers: HttpHeaders,
+    /// 有界响应头集合，通过 Arc 共享以消除缓存命中与 follower 分发时的整表深拷贝。
+    headers: Arc<HttpHeaders>,
     /// 受响应预算限制的共享正文；克隆响应不会复制正文缓冲区。
     body: Arc<Vec<u8>>,
     /// 取得此响应时发起的总网络尝试次数；缓存命中保留原值。
@@ -23,11 +23,11 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    /// 从已完成有界读取的传输结果建立响应，正文从此通过 Arc 共享。
+    /// 从已完成有界读取的传输结果建立响应，头与正文从此通过 Arc 共享。
     pub(super) fn new(status: u16, headers: HttpHeaders, body: Vec<u8>, attempts: u32) -> Self {
         Self {
             status,
-            headers,
+            headers: Arc::new(headers),
             body: Arc::new(body),
             attempts,
         }

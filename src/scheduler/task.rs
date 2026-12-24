@@ -4,10 +4,9 @@ use super::{SchedulerConfig, SchedulerError, TaskSchedule, schedule};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    ops::RangeInclusive,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 #[cfg(panic = "unwind")]
@@ -19,8 +18,29 @@ use tokio::{
     task::AbortHandle,
 };
 
-/// 每个 [`Scheduler`](super::Scheduler) 只领取一次实例标识，释放后也不复用。
-static SCHEDULER_IDS: Mutex<RangeInclusive<u64>> = Mutex::new(1..=u64::MAX);
+/// 每个 [`Scheduler`](super::Scheduler) 只领取一次非零实例标识，释放后也不复用；`0` 表示已耗尽。
+static NEXT_SCHEDULER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// 无锁分配下一个全局唯一的调度器实例标识，覆盖 `1..=u64::MAX`，耗尽后稳定返回 `None`。
+fn next_scheduler_id() -> Option<u64> {
+    let mut current = NEXT_SCHEDULER_ID.load(Ordering::Relaxed);
+    loop {
+        let next = match current {
+            0 => return None,
+            u64::MAX => 0,
+            id => id + 1,
+        };
+        match NEXT_SCHEDULER_ID.compare_exchange_weak(
+            current,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(id) => return Some(id),
+            Err(observed) => current = observed,
+        }
+    }
+}
 
 /// 仅在签发它的 [`Scheduler`](super::Scheduler) 中有效的任务标识。
 ///
@@ -70,11 +90,8 @@ struct State {
 impl Shared {
     /// 建立空注册表，不获取 runtime 或启动后台工作。
     pub(crate) fn new(config: SchedulerConfig) -> Self {
-        // 仅构造实例时共享分配器，后续登记和取消只需锁住本实例。
-        let scheduler_id = SCHEDULER_IDS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .next();
+        // 无锁分配全局唯一实例标识，后续登记和取消只需锁住本实例。
+        let scheduler_id = next_scheduler_id();
         Self {
             scheduler_id,
             shutdown: AtomicBool::new(false),

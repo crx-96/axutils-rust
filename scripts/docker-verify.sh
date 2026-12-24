@@ -31,6 +31,10 @@ show_usage() {
   quality                    对齐 CI Format and Clippy
   test                       对齐 CI Tests (无默认与全部 feature)
   test-msrv                  快捷方式：以 MSRV 工具链运行 test
+  nextest [ARGS...]          使用 cargo-nextest 运行常规单元/集成测试 (排除 feature_matrix 与 docs_examples)
+  coverage                   使用 cargo-llvm-cov 采集覆盖率基线与 LCOV 报告
+  bench [ARGS...]            运行 criterion 基准 (默认 --all-features)
+  policy [--offline]         运行 cargo-deny 与 cargo-semver-checks (--baseline-rev 44f9ca8)
   matrix [CASE_FILTER]       对齐 CI Feature and API matrix (可传单用例名)
   docs-examples [FILTER]     校验并编译 Markdown 示例 (可传路径/编号过滤)
   docs                       对齐 CI Documentation and package
@@ -265,6 +269,12 @@ elif [[ -n "${AXUTILS_DOCS_EXAMPLE_FILTER:-}" ]]; then
 fi
 if [[ -n "${AXUTILS_DOCS_EXAMPLE_START:-}" ]]; then
     RUN_ARGS+=(-e "AXUTILS_DOCS_EXAMPLE_START=${AXUTILS_DOCS_EXAMPLE_START}")
+fi
+if [[ -n "${AXUTILS_OFFLINE:-}" ]]; then
+    RUN_ARGS+=(-e "AXUTILS_OFFLINE=${AXUTILS_OFFLINE}")
+fi
+if [[ -n "${AXUTILS_SEMVER_BASELINE_REV:-}" ]]; then
+    RUN_ARGS+=(-e "AXUTILS_SEMVER_BASELINE_REV=${AXUTILS_SEMVER_BASELINE_REV}")
 fi
 
 if [[ "$COMMAND" == "shell" ]]; then

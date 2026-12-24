@@ -1,6 +1,5 @@
 //! 基于 `reqwest` 的异步 HTTP 执行路径。
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::{
@@ -53,24 +52,11 @@ impl HttpClient {
         };
 
         // 只在内存角色判定期间持同步锁；仅 Leader 分支分配 AsyncFlight，命中/绕过零额外分配。
-        let role = {
-            let mut state = policy::recover_lock(&self.async_state);
-            if prepared.deduplication_policy.cache_enabled()
-                && let Some(response) = state.cache.get(&key, Instant::now())
-            {
-                DispatchRole::Cached(response)
-            } else if let Some(existing) = state.in_flight.get(&key) {
-                DispatchRole::Follower(Arc::clone(existing))
-            } else if state.in_flight.len() >= prepared.deduplication_policy.max_inflight_keys() {
-                DispatchRole::Bypass
-            } else {
-                let flight = Arc::new(AsyncFlight::new());
-                state
-                    .in_flight
-                    .insert(Arc::clone(&key), Arc::clone(&flight));
-                DispatchRole::Leader(flight)
-            }
-        };
+        let role = policy::recover_lock(&self.async_state).select_role(
+            &key,
+            &prepared.deduplication_policy,
+            AsyncFlight::new,
+        );
 
         // 离开状态锁后按角色执行；任何网络或 follower 等待均不持有状态锁。
         match role {
@@ -90,11 +76,11 @@ impl HttpClient {
                 flight.wait(deadline).await
             }
             DispatchRole::Leader(flight) => {
-                #[cfg(feature = "tracing")]
-                http_trace::record_dispatch("async", &prepared.method, "leader");
-
-                // RAII 守卫随 future 取消而释放在途键并通知 follower，网络操作不会被后台续跑。
+                // 在触发可能 panic 的观测回调前先建立 RAII 守卫，确保 panic 或取消均释放在途占位并通知 follower。
                 let mut guard = AsyncLeaderGuard::new(self, key, flight, prepared);
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("async", &guard.prepared.method, "leader");
+
                 let result = self
                     .execute_network_async(&mut guard.prepared, deadline)
                     .await;
@@ -279,14 +265,20 @@ async fn read_async_response(
             .append_internal(name.as_str(), value.as_bytes())
             .map_err(AttemptError::Local)?;
     }
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
+    let content_length = response.content_length();
+    if content_length.is_some_and(|length| length > limit as u64) {
         return Err(AttemptError::Local(HttpError::ResponseTooLarge { limit }));
     }
+    // 有界参考 Content-Length 预分配缓冲区（上限封顶 1 MiB 且不超 limit），减少中等响应多次扩容。
+    const MAX_INITIAL_BODY_PREALLOC: usize = 1024 * 1024;
+    let initial_capacity = content_length
+        .and_then(|length| usize::try_from(length).ok())
+        .map_or_else(
+            || limit.min(8192),
+            |length| length.min(limit).min(MAX_INITIAL_BODY_PREALLOC),
+        );
     // 每次追加前检查剩余字节预算，不能仅信任服务端声明的长度。
-    let mut body = Vec::with_capacity(limit.min(8192));
+    let mut body = Vec::with_capacity(initial_capacity);
     while let Some(chunk) = response
         .chunk()
         .await
@@ -311,5 +303,90 @@ fn map_reqwest_error(error: &reqwest::Error) -> HttpTransportErrorKind {
         HttpTransportErrorKind::Protocol
     } else {
         HttpTransportErrorKind::Other
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::time as tokio_time;
+
+    use super::{HttpTransportErrorKind, map_reqwest_error};
+
+    #[tokio::test]
+    async fn map_reqwest_error_classifies_timeout_connect_protocol_and_other() {
+        // 1. Timeout 分支：对端接受连接但保持静默直至触发请求超时。
+        let timeout_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let timeout_addr = timeout_listener.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move {
+            let (_stream, _) = timeout_listener.accept().await.unwrap();
+            tokio_time::sleep(Duration::from_millis(200)).await;
+        });
+        let timeout_client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(25))
+            .build()
+            .unwrap();
+        let timeout_err = timeout_client
+            .get(format!("http://{timeout_addr}/slow"))
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            map_reqwest_error(&timeout_err),
+            HttpTransportErrorKind::Timeout
+        );
+        accept_task.abort();
+        let _ = accept_task.await;
+
+        // 2. Connection 分支：向已释放的本地未监听端口建连。
+        let unused_port = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let connect_err = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{unused_port}/closed"))
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            map_reqwest_error(&connect_err),
+            HttpTransportErrorKind::Connection
+        );
+
+        // 3. Protocol 分支：服务端返回非法 HTTP 响应行导致请求阶段协议解析失败。
+        let proto_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proto_addr = proto_listener.local_addr().unwrap();
+        let proto_task = tokio::spawn(async move {
+            let (mut stream, _) = proto_listener.accept().await.unwrap();
+            let _ = stream.write_all(b"NOT_AN_HTTP_RESPONSE\r\n\r\n").await;
+        });
+        let proto_err = reqwest::Client::new()
+            .get(format!("http://{proto_addr}/bad-proto"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            proto_err.is_request(),
+            "unexpected proto_err: {proto_err:?}"
+        );
+        assert_eq!(
+            map_reqwest_error(&proto_err),
+            HttpTransportErrorKind::Protocol
+        );
+        let _ = proto_task.await;
+
+        // 4. Other 分支：非请求/连接/超时的构建期非法 URL 错误。
+        let builder_err = reqwest::Client::new()
+            .get("http://[invalid-host")
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            map_reqwest_error(&builder_err),
+            HttpTransportErrorKind::Other
+        );
     }
 }

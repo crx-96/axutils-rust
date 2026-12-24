@@ -25,7 +25,6 @@ impl RedisTestServer {
     ) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("绑定测试端口");
         let address = listener.local_addr().expect("读取测试端口");
-        listener.set_nonblocking(true).expect("设置非阻塞 accept");
         let stop = Arc::new(AtomicBool::new(false));
         let commands = Arc::new(Mutex::new(Vec::new()));
         let active_streams = Arc::new(Mutex::new(Vec::new()));
@@ -41,7 +40,6 @@ impl RedisTestServer {
                         if worker_stop.load(Ordering::Acquire) {
                             break;
                         }
-                        stream.set_nonblocking(false).expect("设置阻塞测试连接");
                         stream
                             .set_read_timeout(Some(Duration::from_millis(50)))
                             .expect("设置测试读取超时");
@@ -93,9 +91,7 @@ impl RedisTestServer {
                             let _ = stream.shutdown(Shutdown::Both);
                         }));
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(1));
-                    }
+                    Err(_) if worker_stop.load(Ordering::Acquire) => break,
                     Err(error) => panic!("接收测试连接失败: {error}"),
                 }
             }
@@ -116,11 +112,15 @@ impl RedisTestServer {
 impl Drop for RedisTestServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // 主动关闭活动连接，避免连接线程干等读超时才退出；避免对已关闭端口发起 connect。
+        // 主动关闭活动连接，避免连接线程干等读超时才退出。
         if let Ok(streams) = self.active_streams.lock() {
             for stream in streams.iter() {
                 let _ = stream.shutdown(Shutdown::Both);
             }
+        }
+        // 在 worker 退出释放 listener 前发起一次本地连接唤醒阻塞 accept。
+        if self.worker.is_some() {
+            let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(200));
         }
         if let Some(worker) = self.worker.take() {
             worker.join().expect("测试服务线程");

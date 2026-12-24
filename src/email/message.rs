@@ -29,8 +29,9 @@ pub enum EmailBody {
 /// 已校验的收件人、主题和正文。
 ///
 /// 构造函数会逐项解析收件人并检查输入规模：每封邮件至少一个、最多 100 个收件人，主题
-/// 最多 16 KiB，正文最多 10 MiB。空主题和空正文是允许的。类型不实现 `Clone` 或 `Debug`，
-/// 避免调用方无意中复制或展示大正文；发送时会消费消息值。
+/// 最多 16 KiB，正文最多 10 MiB。空主题和空正文是允许的。类型不实现 `Clone`，手写脱敏
+/// `Debug` 仅输出收件人数量与正文类型/字节数，避免复制或回显地址、主题与大正文；发送时会
+/// 消费消息值。
 pub struct EmailMessage {
     /// 已解析的收件 mailbox；至少 1 项、最多 100 项。
     recipients: Vec<Mailbox>,
@@ -38,6 +39,21 @@ pub struct EmailMessage {
     subject: String,
     /// 不超过 10 MiB 的正文及 MIME 类型；允许正文为空。
     body: EmailBody,
+}
+
+impl fmt::Debug for EmailMessage {
+    /// 仅输出收件人数量与正文类型/字节数，禁止回显收件人地址、主题或正文内容。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (body_kind, body_bytes) = match &self.body {
+            EmailBody::Text(text) => ("text", text.len()),
+            EmailBody::Html(html) => ("html", html.len()),
+        };
+        f.debug_struct("EmailMessage")
+            .field("recipient_count", &self.recipients.len())
+            .field("body_kind", &body_kind)
+            .field("body_bytes", &body_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl EmailMessage {

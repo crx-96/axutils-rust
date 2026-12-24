@@ -40,15 +40,46 @@ impl FormatUtils {
         }
 
         let replacement = replacement.unwrap_or("****");
-        let mut byte_ranges = Vec::new();
-        byte_ranges.try_reserve_exact(ranges.len()).ok()?;
+        if value.is_ascii() {
+            // 纯 ASCII 输入字符索引与字节偏移一致，无需 char_indices 扫描或临时区间缓冲。
+            let mut previous_end = 0usize;
+            let mut masked_bytes = 0usize;
+            for &(start, end) in ranges {
+                if start >= end || start < previous_end || end > value.len() {
+                    return None;
+                }
+                masked_bytes += end - start;
+                previous_end = end;
+            }
+            let replacements_bytes = replacement.len().checked_mul(ranges.len())?;
+            let output_capacity = (value.len() - masked_bytes).checked_add(replacements_bytes)?;
+            let mut output = String::new();
+            output.try_reserve_exact(output_capacity).ok()?;
+
+            let mut copied_until = 0;
+            for &(start, end) in ranges {
+                output.push_str(&value[copied_until..start]);
+                output.push_str(replacement);
+                copied_until = end;
+            }
+            output.push_str(&value[copied_until..]);
+            return Some(output);
+        }
+
+        const STACK_RANGES: usize = 8;
+        let mut stack_ranges = [(0usize, 0usize); STACK_RANGES];
+        let mut heap_ranges = Vec::new();
+        let use_stack = ranges.len() <= STACK_RANGES;
+        if !use_stack {
+            heap_ranges.try_reserve_exact(ranges.len()).ok()?;
+        }
 
         // 按升序单遍推进字符游标，校验范围不重叠、非空且不越界，并直接记录对应字节区间。
         let mut chars = value.char_indices().peekable();
         let mut char_pos = 0usize;
         let mut previous_end = 0usize;
         let mut masked_bytes = 0usize;
-        for &(start, end) in ranges {
+        for (idx, &(start, end)) in ranges.iter().enumerate() {
             if start >= end || start < previous_end {
                 return None;
             }
@@ -65,9 +96,19 @@ impl FormatUtils {
             let end_byte = chars.peek().map_or(value.len(), |&(offset, _)| offset);
 
             masked_bytes += end_byte - start_byte;
-            byte_ranges.push((start_byte, end_byte));
+            if use_stack {
+                stack_ranges[idx] = (start_byte, end_byte);
+            } else {
+                heap_ranges.push((start_byte, end_byte));
+            }
             previous_end = end;
         }
+
+        let byte_ranges = if use_stack {
+            &stack_ranges[..ranges.len()]
+        } else {
+            &heap_ranges[..]
+        };
 
         // 所有脱敏区间互不重叠且落于输入范围内，因此 value.len() >= masked_bytes 必然成立；
         // 替换串总字节数与最终容量仍需防溢出检查并显式预留内存。
@@ -77,7 +118,7 @@ impl FormatUtils {
         output.try_reserve_exact(output_capacity).ok()?;
 
         let mut copied_until = 0;
-        for (start_byte, end_byte) in byte_ranges {
+        for &(start_byte, end_byte) in byte_ranges {
             output.push_str(&value[copied_until..start_byte]);
             output.push_str(replacement);
             copied_until = end_byte;

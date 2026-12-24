@@ -381,3 +381,70 @@ fn async_connect_rejects_missing_runtime_before_io() {
         Poll::Ready(Err(SqlxError::RuntimeRequired))
     ));
 }
+
+#[tokio::test]
+async fn query_row_limits_handle_zero_exact_overflow_trailing_decode_and_cancel_reuse() {
+    // 1. max_rows = 0 在配置阶段即拒绝；有效最小上限 max_rows = 1 覆盖 0 行 / 1 行 / 2 行 / 尾行解码失败 / 取消复用。
+    assert!(matches!(
+        SqlxConfig::new("sqlite::memory:").unwrap().with_max_rows(0),
+        Err(SqlxError::InvalidConfig { field: "max_rows" })
+    ));
+
+    let one_client = SqlxClient::connect(
+        SqlxConfig::new("sqlite::memory:")
+            .unwrap()
+            .with_max_connections(1)
+            .unwrap()
+            .with_max_rows(1)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let empty = one_client
+        .fetch_all_as_async::<(i64,)>(one_client.query_as("SELECT 1 WHERE 1 = 0"))
+        .await
+        .unwrap();
+    assert!(empty.is_empty());
+
+    let exact_one = one_client
+        .fetch_all_as_async::<(i64,)>(one_client.query_as("SELECT 10"))
+        .await
+        .unwrap();
+    assert_eq!(exact_one, vec![(10,)]);
+
+    assert!(matches!(
+        one_client
+            .fetch_all_as_async::<(i64,)>(one_client.query_as("SELECT 1 UNION ALL SELECT 2"))
+            .await,
+        Err(SqlxError::RowLimitExceeded { limit: 1 })
+    ));
+
+    assert!(matches!(
+        one_client
+            .fetch_all_as_async::<(i64,)>(one_client.query_as(
+                "SELECT value FROM (SELECT 1 AS position, 1 AS value UNION ALL SELECT 2, 'bad') ORDER BY position"
+            ))
+            .await,
+        Err(SqlxError::Transport(SqlxTransportErrorKind::Decode))
+    ));
+
+    let held = one_client.begin_async().await.unwrap();
+    let mut pending_query =
+        Box::pin(one_client.fetch_all_as_async::<(i64,)>(one_client.query_as("SELECT 42")));
+    tokio::select! {
+        res = &mut pending_query => panic!("query unexpectedly finished while connection held: {res:?}"),
+        _ = tokio_time::sleep(Duration::from_millis(10)) => {}
+    }
+    drop(pending_query);
+    held.rollback().await.unwrap();
+
+    assert_eq!(
+        one_client
+            .fetch_scalar_async(one_client.query_scalar::<i64>("SELECT 42"))
+            .await
+            .unwrap(),
+        42
+    );
+    one_client.close_async().await.unwrap();
+}

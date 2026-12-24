@@ -608,3 +608,110 @@ fn send_sync_and_sensitive_debug_boundaries_hold() {
     assert!(!format!("{config}").contains("SENTINEL_SIGNING_KEY_MATERIAL_123456"));
     assert!(!key_display.contains("SENTINEL_SIGNING_KEY_MATERIAL_123456"));
 }
+
+#[test]
+fn precomputed_headers_match_backend_for_all_algorithms() {
+    let all = [
+        JwtAlgorithm::Hs256,
+        JwtAlgorithm::Hs384,
+        JwtAlgorithm::Hs512,
+        JwtAlgorithm::Rs256,
+        JwtAlgorithm::Rs384,
+        JwtAlgorithm::Rs512,
+        JwtAlgorithm::Ps256,
+        JwtAlgorithm::Ps384,
+        JwtAlgorithm::Ps512,
+        JwtAlgorithm::Es256,
+        JwtAlgorithm::Es384,
+        JwtAlgorithm::Ed25519,
+    ];
+    for algorithm in all {
+        let backend_header = BackendHeader::new(algorithm.backend());
+        let expected_json = serde_json::to_vec(&backend_header).expect("serialize backend header");
+        let mut expected_b64 = String::new();
+        super::encode::push_base64url(&mut expected_b64, &expected_json);
+        assert_eq!(
+            algorithm.encoded_header(),
+            expected_b64,
+            "encoded header mismatch for {algorithm:?}"
+        );
+    }
+}
+
+#[test]
+fn direct_verify_preserves_signature_tamper_and_key_format_error_classification() {
+    let codec = codec(JwtValidation::new().with_require_exp(false));
+    let token = codec
+        .encode(&serde_json::json!({ "sub": "alice" }))
+        .expect("encode");
+    let parts: Vec<&str> = token.split('.').collect();
+    assert_eq!(parts.len(), 3);
+
+    // 1. 篡改签名最后字符：必须归类为 InvalidToken { segment: "token" }。
+    let mut bad_sig = parts[2].to_owned();
+    let replacement = if bad_sig.ends_with('A') { 'B' } else { 'A' };
+    bad_sig.pop();
+    bad_sig.push(replacement);
+    let tampered_sig_token = format!("{}.{}.{}", parts[0], parts[1], bad_sig);
+    assert!(matches!(
+        codec.decode::<serde_json::Value>(&tampered_sig_token),
+        Err(JwtError::InvalidToken { segment: "token" })
+    ));
+
+    // 2. 非法 Base64URL 签名段：必须归类为 InvalidToken { segment: "token" }，不回显签名原文。
+    let malformed_sig_token = format!("{}.{}.***not_base64***", parts[0], parts[1]);
+    let malformed_err = codec
+        .decode::<serde_json::Value>(&malformed_sig_token)
+        .expect_err("malformed signature must fail");
+    assert!(matches!(
+        malformed_err,
+        JwtError::InvalidToken { segment: "token" }
+    ));
+    assert!(!format!("{malformed_err}").contains("not_base64"));
+
+    // 3. 篡改 payload（仍为合法 JSON 对象）：验签必须在标准 claims/反序列化前失败。
+    let mut tampered_payload = String::new();
+    super::encode::push_base64url(&mut tampered_payload, br#"{"sub":"mallory","exp":"bad"}"#);
+    let tampered_payload_token = format!("{}.{}.{}", parts[0], tampered_payload, parts[2]);
+    assert!(matches!(
+        codec.decode::<serde_json::Value>(&tampered_payload_token),
+        Err(JwtError::InvalidToken { segment: "token" })
+    ));
+
+    // 4. 非法 EC DER 密钥在 decode 时归类为 UnsupportedKeyFormat { kind: "verification_key" }。
+    let bad_ec_key = JwtVerificationKey::from_ec_der([0x04, 0x01, 0x02]).expect("opaque ec der");
+    let ec_codec = JwtCodec::new(
+        JwtConfig::new(
+            JwtAlgorithm::Es256,
+            None,
+            Some(bad_ec_key),
+            JwtValidation::new().with_require_exp(false),
+        )
+        .expect("ec config"),
+    );
+    let ec_token = format!("{}.{}.AA", JwtAlgorithm::Es256.encoded_header(), parts[1]);
+    assert!(matches!(
+        ec_codec.decode::<serde_json::Value>(&ec_token),
+        Err(JwtError::UnsupportedKeyFormat {
+            kind: "verification_key"
+        })
+    ));
+
+    // 5. 非法 RSA 私钥 DER 在 encode 时归类为 UnsupportedKeyFormat { kind: "signing_key" }。
+    let bad_rsa_sign = JwtSigningKey::from_rsa_der([0x30, 0x03, 0x02, 0x01, 0x00]).expect("der");
+    let rsa_codec = JwtCodec::new(
+        JwtConfig::new(
+            JwtAlgorithm::Rs256,
+            Some(bad_rsa_sign),
+            None,
+            JwtValidation::new().with_require_exp(false),
+        )
+        .expect("rsa config"),
+    );
+    assert!(matches!(
+        rsa_codec.encode(&serde_json::json!({ "sub": "alice" })),
+        Err(JwtError::UnsupportedKeyFormat {
+            kind: "signing_key"
+        })
+    ));
+}

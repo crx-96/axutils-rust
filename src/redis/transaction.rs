@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use ::redis::Arg;
 use serde::Serialize;
@@ -24,6 +24,20 @@ pub struct RedisTransaction {
     max_bytes: usize,
     max_value_bytes: usize,
     max_key_bytes: usize,
+}
+
+impl fmt::Debug for RedisTransaction {
+    /// 仅输出已排队命令数、字节数与预算上限，禁止回显命令键名或负载内容。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RedisTransaction")
+            .field("command_count", &self.commands.len())
+            .field("encoded_bytes", &self.encoded_bytes)
+            .field("max_commands", &self.max_commands)
+            .field("max_bytes", &self.max_bytes)
+            .field("max_value_bytes", &self.max_value_bytes)
+            .field("max_key_bytes", &self.max_key_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RedisTransaction {
@@ -370,5 +384,21 @@ mod tests {
             .map(|cmd| cmd.get_packed_command().len())
             .sum();
         assert_eq!(transaction.encoded_bytes, expected);
+    }
+
+    #[test]
+    fn transaction_debug_redacts_command_keys_and_values() {
+        fn assert_send_sync<T: Send + Sync>() {}
+
+        assert_send_sync::<RedisTransaction>();
+        let config = RedisConfig::single("redis://127.0.0.1:6379").unwrap();
+        let mut transaction = RedisTransaction::new(&config);
+        transaction
+            .set_bytes("secret-redis-key", b"secret-redis-payload")
+            .unwrap();
+        let rendered = format!("{transaction:?}");
+        assert!(!rendered.contains("secret-redis-key"));
+        assert!(!rendered.contains("secret-redis-payload"));
+        assert!(rendered.contains("command_count: 1"));
     }
 }

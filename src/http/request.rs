@@ -8,7 +8,7 @@ use url::Url;
 
 use super::DeduplicationPolicy;
 use super::HttpError;
-use super::headers::HttpHeaders;
+use super::headers::{HttpHeaders, is_token_byte};
 use super::retry::RetryPolicy;
 
 /// 原始 URL 输入与最终规范化绝对 URL 各自的字节上限。
@@ -595,29 +595,4 @@ pub(super) fn validate_absolute_url(url: &Url) -> Result<(), HttpError> {
         return Err(HttpError::InvalidUrl);
     }
     Ok(())
-}
-
-/// 判断方法 token 可接受的 ASCII 字节，不依赖字符串错误文本推断合法性。
-fn is_token_byte(byte: u8) -> bool {
-    matches!(
-        byte,
-        b'0'..=b'9'
-            | b'a'..=b'z'
-            | b'A'..=b'Z'
-            | b'!'
-            | b'#'
-            | b'$'
-            | b'%'
-            | b'&'
-            | b'\''
-            | b'*'
-            | b'+'
-            | b'-'
-            | b'.'
-            | b'^'
-            | b'_'
-            | b'`'
-            | b'|'
-            | b'~'
-    )
 }

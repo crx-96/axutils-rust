@@ -189,6 +189,113 @@ fn sync_checks_final_data_reply() {
     }
 }
 
+#[test]
+fn sync_command_rejection_reports_smtp_response_and_redacts_recipient() {
+    let (client, server) = fixture(EmailSecurity::ImplicitTls, WAIT, |s| {
+        command(s, "MAIL FROM:");
+        reply(
+            s,
+            b"550 5.1.1 <recipient@example.invalid> mailbox rejected\r\n",
+        );
+    });
+    let err = client.send(message()).unwrap_err();
+    assert!(matches!(
+        err,
+        EmailError::Transport(EmailTransportErrorKind::SmtpResponse)
+    ));
+    let rendered = format!("{err} | {err:?}");
+    assert!(!rendered.contains("recipient@example.invalid"));
+    assert!(!rendered.contains("mailbox rejected"));
+    drop(client);
+    server.join().unwrap();
+}
+
+#[test]
+fn sync_auth_rejection_reports_authentication_and_redacts_secrets() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/http_tls");
+    let ca = fs::read(fixtures.join("ca.crt")).unwrap();
+    let cert = CertificateDer::from_pem_file(fixtures.join("server.crt")).unwrap();
+    let key = PrivateSec1KeyDer::from_pem_file(fixtures.join("server.key")).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+
+    let mut cfg = EmailConfig::new(
+        "localhost",
+        listener.local_addr().unwrap().port(),
+        EmailSecurity::ImplicitTls,
+        "secret-smtp-user",
+        "secret-smtp-password",
+        "sender@example.invalid",
+    )
+    .unwrap();
+    cfg.timeout = WAIT;
+    cfg.host = Ipv4Addr::LOCALHOST.to_string();
+    let tls = TlsParameters::builder("localhost".into())
+        .add_root_certificate(Certificate::from_pem(&ca).unwrap())
+        .build()
+        .unwrap();
+    let client = EmailClient::with_tls(cfg, tls);
+
+    #[allow(deprecated)]
+    let ring_provider = Arc::new(ring::default_provider());
+    let server = ServerConfig::builder_with_provider(ring_provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], PrivateKeyDer::Sec1(key))
+        .unwrap();
+
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        stream.set_write_timeout(Some(WAIT)).unwrap();
+        let conn = ServerConnection::new(Arc::new(server)).unwrap();
+        let mut session = BufReader::new(StreamOwned::new(conn, stream));
+        reply(&mut session, b"220 localhost ready\r\n");
+        command(&mut session, "EHLO ");
+        reply(&mut session, b"250-localhost\r\n250 AUTH PLAIN\r\n");
+        command(&mut session, "AUTH PLAIN ");
+        reply(
+            &mut session,
+            b"535 5.7.8 invalid credentials: secret-auth-detail\r\n",
+        );
+    });
+
+    let err = client.send(message()).unwrap_err();
+    assert!(matches!(
+        err,
+        EmailError::Transport(EmailTransportErrorKind::Authentication)
+    ));
+    let rendered = format!("{err} | {err:?}");
+    assert!(!rendered.contains("secret-smtp-user"));
+    assert!(!rendered.contains("secret-smtp-password"));
+    assert!(!rendered.contains("secret-auth-detail"));
+    drop(client);
+    handle.join().unwrap();
+}
+
+#[test]
+fn sync_disconnect_before_tls_handshake_reports_sanitized_transport_error() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut cfg = config(
+        listener.local_addr().unwrap().port(),
+        EmailSecurity::ImplicitTls,
+    );
+    cfg.timeout = WAIT;
+    cfg.host = Ipv4Addr::LOCALHOST.to_string();
+    let client = EmailClient::new(cfg).unwrap();
+
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        drop(stream);
+    });
+
+    let err = client.send(message()).unwrap_err();
+    assert!(matches!(err, EmailError::Transport(_)));
+    let rendered = format!("{err} | {err:?}");
+    assert!(!rendered.contains("fixture"));
+    handle.join().unwrap();
+}
+
 #[cfg(feature = "email-async")]
 mod asynchronous {
     use super::*;

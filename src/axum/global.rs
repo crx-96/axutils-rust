@@ -11,6 +11,7 @@ static SERVER: OnceLock<AxumServer> = OnceLock::new();
 ///
 /// server 初始化只成功一次，成功后不能 reset 或 replace。路由构建使用 [`super::AxumApp`]，
 /// 服务运行和关闭由 [`AxumUtils::server`] 返回的实例负责。
+#[derive(Debug)]
 pub struct AxumUtils;
 
 impl AxumUtils {
@@ -33,5 +34,33 @@ impl AxumUtils {
     /// 调用方通过 [`AxumServer`] 直接管理 serve 和 graceful shutdown。
     pub fn server() -> Result<&'static AxumServer, AxumError> {
         SERVER.get().ok_or(AxumError::NotInitialized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AxumUtils;
+    use crate::axum::{AxumApp, AxumServer, AxumServerBuilder, AxumShutdownHandle};
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[derive(Clone)]
+    struct NonDebugState;
+
+    #[test]
+    fn axum_types_implement_debug_without_extra_bounds_and_are_send_sync() {
+        assert_send_sync::<AxumUtils>();
+        assert_send_sync::<AxumServer>();
+        assert_send_sync::<AxumServerBuilder>();
+        assert_send_sync::<AxumShutdownHandle>();
+
+        let app: AxumApp<NonDebugState> = AxumApp::from_router(AxumApp::create_router());
+        assert!(format!("{app:?}").contains("AxumApp"));
+        let builder = AxumApp::new().into_server_builder();
+        assert!(format!("{builder:?}").contains("AxumServerBuilder"));
+        let server = builder.build().unwrap();
+        assert!(format!("{server:?}").contains("AxumServer"));
+        let handle = server.shutdown_handle();
+        assert!(format!("{handle:?}").contains("AxumShutdownHandle"));
     }
 }

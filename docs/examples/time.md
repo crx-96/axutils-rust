@@ -21,12 +21,12 @@ assert!(nanoseconds >= microseconds * 1_000);
 
 ## 启用日期后端
 
-日期类型位于公开签名中，因此应用必须直接声明自己使用的日期 crate。`axutils` 3.0 的
-`TimeUtils` 使用 Jiff 1.x；从 `axutils` 2.1 迁移时，请同步升级应用直接依赖的 Jiff 0.2。
+日期类型位于公开签名中，因此应用必须直接声明自己使用的日期 crate。`axutils` 3.0 起
+`TimeUtils` 使用 Jiff 1.x；从 `axutils` 2.1 迁移时，请同步将应用直接依赖从 Jiff 0.2 升级到 1.x。
 
 ```toml
 [dependencies]
-axutils = { version = "3.2", features = ["chrono", "time", "jiff"] }
+axutils = { version = "3.3", features = ["chrono", "time", "jiff"] }
 chrono = { version = "0.4", default-features = false }
 time = { version = "0.3", default-features = false }
 jiff = { version = "1", default-features = false }

@@ -1,7 +1,8 @@
 use ::redis::ConnectionLike;
+use r2d2::{ManageConnection, Pool};
 
 use super::super::super::{error::RedisError, lock, transaction::RedisTransaction};
-use super::super::backend::{self, RedisClient, SyncBackend};
+use super::super::backend::{self, ManagedConnection, RedisClient, SyncBackend, SyncManagerError};
 
 #[cfg(feature = "tracing")]
 use crate::telemetry::redis as redis_trace;
@@ -67,35 +68,9 @@ impl RedisClient {
             "single"
         };
         let result = match &self.inner.sync {
-            SyncBackend::Single(pool) => match pool.get() {
-                Ok(mut connection) => match command.query(&mut *connection) {
-                    Ok(value) => Ok(value),
-                    Err(error) => {
-                        let mapped = RedisError::from_upstream(&error);
-                        if backend::should_discard_connection(&mapped, connection.is_open()) {
-                            connection.mark_broken();
-                            connection_discarded = true;
-                        }
-                        Err(mapped)
-                    }
-                },
-                Err(error) => Err(backend::pool_error(&error)),
-            },
+            SyncBackend::Single(pool) => execute_pooled(pool, command, &mut connection_discarded),
             #[cfg(feature = "redis-cluster")]
-            SyncBackend::Cluster(pool) => match pool.get() {
-                Ok(mut connection) => match command.query(&mut *connection) {
-                    Ok(value) => Ok(value),
-                    Err(error) => {
-                        let mapped = RedisError::from_upstream(&error);
-                        if backend::should_discard_connection(&mapped, connection.is_open()) {
-                            connection.mark_broken();
-                            connection_discarded = true;
-                        }
-                        Err(mapped)
-                    }
-                },
-                Err(error) => Err(backend::pool_error(&error)),
-            },
+            SyncBackend::Cluster(pool) => execute_pooled(pool, command, &mut connection_discarded),
             #[cfg(test)]
             SyncBackend::Fake(backend) => backend.execute(),
         };
@@ -119,5 +94,32 @@ impl RedisClient {
     ) -> Result<i64, RedisError> {
         let command = lock::renew_command(key, token, ttl_millis);
         self.execute_sync(&command)
+    }
+}
+
+/// 从同步连接池借出受管连接执行命令，并在错误语义要求淘汰时标记断连。
+fn execute_pooled<M, C, T>(
+    pool: &Pool<M>,
+    command: &::redis::Cmd,
+    connection_discarded: &mut bool,
+) -> Result<T, RedisError>
+where
+    M: ManageConnection<Connection = ManagedConnection<C>, Error = SyncManagerError>,
+    C: ConnectionLike,
+    T: ::redis::FromRedisValue,
+{
+    match pool.get() {
+        Ok(mut connection) => match command.query(&mut *connection) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                let mapped = RedisError::from_upstream(&error);
+                if backend::should_discard_connection(&mapped, connection.is_open()) {
+                    connection.mark_broken();
+                    *connection_discarded = true;
+                }
+                Err(mapped)
+            }
+        },
+        Err(error) => Err(backend::pool_error(&error)),
     }
 }

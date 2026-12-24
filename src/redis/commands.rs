@@ -2,6 +2,7 @@ use std::time::Duration;
 
 #[cfg(feature = "redis-cluster")]
 use ::redis::cluster_routing::Slot;
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::{codec, config::RedisConfig, error::RedisError};
 
@@ -60,7 +61,7 @@ pub(crate) fn validate_non_empty(
 }
 
 /// 使用当前单值预算执行有界 MessagePack 序列化。
-pub(crate) fn encoded<T: serde::Serialize>(
+pub(crate) fn encoded<T: Serialize>(
     value: &T,
     config: &RedisConfig,
 ) -> Result<Vec<u8>, RedisError> {
@@ -190,6 +191,176 @@ pub(crate) fn duration_seconds(duration: Duration) -> Result<i64, RedisError> {
     // 向上取整避免正但不足一个单位的 TTL 变成零，并检查后端整数可表示性。
     let seconds = duration.as_nanos().div_ceil(1_000_000_000);
     i64::try_from(seconds).map_err(|_| RedisError::invalid_config("ttl"))
+}
+
+/// 校验单个 key 并装配单参数命令（供同步/异步客户端共用）。
+pub(crate) fn key_command<K: AsRef<[u8]>>(
+    name: &'static str,
+    key_value: K,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    Ok(command(name, [key_value]))
+}
+
+/// 校验单个 key 与 MessagePack 编码值并装配双参数命令。
+pub(crate) fn key_encoded_command<K: AsRef<[u8]>, T: Serialize>(
+    name: &'static str,
+    key_value: K,
+    value: &T,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    let value = encoded(value, config)?;
+    Ok(command(name, [key_value, value.as_slice()]))
+}
+
+/// 校验单个 key 与 raw 字节值并装配双参数命令。
+pub(crate) fn key_raw_command<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+    name: &'static str,
+    key_value: K,
+    value: V,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    let value = raw(&value, config)?;
+    Ok(command(name, [key_value, value]))
+}
+
+/// 校验 key、整数参数并装配双参数命令（如 `EXPIRE`/`PEXPIRE`/`INCRBY`/`DECRBY`）。
+pub(crate) fn key_int_command<K: AsRef<[u8]>>(
+    name: &'static str,
+    key_value: K,
+    argument: i64,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    let mut cmd = ::redis::cmd(name);
+    cmd.arg(key_value).arg(argument);
+    Ok(cmd)
+}
+
+/// 装配带可选 `PX` 与 `NX` 选项的原子 `SET` 命令；调用方须已完成输入校验。
+pub(crate) fn set_with_options_command(
+    key_value: &[u8],
+    value: &[u8],
+    ttl_millis: Option<i64>,
+    nx: bool,
+) -> ::redis::Cmd {
+    let mut cmd = ::redis::cmd("SET");
+    cmd.arg(key_value).arg(value);
+    if let Some(millis) = ttl_millis {
+        cmd.arg("PX").arg(millis);
+    }
+    if nx {
+        cmd.arg("NX");
+    }
+    cmd
+}
+
+/// 校验 key、MessagePack 值与可选毫秒 TTL 并装配原子 `SET` 命令。
+pub(crate) fn set_encoded_command<K: AsRef<[u8]>, T: Serialize>(
+    key_value: K,
+    value: &T,
+    ttl: Option<Duration>,
+    nx: bool,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    let value = encoded(value, config)?;
+    let millis = ttl.map(duration_millis).transpose()?;
+    Ok(set_with_options_command(
+        key_value,
+        value.as_slice(),
+        millis,
+        nx,
+    ))
+}
+
+/// 校验 key、raw 字节与可选毫秒 TTL 并装配原子 `SET` 命令。
+pub(crate) fn set_raw_command<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+    key_value: K,
+    value: V,
+    ttl: Option<Duration>,
+    nx: bool,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    let value = raw(&value, config)?;
+    let millis = ttl.map(duration_millis).transpose()?;
+    Ok(set_with_options_command(key_value, value, millis, nx))
+}
+
+/// 校验 key 与非负范围项数上限并装配 `LRANGE` 命令。
+pub(crate) fn lrange_command<K: AsRef<[u8]>>(
+    key_value: K,
+    start: isize,
+    stop: isize,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    check_lrange_request(start, stop, config)?;
+    let mut cmd = ::redis::cmd("LRANGE");
+    cmd.arg(key_value).arg(start).arg(stop);
+    Ok(cmd)
+}
+
+/// 校验 key 与 Hash field 并装配双参数 Hash 命令（如 `HGET`/`HDEL`/`HEXISTS`）。
+pub(crate) fn hash_field_command<K: AsRef<[u8]>, F: AsRef<[u8]>>(
+    name: &'static str,
+    key_value: K,
+    field_value: F,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    let field_value = field(&field_value, config)?;
+    Ok(command(name, [key_value, field_value]))
+}
+
+/// 校验 key、Hash field 与 MessagePack 值并装配单字段 `HSET` 命令。
+pub(crate) fn hash_set_encoded_command<K: AsRef<[u8]>, F: AsRef<[u8]>, T: Serialize>(
+    key_value: K,
+    field_value: F,
+    value: &T,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    let field_value = field(&field_value, config)?;
+    let value = encoded(value, config)?;
+    Ok(command("HSET", [key_value, field_value, value.as_slice()]))
+}
+
+/// 校验 key、Hash field 与 raw 字节并装配单字段 `HSET` 命令。
+pub(crate) fn hash_set_raw_command<K: AsRef<[u8]>, F: AsRef<[u8]>, V: AsRef<[u8]>>(
+    key_value: K,
+    field_value: F,
+    value: V,
+    config: &RedisConfig,
+) -> Result<::redis::Cmd, RedisError> {
+    let key_value = key(&key_value, config)?;
+    let field_value = field(&field_value, config)?;
+    let value = raw(&value, config)?;
+    Ok(command("HSET", [key_value, field_value, value]))
+}
+
+/// 校验可选单值字节预算并反序列化 MessagePack 值；`None` 原样保留。
+pub(crate) fn decode_optional_value<T: DeserializeOwned>(
+    value: Option<Vec<u8>>,
+    config: &RedisConfig,
+) -> Result<Option<T>, RedisError> {
+    value
+        .map(|bytes| codec::decode(&bytes, config.max_value_bytes))
+        .transpose()
+}
+
+/// 校验可选单值 raw 字节预算；`None` 原样保留。
+pub(crate) fn check_optional_value(
+    value: Option<Vec<u8>>,
+    config: &RedisConfig,
+) -> Result<Option<Vec<u8>>, RedisError> {
+    value
+        .map(|bytes| check_value_response(&bytes, config).map(|()| bytes))
+        .transpose()
 }
 
 #[cfg(test)]

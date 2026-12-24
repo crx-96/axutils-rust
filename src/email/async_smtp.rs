@@ -145,20 +145,27 @@ impl AsyncSmtp {
         Ok(conn)
     }
 
-    /// 在容量内归还成功连接，空闲池只需一个计时任务，过期和超额都直接释放 socket。
+    /// 在容量内归还成功连接，空闲池只需一个计时任务，过期和超额连接均在锁外释放。
     fn recycle(&self, conn: AsyncSmtpConnection) {
-        let mut pool = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-        if pool.entries.len() < POOL_MAX_IDLE_CONNECTIONS as usize {
-            let expires = Instant::now() + POOL_IDLE_TIMEOUT;
-            pool.entries.push_back((expires, conn));
-            // 只有进入空闲状态才启动回收。任务仅持弱引用，客户端可以在 runtime 外析构。
-            if pool.cleanup.is_none() {
-                pool.cleanup = Some(tokio::spawn(IdlePool::expire(
-                    Arc::downgrade(&self.idle),
-                    expires,
-                )));
+        let mut overflow = Some(conn);
+        {
+            let mut pool = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+            if pool.entries.len() < POOL_MAX_IDLE_CONNECTIONS as usize {
+                let expires = Instant::now() + POOL_IDLE_TIMEOUT;
+                if let Some(conn) = overflow.take() {
+                    pool.entries.push_back((expires, conn));
+                }
+                // 只有进入空闲状态才启动回收。任务仅持弱引用，客户端可以在 runtime 外析构。
+                if pool.cleanup.is_none() {
+                    pool.cleanup = Some(tokio::spawn(IdlePool::expire(
+                        Arc::downgrade(&self.idle),
+                        expires,
+                    )));
+                }
             }
         }
+        // 超额连接在释放池锁后再析构，避免 socket 关闭阻塞并发 checkout/recycle。
+        drop(overflow);
     }
 }
 
@@ -172,27 +179,36 @@ struct IdlePool {
 }
 
 impl IdlePool {
-    /// 睡到最早到期时间并释放已过期连接。等待期间不持有池或连接的强引用。
+    /// 睡到最早到期时间并在锁外释放已过期连接。等待期间不持有池或连接的强引用。
     async fn expire(pool: Weak<Mutex<Self>>, mut deadline: Instant) {
         loop {
             time::sleep_until(deadline).await;
             let Some(pool) = pool.upgrade() else { return };
-            let mut pool = pool.lock().unwrap_or_else(PoisonError::into_inner);
-            let now = Instant::now();
-            while pool
-                .entries
-                .front()
-                .is_some_and(|(expires, _)| *expires <= now)
-            {
-                pool.entries.pop_front();
-            }
-            // 与归还在同一临界区决定下次唤醒，池空则由下次归还重新启动任务。
-            if let Some((expires, _)) = pool.entries.front() {
-                deadline = *expires;
-            } else {
-                pool.cleanup = None;
-                return;
-            }
+            let mut expired = Vec::new();
+            let next_deadline = {
+                let mut pool = pool.lock().unwrap_or_else(PoisonError::into_inner);
+                let now = Instant::now();
+                while pool
+                    .entries
+                    .front()
+                    .is_some_and(|(expires, _)| *expires <= now)
+                {
+                    if let Some((_, conn)) = pool.entries.pop_front() {
+                        expired.push(conn);
+                    }
+                }
+                // 与归还在同一临界区决定下次唤醒，池空则由下次归还重新启动任务。
+                if let Some((expires, _)) = pool.entries.front() {
+                    Some(*expires)
+                } else {
+                    pool.cleanup = None;
+                    None
+                }
+            };
+            // 在释放池锁后集中丢弃过期连接，缩短互斥锁持有时间。
+            drop(expired);
+            let Some(next) = next_deadline else { return };
+            deadline = next;
         }
     }
 }

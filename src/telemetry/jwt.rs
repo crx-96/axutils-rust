@@ -2,22 +2,9 @@ use std::time::Instant;
 
 use crate::jwt::JwtError;
 
+/// 记录 JWT 编解码器全局初始化结果与脱敏耗时事件。
 pub(crate) fn record_client_init(result: &Result<(), JwtError>, started: Instant) {
-    match result {
-        Ok(()) => ::tracing::debug!(
-            target: "axutils::jwt",
-            operation = "codec_init",
-            outcome = "success",
-            duration_ms = super::duration_ms(started),
-        ),
-        Err(error) => ::tracing::warn!(
-            target: "axutils::jwt",
-            operation = "codec_init",
-            outcome = "error",
-            error_kind = error_kind(error),
-            duration_ms = super::duration_ms(started),
-        ),
-    }
+    super::record_client_init_event!("axutils::jwt", "codec_init", result, started, error_kind);
 }
 
 fn error_kind(error: &JwtError) -> &'static str {

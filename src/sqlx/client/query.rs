@@ -1,5 +1,7 @@
 //! 查询构造、执行与有界结果收集；连接池生命周期由父模块维护。
 
+use std::future::Future;
+
 use futures_util::{Stream, StreamExt};
 use sqlx::{
     Any, Error as UpstreamSqlxError, FromRow, SqlSafeStr,
@@ -104,20 +106,13 @@ impl SqlxClient {
         &self,
         query: Query<'q, Any, AnyArguments>,
     ) -> Result<AnyQueryResult, SqlxError> {
-        #[cfg(feature = "tracing")]
-        let started = std::time::Instant::now();
-        let result = async {
-            // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
-            ensure_runtime()?;
+        self.run_traced("execute", 0, |_| 0, async {
             query
                 .execute(&self.pool)
                 .await
                 .map_err(|error| SqlxError::from_upstream(&error))
-        }
-        .await;
-        #[cfg(feature = "tracing")]
-        sqlx_trace::record_event("execute", self.driver, 0, 0, &result, started);
-        result
+        })
+        .await
     }
 
     /// 读取一个原生 SQLx row；没有结果时返回 [`SqlxError::RowNotFound`]。
@@ -137,27 +132,18 @@ impl SqlxClient {
         &self,
         query: Query<'q, Any, AnyArguments>,
     ) -> Result<SqlxRow, SqlxError> {
-        #[cfg(feature = "tracing")]
-        let started = std::time::Instant::now();
-        let result = async {
-            // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
-            ensure_runtime()?;
-            query
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|error| SqlxError::from_upstream(&error))
-        }
-        .await;
-        #[cfg(feature = "tracing")]
-        sqlx_trace::record_event(
+        self.run_traced(
             "fetch_one",
-            self.driver,
-            usize::from(result.is_ok()),
             0,
-            &result,
-            started,
-        );
-        result
+            |result| usize::from(result.is_ok()),
+            async {
+                query
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(|error| SqlxError::from_upstream(&error))
+            },
+        )
+        .await
     }
 
     /// 读取一个映射为 `T` 的 row；没有结果时返回 [`SqlxError::RowNotFound`]。
@@ -182,27 +168,18 @@ impl SqlxClient {
     where
         T: Send + Unpin + for<'r> FromRow<'r, SqlxRow>,
     {
-        #[cfg(feature = "tracing")]
-        let started = std::time::Instant::now();
-        let result = async {
-            // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
-            ensure_runtime()?;
-            query
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|error| SqlxError::from_upstream(&error))
-        }
-        .await;
-        #[cfg(feature = "tracing")]
-        sqlx_trace::record_event(
+        self.run_traced(
             "fetch_one_as",
-            self.driver,
-            usize::from(result.is_ok()),
             0,
-            &result,
-            started,
-        );
-        result
+            |result| usize::from(result.is_ok()),
+            async {
+                query
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(|error| SqlxError::from_upstream(&error))
+            },
+        )
+        .await
     }
 
     /// 最多读取一个原生 row；没有结果时返回 `None`。
@@ -222,27 +199,18 @@ impl SqlxClient {
         &self,
         query: Query<'q, Any, AnyArguments>,
     ) -> Result<Option<SqlxRow>, SqlxError> {
-        #[cfg(feature = "tracing")]
-        let started = std::time::Instant::now();
-        let result = async {
-            // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
-            ensure_runtime()?;
-            query
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|error| SqlxError::from_upstream(&error))
-        }
-        .await;
-        #[cfg(feature = "tracing")]
-        sqlx_trace::record_event(
+        self.run_traced(
             "fetch_optional",
-            self.driver,
-            usize::from(result.as_ref().ok().is_some_and(Option::is_some)),
             0,
-            &result,
-            started,
-        );
-        result
+            |result| usize::from(result.as_ref().ok().is_some_and(Option::is_some)),
+            async {
+                query
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|error| SqlxError::from_upstream(&error))
+            },
+        )
+        .await
     }
 
     /// 最多读取一个映射为 `T` 的 row；没有结果时返回 `None`。
@@ -267,27 +235,18 @@ impl SqlxClient {
     where
         T: Send + Unpin + for<'r> FromRow<'r, SqlxRow>,
     {
-        #[cfg(feature = "tracing")]
-        let started = std::time::Instant::now();
-        let result = async {
-            // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
-            ensure_runtime()?;
-            query
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|error| SqlxError::from_upstream(&error))
-        }
-        .await;
-        #[cfg(feature = "tracing")]
-        sqlx_trace::record_event(
+        self.run_traced(
             "fetch_optional_as",
-            self.driver,
-            usize::from(result.as_ref().ok().is_some_and(Option::is_some)),
             0,
-            &result,
-            started,
-        );
-        result
+            |result| usize::from(result.as_ref().ok().is_some_and(Option::is_some)),
+            async {
+                query
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|error| SqlxError::from_upstream(&error))
+            },
+        )
+        .await
     }
 
     /// 逐行收集原生 row，并在消费第 `max_rows + 1` 行时返回 [`SqlxError::RowLimitExceeded`]。
@@ -310,31 +269,13 @@ impl SqlxClient {
         &self,
         query: Query<'q, Any, AnyArguments>,
     ) -> Result<Vec<SqlxRow>, SqlxError> {
-        #[cfg(feature = "tracing")]
-        let started = std::time::Instant::now();
-        let result = async {
-            // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
-            ensure_runtime()?;
-            collect_bounded_rows(query.fetch(&self.pool), self.max_rows).await
-        }
-        .await;
-        // 仅记录可安全观察的数量；SQL、参数、行内容和原始错误不进入事件。
-        #[cfg(feature = "tracing")]
-        let observed_rows = match &result {
-            Ok(rows) => rows.len(),
-            Err(SqlxError::RowLimitExceeded { limit }) => *limit,
-            Err(_) => 0,
-        };
-        #[cfg(feature = "tracing")]
-        sqlx_trace::record_event(
+        self.run_traced(
             "fetch_all",
-            self.driver,
-            observed_rows,
             self.max_rows,
-            &result,
-            started,
-        );
-        result
+            observed_vec_rows,
+            collect_bounded_rows(query.fetch(&self.pool), self.max_rows),
+        )
+        .await
     }
 
     /// 逐行收集映射为 `T` 的结果，并在消费第 `max_rows + 1` 行时返回限制错误。
@@ -359,31 +300,13 @@ impl SqlxClient {
     where
         T: Send + Unpin + for<'r> FromRow<'r, SqlxRow>,
     {
-        #[cfg(feature = "tracing")]
-        let started = std::time::Instant::now();
-        let result = async {
-            // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
-            ensure_runtime()?;
-            collect_bounded_rows(query.fetch(&self.pool), self.max_rows).await
-        }
-        .await;
-        // 仅记录可安全观察的数量；SQL、参数、行内容和原始错误不进入事件。
-        #[cfg(feature = "tracing")]
-        let observed_rows = match &result {
-            Ok(rows) => rows.len(),
-            Err(SqlxError::RowLimitExceeded { limit }) => *limit,
-            Err(_) => 0,
-        };
-        #[cfg(feature = "tracing")]
-        sqlx_trace::record_event(
+        self.run_traced(
             "fetch_all_as",
-            self.driver,
-            observed_rows,
             self.max_rows,
-            &result,
-            started,
-        );
-        result
+            observed_vec_rows,
+            collect_bounded_rows(query.fetch(&self.pool), self.max_rows),
+        )
+        .await
     }
 
     /// 读取标量查询的第一列；无行时返回 [`SqlxError::RowNotFound`]。
@@ -407,27 +330,56 @@ impl SqlxClient {
         T: Send + Unpin,
         (T,): for<'r> FromRow<'r, SqlxRow>,
     {
-        #[cfg(feature = "tracing")]
-        let started = std::time::Instant::now();
-        let result = async {
-            // 执行前只检查调用方上下文，底层错误统一转换为不含 SQL/参数的类别。
-            ensure_runtime()?;
-            query
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|error| SqlxError::from_upstream(&error))
-        }
-        .await;
-        #[cfg(feature = "tracing")]
-        sqlx_trace::record_event(
+        self.run_traced(
             "fetch_scalar",
-            self.driver,
-            usize::from(result.is_ok()),
             0,
-            &result,
-            started,
-        );
+            |result| usize::from(result.is_ok()),
+            async {
+                query
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(|error| SqlxError::from_upstream(&error))
+            },
+        )
+        .await
+    }
+
+    /// 统一执行 runtime 检查、查询 future 与条件化脱敏观测，消除 8 个查询入口的重复样板。
+    async fn run_traced<T, Fut>(
+        &self,
+        operation: &'static str,
+        max_rows: usize,
+        observed_rows: impl FnOnce(&Result<T, SqlxError>) -> usize,
+        run: Fut,
+    ) -> Result<T, SqlxError>
+    where
+        Fut: Future<Output = Result<T, SqlxError>>,
+    {
+        // 仅当目标事件至少可能被订阅（WARN 及更细级别）时才采样时钟，减少常规无 tracing 路径的系统调用。
+        #[cfg(feature = "tracing")]
+        let started = ::tracing::enabled!(target: "axutils::sqlx", ::tracing::Level::WARN)
+            .then(std::time::Instant::now);
+        let result = match ensure_runtime() {
+            Ok(()) => run.await,
+            Err(error) => Err(error),
+        };
+        #[cfg(feature = "tracing")]
+        if let Some(started) = started {
+            let rows = observed_rows(&result);
+            sqlx_trace::record_event(operation, self.driver, rows, max_rows, &result, started);
+        }
+        #[cfg(not(feature = "tracing"))]
+        let _ = (operation, max_rows, observed_rows);
         result
+    }
+}
+
+/// 统计批量流式查询可安全观测的行数；超限时记录配置上限而非实际未消费行数。
+fn observed_vec_rows<T>(result: &Result<Vec<T>, SqlxError>) -> usize {
+    match result {
+        Ok(rows) => rows.len(),
+        Err(SqlxError::RowLimitExceeded { limit }) => *limit,
+        Err(_) => 0,
     }
 }
 

@@ -4,7 +4,5 @@ use axutils::jwt::{
     JwtAlgorithm, JwtCodec, JwtConfig, JwtError, JwtSigningKey, JwtValidation, JwtVerificationKey,
 };
 
-include!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/support/jwt_codec_tests.rs"
-));
+#[path = "jwt_codec/cases.rs"]
+mod cases;

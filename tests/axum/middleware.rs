@@ -59,10 +59,7 @@ async fn request_id_removes_spoofed_input_and_overwrites_handler_response() {
 async fn timeout_returns_configured_408() {
     let server = AxumApp::from_router(Router::new().route(
         "/slow",
-        get(|| async {
-            tokio_time::sleep(Duration::from_secs(1)).await;
-            "late"
-        }),
+        get(|| async { std::future::pending::<&'static str>().await }),
     ))
     .into_server_builder()
     .with_timeout(Duration::from_millis(10), AxumTimeoutStatus::RequestTimeout)

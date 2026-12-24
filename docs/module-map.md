@@ -173,7 +173,7 @@ use axutils::{
 - Client、config、transport、codec、policy、validation 等实现位于 `src/<domain>/`。
 - Email/HTTP/JWT/Redis/SQLx/Scheduler/Axum 的状态入口位于各领域 `global.rs`；
   Crypto/Logging 使用 `facade.rs`，其他无状态领域工具也在各自 `facade.rs`。
-- `src/utils/*_utils.rs` 聚合对应领域工具；Format/Path/Random/Reg 在 `utils` 内实现。
+- `src/utils/mod.rs` 直接重导出各领域 `global`/`facade` 工具入口；Format/Path/Random/Reg 在 `src/utils/` 内实现。
 - 事件适配位于 `src/telemetry/<domain>.rs`；与 Logging 的职责边界见架构文档。
 
 主要内部协作边界：
@@ -182,11 +182,12 @@ use axutils::{
 | --- | --- | --- |
 | Config | `loader.rs`、`value.rs`、`value/de.rs`、各格式后端 | 加载器策略、公开值树、serde 预算访问器及真实格式解析分别维护；TOML 使用原始节点区分日期与用户表 |
 | FS | `ops.rs`、`ops/sync.rs`、`ops/asynchronous.rs` | 共享纯校验/错误映射，同步与异步执行分开 |
-| HTTP | `config.rs`、`deduplication.rs`、`coalesce.rs` | 客户端配置、公开去重策略与内部缓存/合并状态分开 |
+| HTTP | `config.rs`、`deduplication.rs`、`coalesce.rs`、`coalesce/cache.rs`、`policy.rs` | 客户端配置、公开去重策略、内部合并状态、完成缓存与发布策略分开 |
 | Axum | `server.rs`、`shutdown.rs`、`middleware/` | 服务编排、启动/运行/关闭状态、各 provider 适配分开；Tower 配额及 Governor 清理在对应适配模块 |
-| Redis | `client/backend.rs`、`client/backend/pool.rs`、`client/input.rs`、`commands.rs` | 拓扑装配、同步池生命周期、批量输入收集与命令/slot 校验分开；`backend/fake.rs` 仅供测试 |
-| SQLx | `client.rs`、`client/query.rs` | 池/事务生命周期与查询执行/受限结果收集分开 |
+| Redis | `client/backend.rs`、`client/backend/pool.rs`、`client/input.rs`、`client/sync.rs`、`client/asynchronous.rs`、`commands.rs` | 拓扑装配、同步池生命周期、批量输入收集、命令/slot 校验与同步/异步执行分开；`backend/fake.rs` 仅供测试 |
+| SQLx | `config.rs`、`client.rs`、`client/query.rs` | 连接配置校验、池/事务生命周期与查询执行/受限结果收集分开 |
 | Scheduler | `task.rs`、`schedule.rs` | 有界登记/取消/发布与时间锚点/串行执行分开 |
+| Logging | `config.rs`、`error.rs`、`facade.rs` | 日志过滤/文件配置、脱敏错误分类与同步全局 subscriber 初始化分开 |
 
 以上均为私有实现路径，外部继续使用本文件前文列出的 canonical API。
 

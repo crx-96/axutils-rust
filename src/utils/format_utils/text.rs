@@ -60,25 +60,53 @@ impl FormatUtils {
     /// );
     /// ```
     pub fn replace_placeholders(template: &str, replacements: &[(&str, &str)]) -> String {
-        let mut output = String::with_capacity(template.len());
-        let mut rest = template;
+        if template.is_empty() || replacements.is_empty() {
+            return template.to_owned();
+        }
 
-        // 沿原文的字符边界前进，从而先发现最早位置；find 保留相同位置的表内优先级。
-        while let Some(character) = rest.chars().next() {
-            if let Some(&(marker, value)) = replacements
-                .iter()
-                .find(|(marker, _)| !marker.is_empty() && rest.starts_with(*marker))
-            {
-                // 只跳过原标记，替换值直接进入结果，防止注入的标记被递归展开。
-                output.push_str(value);
-                rest = &rest[marker.len()..];
+        // 用 256 字节首字节表快速跳过绝不可能是任何非空标记起点的字节，避免逐位置遍历全表。
+        let mut first_bytes = [false; 256];
+        let mut has_non_empty = false;
+        for &(marker, _) in replacements {
+            if let Some(&first) = marker.as_bytes().first() {
+                first_bytes[first as usize] = true;
+                has_non_empty = true;
+            }
+        }
+        if !has_non_empty {
+            return template.to_owned();
+        }
+
+        let bytes = template.as_bytes();
+        let mut output = String::new();
+        let mut copied = 0;
+        let mut index = 0;
+
+        // 仅在首字节命中时按表顺序匹配，严格保持最早位置与表内优先语义；替换值不再扫描。
+        while index < bytes.len() {
+            if !first_bytes[bytes[index] as usize] {
+                index += 1;
                 continue;
             }
-
-            // 当前边界没有匹配时保留一个完整 Unicode 字符，并继续处理剩余原文。
-            output.push(character);
-            rest = &rest[character.len_utf8()..];
+            if let Some(&(marker, value)) = replacements.iter().find(|(marker, _)| {
+                !marker.is_empty() && bytes[index..].starts_with(marker.as_bytes())
+            }) {
+                if copied == 0 {
+                    output.reserve(template.len());
+                }
+                output.push_str(&template[copied..index]);
+                output.push_str(value);
+                index += marker.len();
+                copied = index;
+                continue;
+            }
+            index += 1;
         }
+
+        if copied == 0 {
+            return template.to_owned();
+        }
+        output.push_str(&template[copied..]);
         output
     }
 }

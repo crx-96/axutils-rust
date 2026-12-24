@@ -1,6 +1,6 @@
 //! 保留 Axum 状态类型并延迟组装中间件的应用构建器。
 
-use std::convert::Infallible;
+use std::{convert::Infallible, fmt};
 
 use axum::{
     Router,
@@ -51,6 +51,15 @@ pub struct AxumApp<S = (), G = IdentityLayerStack, R = IdentityLayerStack> {
     matched: R,
     /// 是否登记过匹配路由 layer，用于在空路由上生成稳定构建错误。
     has_matched_layer: bool,
+}
+
+impl<S, G, R> fmt::Debug for AxumApp<S, G, R> {
+    /// 仅输出非敏感构建标志，不要求 `S`/`G`/`R` 实现 `Debug`。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AxumApp")
+            .field("has_matched_layer", &self.has_matched_layer)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S> AxumApp<S>

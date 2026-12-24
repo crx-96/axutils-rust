@@ -1,5 +1,6 @@
 //! 请求准备与共享错误映射。
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use url::Url;
@@ -16,8 +17,8 @@ pub(super) struct PreparedRequest {
     pub(super) url: Url,
     /// 即将执行的方法，传输层仍验证公开 Custom 变体的 token。
     pub(super) method: HttpMethod,
-    /// 完成跨源过滤与默认/请求合并的有界 header。
-    pub(super) headers: HttpHeaders,
+    /// 完成跨源过滤与默认/请求合并的有界只读 header，通过 Arc 供传输与合并键零拷贝共享。
+    pub(super) headers: Arc<HttpHeaders>,
     /// 可选的已限长拥有型正文；异步末次尝试可直接移走以省去整块拷贝。
     pub(super) body: Option<Vec<u8>>,
     /// 记录原始请求是否携带正文，即使异步末次尝试移走正文仍可供缓存资格判断。
@@ -58,12 +59,12 @@ impl HttpClient {
             .config
             .base_url_ref()
             .is_some_and(|base_url| !same_origin(base_url, &url));
-        // 直接按值合入请求 header 并跳过跨源敏感默认项，免去中间副本与重复克隆。
-        let headers = HttpHeaders::merge_request(
+        // 直接按值合入请求 header 并跳过跨源敏感默认项，通过 Arc 与合并键零拷贝共享。
+        let headers = Arc::new(HttpHeaders::merge_request(
             self.config.default_headers(),
             request_headers,
             strip_sensitive_defaults,
-        )?;
+        )?);
         let timeout = timeout.unwrap_or(self.config.request_timeout());
         let retry_policy = retry_policy.unwrap_or_else(|| self.config.retry_policy().clone());
         let deduplication_opt_in = deduplication_policy.is_some();

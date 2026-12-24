@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::lockfile_cache;
+
 use super::parse::{canonical_features, compile_fail_diagnostic_tokens, metadata_for};
 use super::{
     BlockMetadata, CompileMode, DirectDependency, Document, Fence,
@@ -363,30 +365,20 @@ fn write_group_manifest(manifest: &Path, group: &GroupKey) -> io::Result<String>
 }
 
 fn cached_group_lockfile_path(target_dir: &Path, manifest_text: &str) -> PathBuf {
-    let root_manifest =
-        fs::read_to_string(Path::new(ROOT_MANIFEST).join("Cargo.toml")).unwrap_or_default();
-    let mut hasher = DefaultHasher::new();
-    (manifest_text, root_manifest).hash(&mut hasher);
-    target_dir
-        .join("lockfiles")
-        .join(format!("group-{:016x}.lock", hasher.finish()))
+    lockfile_cache::cached_lockfile_path(
+        target_dir,
+        "group",
+        manifest_text,
+        Path::new(ROOT_MANIFEST),
+    )
 }
 
 fn seed_cached_lockfile(group_dir: &Path, lock_cache: &Path) {
-    if lock_cache.is_file() {
-        let _ = fs::copy(lock_cache, group_dir.join("Cargo.lock"));
-    }
+    let _ = lockfile_cache::seed_cached_lockfile(group_dir, lock_cache);
 }
 
 fn persist_cached_lockfile(group_dir: &Path, lock_cache: &Path) {
-    let generated = group_dir.join("Cargo.lock");
-    if lock_cache.is_file() || !generated.is_file() {
-        return;
-    }
-    if let Some(parent) = lock_cache.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::copy(generated, lock_cache);
+    lockfile_cache::persist_cached_lockfile(group_dir, lock_cache);
 }
 
 fn dependency_manifest_line(dependency: &DirectDependencyKey) -> String {

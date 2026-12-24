@@ -17,6 +17,10 @@
 //! 默认 feature 为空。异步、网络、数据库、配置、模板和加密后端均通过各自的能力
 //! feature 显式启用；启用通用 `tokio` 只提供 Tokio 工具，不会隐式开放其他领域的异步 API。
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
+
 #[cfg(feature = "tracing")]
 mod telemetry;
 

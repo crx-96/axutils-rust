@@ -4,6 +4,44 @@
 重大重构同时提供简短的结构与维护摘要；检查结果由实际验收交付说明，不将未执行的测试记为通过。
 未发布的变更记入 `[Unreleased]`，发布时按 `Cargo.toml` 的 `[package].version` 归档。
 
+## [3.3.0]
+
+### Fixed
+
+- 修复 HTTP 合并请求在启用 `tracing` 且选为 leader 时，若自定义 `Subscriber` 在 `leader` 观测事件回调中 panic，因 `SyncLeaderGuard`/`AsyncLeaderGuard` 尚未建立而导致在途键与容量槽位永久遗留的异常窗口；守卫现提前至 `Leader` 分支首句建立且不吞没 panic。
+- 加固 `Axum` 生命周期关闭状态机全部 8 处状态锁访问（含 `StartGuard::drop` 与 `ActiveGuard::drop`），改用 `PoisonError::into_inner` 安全恢复，防止锁毒化后在 `Drop` 或状态查询/迁移路径触发二次 panic。
+
+### Changed
+
+- 将 `TokioError::Display` 文案由中文统一为脱敏英文，与其余公开错误类型保持一致；枚举变体、`Error::source()` 与错误分类不变。
+- 将生产无用的 `serde/derive` 从 `[dependencies]` 迁至 `[dev-dependencies]`，并移除 `serde_json/unbounded_depth`（保留 `jwt` 所需的 `serde_json?/raw_value`）；若下游依赖 `axutils` 间接启用 `serde/derive` 或超深 JSON 解析，请在下游 `Cargo.toml` 中显式声明对应 feature。
+
+### Refactored
+
+- 删除 14 个 3–5 行私有 `src/utils/*_utils.rs` 转发空壳，由 `src/utils/mod.rs` 直接 `pub use` 各领域 `*Utils`（公共路径与 feature gate 100% 不变），仅保留 4 个独立无状态实现模块（`format_utils`/`path_utils`/`random_utils`/`reg_utils`）。
+- 统一内部目录与职责边界：拆分 `src/logging/{config,error}.rs`、`src/http/coalesce/cache.rs`，将 `crypto/aes` 与 `redis/client/{sync,asynchronous}` 统一为 `name.rs + name/` 风格；修正 `redis::invalidation` 通过 `crate::tokio` 受控内部接口调用运行时能力；收拢 `telemetry` 重复 `#[cfg]` 与初始化事件宏、`sqlx` 8 处查询样板、`redis` 同步/异步命令装配及 `axum` Governor 配置与单一清理定时器。
+- 补齐全部 22 个缺失 `Debug` 的公开类型（敏感/客户端/泛型/缓冲类型采用脱敏手写 `Debug` 且不加多余泛型 bounds），在 `src/lib.rs` 启用 `#![cfg_attr(not(test), forbid(unsafe_code))]`、`#![cfg_attr(docsrs, feature(doc_cfg))]` 与 `#![warn(missing_docs, missing_debug_implementations, unreachable_pub)]`，并在 `docs.rs` 元数据与 CI 启用 `-W missing_docs`。
+
+### Performance
+
+- 实测驱动的热路径优化（无收益或噪声内实验均已回退）：
+  - **HTTP**：`CompletedCache` 引入 `generation: u64` 懒删除与队列硬上限/溢出压缩、`finish` 移出外锁 `publish`、`Arc<HttpHeaders>` 与 `RequestKey` 预存哈希、`AsyncFlight::wait` 改栈上 `pin!`、Header 单遍构造与有界 `Content-Length` 预分配（`set_overwrite_8` -14.0%、`completed_cache_hit` -16.25%）。
+  - **Redis**：异步单机与 Cluster 连接增加仅缓存成功态的 `OnceLock` 无锁快路径（保留失败共享、重试、取消与事务独立锁），`invalidation/pending` 按有界条数精确预分配批次容器。
+  - **Crypto & JWT**：Base64 静态 `const` 引擎、Hex 单遍 256B LUT 解码、JWT 12 算法预编码头与直接 `sign`/`verify`（`hex/decode_1k` -68.8%、`jwt/hs256/encode` -21.8%、`decode` -15.3%）。
+  - **核心纯计算域**：`replace_placeholders` 首字节过滤表（-77.2%）、`mask` ASCII 快路径（-54.3%）、`is_phone_cn`（-88.6%）与 `is_email_strict` 纯字节校验、`PathUtils::join` 单遍组件栈（-33.9%）、`time::template` 常用格式字节快路径（-89.7%）、`convert::integer_to_string` 精确分配（-12.8%）、`config::env` `BTreeMap::entry`（-28.8%）。
+  - **I/O 与 Runtime**：`fs` 读文件 1 MiB 有界预分配与流式传输 buffer 复用（`read_bytes_64k` -28.9%、`copy_file_with_64k` -21.0%）、`TokioTaskGroup` 读写锁并发 `spawn`、`Scheduler` 无锁 `AtomicU64` 实例 ID、`Email` `IdlePool` 锁外 Drop 过期连接、`SQLx` 条件时钟采样。
+
+### Testing & CI
+
+- 重做 HTTP 并发合并与缓存边界夹具（受控门控 + `capacity_bypass` 断言），消除 7 处 `TcpListener` 1ms 轮询与 1s 固定 sleep，迁移 `jwt_codec_tests.rs` 至 `tests/jwt_codec/`。
+- 合并纯逻辑小 target 至 `tests/core.rs` 并合入 `redis_serde` 至 `tests/redis.rs`，为单 gate `axum`/`scheduler`/`jwt` 试点 `[[test]] required-features`；抽取共享原子 `Cargo.lock` 缓存并补齐根 manifest 全 feature 完整性校验；补齐 `telemetry`/`time`/`http`/`axum`/`tokio`/`email`/`sqlx` 高风险覆盖率盲区。
+- 接入 `cargo-nextest`、`cargo-llvm-cov`、5 域独立 `criterion` 基准、`cargo-deny` 与 `cargo-semver-checks`；CI 拆出独立 `package` job 与 `feature_matrix` 17 共享组（3 shard）+ 第 18 组独立 job，并保留 MSRV 全量 `--all-features` 测试。
+
+### Documentation
+
+- 同步更新 `README.md`、`AGENTS.md`、`docs/architecture.md`、`docs/module-map.md`、`docs/develop.md`、`docs/examples/time.md` 及项目审查 Skill；新增 `SECURITY.md` 与 `CONTRIBUTING.md`。
+- 更新 [README.md](README.md) 与 [docs/examples](docs/examples/) 中的版本引用至 `3.3.0` / `3.3`。
+
 ## [3.2.0]
 
 ### Refactored

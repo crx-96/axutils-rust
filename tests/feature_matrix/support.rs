@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     fs,
-    hash::{DefaultHasher, Hash, Hasher},
     io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -10,6 +9,8 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+use crate::lockfile_cache;
 
 #[derive(Clone, Copy)]
 pub(super) struct FixtureCase {
@@ -291,32 +292,20 @@ fn copy_fixture_to_temporary_directory(
 }
 
 fn cached_lockfile_path(target_dir: &Path, fixture_name: &str, manifest_text: &str) -> PathBuf {
-    let root_manifest =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-            .unwrap_or_default();
-    let mut hasher = DefaultHasher::new();
-    (fixture_name, manifest_text, root_manifest).hash(&mut hasher);
-    let safe_name = fixture_name.replace(['/', '\\'], "_");
-    target_dir
-        .join("lockfiles")
-        .join(format!("{safe_name}-{:016x}.lock", hasher.finish()))
+    lockfile_cache::cached_lockfile_path(
+        target_dir,
+        fixture_name,
+        manifest_text,
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+    )
 }
 
 fn seed_cached_lockfile(fixture_dir: &Path, lock_cache: &Path) {
-    if lock_cache.is_file() {
-        let _ = fs::copy(lock_cache, fixture_dir.join("Cargo.lock"));
-    }
+    let _ = lockfile_cache::seed_cached_lockfile(fixture_dir, lock_cache);
 }
 
 fn persist_cached_lockfile(fixture_dir: &Path, lock_cache: &Path) {
-    let generated = fixture_dir.join("Cargo.lock");
-    if lock_cache.is_file() || !generated.is_file() {
-        return;
-    }
-    if let Some(parent) = lock_cache.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::copy(generated, lock_cache);
+    lockfile_cache::persist_cached_lockfile(fixture_dir, lock_cache);
 }
 
 fn copy_fixture_directory(source: &Path, destination: &Path) {
@@ -532,16 +521,16 @@ fn cargo_tree(key: &TreeKey) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let manifest = target.path().join("Cargo.toml");
-    fs::write(
-        &manifest,
-        format!(
-            "[package]\nname = \"axutils-dependency-tree\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[features]\nselected = [{forwarded}]\n\n[dependencies]\naxutils = {{ path = \"{repository}\", default-features = false }}\n"
-        ),
-    )
-    .expect("failed to write dependency tree manifest");
+    let manifest_text = format!(
+        "[package]\nname = \"axutils-dependency-tree\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[features]\nselected = [{forwarded}]\n\n[dependencies]\naxutils = {{ path = \"{repository}\", default-features = false }}\n"
+    );
+    fs::write(&manifest, &manifest_text).expect("failed to write dependency tree manifest");
     fs::create_dir_all(target.path().join("src")).expect("failed to create dependency tree source");
     fs::write(target.path().join("src/lib.rs"), "")
         .expect("failed to write dependency tree source");
+    // 复用共享锁文件缓存播种，减少同组 cargo tree 的重复依赖解析。
+    let lock_cache = cached_lockfile_path(&shared_build_target(), "cargo-tree", &manifest_text);
+    seed_cached_lockfile(target.path(), &lock_cache);
 
     let mut command = Command::new("cargo");
     command
@@ -569,6 +558,7 @@ fn cargo_tree(key: &TreeKey) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
+    persist_cached_lockfile(target.path(), &lock_cache);
     let tree = String::from_utf8(output.stdout).expect("cargo tree output must be UTF-8");
     target.cleanup();
     tree

@@ -5,6 +5,8 @@
 //! 临时 crate；`compile_fail` fence 仍逐例隔离。局部验证可通过
 //! `AXUTILS_DOCS_EXAMPLE_FILTER` 选择文档。
 
+#[path = "support/lockfile_cache.rs"]
+mod lockfile_cache;
 #[path = "docs_examples/parse.rs"]
 mod parse;
 #[path = "docs_examples/runner.rs"]

@@ -4,7 +4,7 @@ use std::{
     fmt,
     future::Future,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use super::AxumError;
@@ -111,6 +111,12 @@ impl Shared {
             notify: Notify::new(),
         }
     }
+
+    /// 获取生命周期状态锁；即使先前持有者在临界区内 panic 导致锁毒化，仍恢复内部状态，
+    /// 避免在状态查询、迁移或 `Drop` 路径中触发二次 panic。
+    pub(super) fn lock_phase(&self) -> MutexGuard<'_, Phase> {
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// 可 clone 的程序化关闭句柄；clone 共享同一服务身份。
@@ -127,6 +133,13 @@ impl Shared {
 pub struct AxumShutdownHandle {
     /// 与 server 共用的状态和通知，不拥有额外监听器或启动权。
     pub(super) shared: Arc<Shared>,
+}
+
+impl fmt::Debug for AxumShutdownHandle {
+    /// 仅输出类型名称，不在格式化路径加锁读取内部状态机。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AxumShutdownHandle").finish_non_exhaustive()
+    }
 }
 impl AxumShutdownHandle {
     /// 请求 graceful shutdown。首次调用保存原因；draining 期间重复调用返回原原因。
@@ -147,7 +160,7 @@ impl AxumShutdownHandle {
     /// ```
     pub fn shutdown(&self, reason: AxumShutdownReason) -> Result<AxumShutdownReason, AxumError> {
         // 在同一临界区确定首个关闭原因，重复调用只读取它，不能覆盖。
-        let mut phase = self.shared.phase.lock().expect("Axum phase mutex poisoned");
+        let mut phase = self.shared.lock_phase();
         match &*phase {
             Phase::Running => {
                 *phase = Phase::Draining(reason.clone());
@@ -172,7 +185,7 @@ impl StartGuard {
     /// 仅允许 Ready 进入 Starting；其他状态返回对应生命周期错误。
     pub(super) fn reserve(shared: Arc<Shared>) -> Result<Self, AxumError> {
         // 状态检查和占位在同一把锁下完成，阻止 server clone 并发启动。
-        let mut p = shared.phase.lock().expect("Axum phase mutex poisoned");
+        let mut p = shared.lock_phase();
         match *p {
             Phase::Ready => {
                 *p = Phase::Starting;
@@ -192,7 +205,7 @@ impl StartGuard {
             .shared
             .take()
             .expect("StartGuard must hold shared state before activation");
-        *shared.phase.lock().expect("Axum phase mutex poisoned") = Phase::Running;
+        *shared.lock_phase() = Phase::Running;
         ActiveGuard {
             shared: Some(shared),
         }
@@ -202,7 +215,7 @@ impl Drop for StartGuard {
     /// 只回滚未进入 Running 的 Starting 占位；外部调用在 Starting 阶段只读，状态必为 Starting。
     fn drop(&mut self) {
         if let Some(shared) = self.shared.take() {
-            *shared.phase.lock().expect("Axum phase mutex poisoned") = Phase::Ready;
+            *shared.lock_phase() = Phase::Ready;
         }
     }
 }
@@ -215,7 +228,7 @@ impl ActiveGuard {
     /// 标记正常关闭完成，推进至 Stopped 终态并解除异常退出回滚。
     pub(super) fn finish(mut self) {
         if let Some(shared) = self.shared.take() {
-            *shared.phase.lock().expect("Axum phase mutex poisoned") = Phase::Stopped;
+            *shared.lock_phase() = Phase::Stopped;
         }
     }
 }
@@ -223,7 +236,7 @@ impl Drop for ActiveGuard {
     /// 取消或错误返回不能被误报为 Stopped，同时确保提前通知不会丢失。
     fn drop(&mut self) {
         if let Some(shared) = self.shared.take() {
-            *shared.phase.lock().expect("Axum phase mutex poisoned") = Phase::Abandoned;
+            *shared.lock_phase() = Phase::Abandoned;
             // Axum 将 graceful future 放入独立 task；它可能尚未首次 poll，必须保存通知许可。
             shared.notify.notify_one();
         }
@@ -237,7 +250,7 @@ fn record_shutdown(
     shared: &Shared,
     result: Result<AxumShutdownReason, AxumError>,
 ) -> Result<AxumShutdownReason, AxumError> {
-    let mut phase = shared.phase.lock().expect("Axum phase mutex poisoned");
+    let mut phase = shared.lock_phase();
     match (result, &*phase) {
         (Ok(reason), Phase::Running) => {
             *phase = Phase::Draining(reason.clone());
@@ -256,7 +269,7 @@ fn record_shutdown(
 
 /// 读取由程序化通知唤醒时已登记的关闭原因；异常中止时返回默认程序化标签而不覆盖终态。
 fn read_notified_reason(shared: &Shared) -> AxumShutdownReason {
-    let phase = shared.phase.lock().expect("Axum phase mutex poisoned");
+    let phase = shared.lock_phase();
     match &*phase {
         Phase::Draining(reason) => reason.clone(),
         _ => AxumShutdownReason::Programmatic,
@@ -305,19 +318,24 @@ async fn wait_os_signal() -> Result<AxumShutdownReason, AxumError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActiveGuard, coordinated_custom_shutdown};
+    use super::{
+        ActiveGuard, AxumShutdownHandle, StartGuard, coordinated_custom_shutdown,
+        read_notified_reason, record_shutdown,
+    };
     use crate::axum::{
-        AxumShutdownReason,
+        AxumError, AxumShutdownReason,
         shutdown::{Phase, Shared},
     };
     use std::{
         future::Future,
+        io,
         pin::Pin,
         sync::{
-            Arc,
+            Arc, PoisonError,
             atomic::{AtomicBool, Ordering},
         },
         task::{Context, Poll},
+        thread,
         time::Duration,
     };
     use tokio::time;
@@ -338,6 +356,27 @@ mod tests {
         }
     }
 
+    fn poison_shared(phase: Phase) -> Arc<Shared> {
+        let shared = Arc::new(Shared::new());
+        *shared.phase.lock().unwrap() = phase;
+        let cloned = Arc::clone(&shared);
+        let _ = thread::spawn(move || {
+            let _guard = cloned.phase.lock().unwrap();
+            panic!("intentional poison for Axum shutdown mutex test");
+        })
+        .join();
+        assert!(shared.phase.is_poisoned());
+        shared
+    }
+
+    fn read_phase(shared: &Shared) -> Phase {
+        shared
+            .phase
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     #[tokio::test]
     async fn regression_cancellation_before_shutdown_first_poll_releases_signal() {
         let shared = Arc::new(Shared::new());
@@ -355,5 +394,157 @@ mod tests {
         assert_eq!(reason, AxumShutdownReason::Programmatic);
         assert!(dropped.load(Ordering::SeqCst));
         assert!(matches!(*shared.phase.lock().unwrap(), Phase::Abandoned));
+    }
+
+    #[test]
+    fn poisoned_start_guard_drop_recovers_to_ready_without_panic() {
+        let shared = poison_shared(Phase::Starting);
+        drop(StartGuard {
+            shared: Some(Arc::clone(&shared)),
+        });
+        assert!(matches!(read_phase(&shared), Phase::Ready));
+    }
+
+    #[tokio::test]
+    async fn poisoned_active_guard_drop_recovers_to_abandoned_and_notifies() {
+        let shared = poison_shared(Phase::Running);
+        let dropped = Arc::new(AtomicBool::new(false));
+        let shutdown =
+            coordinated_custom_shutdown(Arc::clone(&shared), PendingSignal(Arc::clone(&dropped)));
+        drop(ActiveGuard {
+            shared: Some(Arc::clone(&shared)),
+        });
+
+        let reason = time::timeout(Duration::from_millis(100), shutdown)
+            .await
+            .expect("poisoned ActiveGuard drop must still notify shutdown coordinator")
+            .unwrap();
+        assert_eq!(reason, AxumShutdownReason::Programmatic);
+        assert!(dropped.load(Ordering::SeqCst));
+        assert!(matches!(read_phase(&shared), Phase::Abandoned));
+    }
+
+    #[test]
+    fn poisoned_shutdown_handle_preserves_state_machine_semantics() {
+        let ready = poison_shared(Phase::Ready);
+        let ready_handle = AxumShutdownHandle {
+            shared: Arc::clone(&ready),
+        };
+        assert!(matches!(
+            ready_handle.shutdown(AxumShutdownReason::Programmatic),
+            Err(AxumError::NotRunning)
+        ));
+
+        let starting = poison_shared(Phase::Starting);
+        let starting_handle = AxumShutdownHandle {
+            shared: Arc::clone(&starting),
+        };
+        assert!(matches!(
+            starting_handle.shutdown(AxumShutdownReason::Programmatic),
+            Err(AxumError::NotRunning)
+        ));
+
+        let running = poison_shared(Phase::Running);
+        let running_handle = AxumShutdownHandle {
+            shared: Arc::clone(&running),
+        };
+        assert_eq!(
+            running_handle
+                .shutdown(AxumShutdownReason::Custom("first".into()))
+                .unwrap(),
+            AxumShutdownReason::Custom("first".into())
+        );
+        assert!(matches!(
+            read_phase(&running),
+            Phase::Draining(AxumShutdownReason::Custom(ref tag)) if tag == "first"
+        ));
+        assert_eq!(
+            running_handle
+                .shutdown(AxumShutdownReason::Programmatic)
+                .unwrap(),
+            AxumShutdownReason::Custom("first".into())
+        );
+
+        let stopped = poison_shared(Phase::Stopped);
+        let stopped_handle = AxumShutdownHandle { shared: stopped };
+        assert!(matches!(
+            stopped_handle.shutdown(AxumShutdownReason::Programmatic),
+            Err(AxumError::AlreadyStopped)
+        ));
+
+        let abandoned = poison_shared(Phase::Abandoned);
+        let abandoned_handle = AxumShutdownHandle { shared: abandoned };
+        assert!(matches!(
+            abandoned_handle.shutdown(AxumShutdownReason::Programmatic),
+            Err(AxumError::Abandoned)
+        ));
+    }
+
+    #[test]
+    fn poisoned_start_reserve_activate_and_finish_reach_stopped() {
+        let ready = poison_shared(Phase::Ready);
+        let guard = StartGuard::reserve(Arc::clone(&ready)).unwrap();
+        assert!(matches!(read_phase(&ready), Phase::Starting));
+
+        let active = guard.into_active();
+        assert!(matches!(read_phase(&ready), Phase::Running));
+
+        active.finish();
+        assert!(matches!(read_phase(&ready), Phase::Stopped));
+
+        for busy in [
+            Phase::Starting,
+            Phase::Running,
+            Phase::Draining(AxumShutdownReason::Programmatic),
+        ] {
+            let shared = poison_shared(busy);
+            assert!(matches!(
+                StartGuard::reserve(shared),
+                Err(AxumError::AlreadyRunning)
+            ));
+        }
+
+        assert!(matches!(
+            StartGuard::reserve(poison_shared(Phase::Stopped)),
+            Err(AxumError::AlreadyStopped)
+        ));
+        assert!(matches!(
+            StartGuard::reserve(poison_shared(Phase::Abandoned)),
+            Err(AxumError::Abandoned)
+        ));
+    }
+
+    #[test]
+    fn poisoned_record_shutdown_and_read_notified_reason_recover_cleanly() {
+        let running = poison_shared(Phase::Running);
+        let custom = AxumShutdownReason::Custom("poison".into());
+        assert_eq!(
+            record_shutdown(&running, Ok(custom.clone())).unwrap(),
+            custom
+        );
+        assert_eq!(read_notified_reason(&running), custom);
+        assert_eq!(
+            record_shutdown(&running, Ok(AxumShutdownReason::Programmatic)).unwrap(),
+            custom
+        );
+
+        let signal_fail = poison_shared(Phase::Running);
+        let err = record_shutdown(
+            &signal_fail,
+            Err(AxumError::Signal(io::Error::other("sig"))),
+        )
+        .unwrap_err();
+        assert!(matches!(err, AxumError::Signal(_)));
+        assert!(matches!(
+            read_phase(&signal_fail),
+            Phase::Draining(AxumShutdownReason::Programmatic)
+        ));
+
+        let abandoned = poison_shared(Phase::Abandoned);
+        assert_eq!(
+            read_notified_reason(&abandoned),
+            AxumShutdownReason::Programmatic
+        );
+        assert!(matches!(read_phase(&abandoned), Phase::Abandoned));
     }
 }

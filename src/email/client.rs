@@ -1,6 +1,6 @@
 //! SMTP 客户端构造、同步发送与在调用方 runtime 中执行的异步发送。
 
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use lettre::{
     SmtpTransport, Transport,
@@ -41,6 +41,15 @@ pub struct EmailClient {
     /// 按需建连、认证并缓存已完成事务的异步 SMTP 连接。
     #[cfg(feature = "email-async")]
     async_smtp: AsyncSmtp,
+}
+
+impl fmt::Debug for EmailClient {
+    /// 仅输出脱敏摘要，禁止回显发件邮箱、SMTP 账号、密码或底层传输配置。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmailClient")
+            .field("async_enabled", &cfg!(feature = "email-async"))
+            .finish_non_exhaustive()
+    }
 }
 
 impl EmailClient {

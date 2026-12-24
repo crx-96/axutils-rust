@@ -7,7 +7,7 @@ use super::middleware::GovernorCleanupGuard;
 use super::shutdown::{self, ActiveGuard, Shared, StartGuard};
 use super::{AxumConfig, AxumError, AxumServeOutcome, AxumShutdownHandle, AxumShutdownReason};
 use axum::Router;
-use std::{future::Future, net::SocketAddr, sync::Arc};
+use std::{fmt, future::Future, net::SocketAddr, sync::Arc};
 use tokio::{net::TcpListener, sync::oneshot};
 
 /// 已收敛 state 的 Axum server builder；构造和 build 不访问网络。
@@ -40,6 +40,32 @@ pub struct AxumServerBuilder {
     /// 已安装限流器的 stale-key 清理操作，只有 serve 期间会启动对应任务。
     #[cfg(feature = "axum-governor")]
     pub(super) governor_cleanup: Vec<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl fmt::Debug for AxumServerBuilder {
+    /// 仅输出配置与已登记中间件摘要，不展开闭包或内部路由细节。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("AxumServerBuilder");
+        debug
+            .field("config", &self.config)
+            .field("has_build_error", &self.build_error.is_some());
+        #[cfg(feature = "axum-tower-http")]
+        {
+            debug
+                .field("request_id_installed", &self.request_id_installed)
+                .field("timeout_layer", &self.timeout_layer)
+                .field("catch_panic_installed", &self.catch_panic_installed);
+        }
+        #[cfg(all(feature = "axum-tower-http", feature = "tracing"))]
+        {
+            debug.field("http_trace_installed", &self.http_trace_installed);
+        }
+        #[cfg(feature = "axum-governor")]
+        {
+            debug.field("governor_cleanup_count", &self.governor_cleanup.len());
+        }
+        debug.finish_non_exhaustive()
+    }
 }
 impl AxumServerBuilder {
     /// 从收敛后的 Router 与可选错误创建 builder，暂不执行最终 layer 排序。
@@ -125,6 +151,19 @@ pub struct AxumServer {
     /// 当前 server 安装的 Governor 清理操作，随运行守卫启动和停止。
     #[cfg(feature = "axum-governor")]
     governor_cleanup: Vec<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl fmt::Debug for AxumServer {
+    /// 仅输出构建配置与清理器数量，不展开路由或清理闭包。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("AxumServer");
+        debug.field("config", &self.config);
+        #[cfg(feature = "axum-governor")]
+        {
+            debug.field("governor_cleanup_count", &self.governor_cleanup.len());
+        }
+        debug.finish_non_exhaustive()
+    }
 }
 impl AxumServer {
     /// 返回构建时的 immutable 配置。

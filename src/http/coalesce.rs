@@ -1,14 +1,22 @@
 //! HTTP single-flight 和有限完成缓存的内部状态。
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+mod cache;
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+#[cfg(feature = "http-async")]
+use std::pin::pin;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 #[cfg(feature = "http-async")]
 use tokio::{sync::Notify, time as tokio_time};
 
+use self::cache::CompletedCache;
 use super::DeduplicationPolicy;
-use super::headers::HeaderEntry;
+use super::headers::HttpHeaders;
+use super::policy::recover_lock;
 use super::request::HttpMethod;
 use super::{HttpError, HttpResponse, RetryPolicy};
 
@@ -18,29 +26,77 @@ pub(super) const MAX_COALESCE_KEY_HEADERS_BYTES: usize = 64 * 1024;
 pub(super) const MAX_COALESCE_KEY_BODY_BYTES: usize = 64 * 1024;
 
 /// 描述可共享执行结果的方法、目标、内容及重试/缓存策略；各调用者的等待预算独立管理。
-#[derive(Clone, Eq, Hash, PartialEq)]
+///
+/// 构造时预计算全部 6 个语义字段的哈希摘要，减少缓存查询、在途登记与清理期间的重复递归哈希；
+/// `PartialEq`/`Eq` 仍完整比对全部语义字段，不以哈希摘要替代相等性判断。
+#[derive(Clone)]
 pub(super) struct RequestKey {
+    /// 预计算的语义字段哈希摘要，仅用于加速 HashMap 哈希与不等快筛。
+    precomputed_hash: u64,
     /// 精确方法，避免不同操作被合并。
-    pub(super) method: HttpMethod,
+    method: HttpMethod,
     /// 规范化后的完整地址，包含查询参数。
-    pub(super) url: String,
-    /// 顺序敏感的最终 header 集合，区分认证或内容协商变体。
-    pub(super) headers: Vec<HeaderEntry>,
+    url: String,
+    /// 顺序敏感的共享只读 header 集合，区分认证或内容协商变体且免去键构造深拷贝。
+    headers: Arc<HttpHeaders>,
     /// 显式允许合并时保存的有限正文；None 与空正文不等同。
-    pub(super) body: Option<Vec<u8>>,
+    body: Option<Vec<u8>>,
     /// 最终重试策略，防止不同尝试预算共用结果。
-    pub(super) retry_policy: RetryPolicy,
+    retry_policy: RetryPolicy,
     /// 最终合并/缓存策略，防止不同 TTL 和容量策略共用结果。
-    pub(super) deduplication_policy: DeduplicationPolicy,
+    deduplication_policy: DeduplicationPolicy,
 }
 
-/// 已完成响应及其显式 TTL 到期时间。
-pub(super) struct CacheEntry {
-    /// 成功响应，正文通过 Arc 与返回值共享。
-    response: HttpResponse,
-    /// 完成时计算的单调时钟到期点。
-    expires_at: Instant,
+impl RequestKey {
+    /// 构造合并键并一次性预计算全部语义字段的哈希摘要。
+    pub(super) fn new(
+        method: HttpMethod,
+        url: String,
+        headers: Arc<HttpHeaders>,
+        body: Option<Vec<u8>>,
+        retry_policy: RetryPolicy,
+        deduplication_policy: DeduplicationPolicy,
+    ) -> Self {
+        let mut hasher = DefaultHasher::new();
+        method.hash(&mut hasher);
+        url.hash(&mut hasher);
+        headers.hash(&mut hasher);
+        body.hash(&mut hasher);
+        retry_policy.hash(&mut hasher);
+        deduplication_policy.hash(&mut hasher);
+        Self {
+            precomputed_hash: hasher.finish(),
+            method,
+            url,
+            headers,
+            body,
+            retry_policy,
+            deduplication_policy,
+        }
+    }
 }
+
+impl Hash for RequestKey {
+    /// 直接馈入构造期预计算摘要，避免在多轮 HashMap 操作中重复扫描 URL、头和正文。
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.precomputed_hash.hash(state);
+    }
+}
+
+impl PartialEq for RequestKey {
+    /// 先以预计算摘要快速排除不相等项，再逐字段完整比对，严禁摘要碰撞误判相等。
+    fn eq(&self, other: &Self) -> bool {
+        self.precomputed_hash == other.precomputed_hash
+            && self.method == other.method
+            && self.url == other.url
+            && self.headers == other.headers
+            && self.body == other.body
+            && self.retry_policy == other.retry_policy
+            && self.deduplication_policy == other.deduplication_policy
+    }
+}
+
+impl Eq for RequestKey {}
 
 /// 状态锁内判定的本次请求调度角色，仅在 Leader 分支分配新的共享完成槽。
 pub(super) enum DispatchRole<F> {
@@ -54,108 +110,51 @@ pub(super) enum DispatchRole<F> {
     Bypass,
 }
 
-/// 同时按条目数和正文总字节限制的插入顺序缓存。
-pub(super) struct CompletedCache {
-    /// 请求键到响应的有界索引，使用 `Arc<RequestKey>` 避免队列与索引双份深拷贝。
-    entries: HashMap<Arc<RequestKey>, CacheEntry>,
-    /// 插入顺序队列，用于按最早插入条目逐出；不是 LRU。
-    order: VecDeque<Arc<RequestKey>>,
-    /// 缓存内所有响应正文长度之和，用于总字节预算。
-    body_bytes: usize,
-}
-
-impl CompletedCache {
-    /// 创建不预分配响应容量的空缓存。
-    pub(super) fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-            body_bytes: 0,
-        }
-    }
-
-    /// 返回未到期的共享响应；命中到期项时同步清理索引、顺序队列和字节计数。
-    pub(super) fn get(&mut self, key: &RequestKey, now: Instant) -> Option<HttpResponse> {
-        // 单次查找判断有效期，TTL 使用单调时间，读取不会续期或改变逐出顺序。
-        let entry = self.entries.get(key)?;
-        if entry.expires_at > now {
-            return Some(entry.response.clone());
-        }
-        self.remove(key);
-        None
-    }
-
-    /// 在容量预算内插入响应，按最早插入项逐出；超过单项预算时直接跳过。
-    pub(super) fn insert(
-        &mut self,
-        key: Arc<RequestKey>,
-        response: HttpResponse,
-        expires_at: Instant,
-        max_entries: usize,
-        max_body_bytes: usize,
-    ) {
-        // 大于整体正文预算的单项不能进入缓存，避免为永远放不下的项逐出其他结果；
-        // max_entries 由 DeduplicationPolicy 保证 >= 1。
-        let response_body_len = response.body().len();
-        if response_body_len > max_body_bytes {
-            return;
-        }
-        // 覆盖旧键前先撤销它的计数，再逐出足够的旧项满足两种独立预算。
-        self.remove(&key);
-        while self.entries.len() >= max_entries
-            || self.body_bytes.saturating_add(response_body_len) > max_body_bytes
-        {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            // 队首已经弹出，只撤销索引和字节计数。
-            let entry = self.entries.remove(&oldest).expect("缓存队列与索引同步");
-            self.body_bytes -= entry.response.body().len();
-        }
-        // 预算检查完成后统一提交顺序、索引和字节计数。
-        self.body_bytes += response_body_len;
-        self.order.push_back(Arc::clone(&key));
-        self.entries.insert(
-            key,
-            CacheEntry {
-                response,
-                expires_at,
-            },
-        );
-    }
-
-    /// 删除存在的项并维护容量不变量；不存在时无副作用。
-    fn remove(&mut self, key: &RequestKey) {
-        if let Some(entry) = self.entries.remove(key) {
-            self.body_bytes = self.body_bytes.saturating_sub(entry.response.body().len());
-            if let Some(index) = self
-                .order
-                .iter()
-                .position(|candidate| candidate.as_ref() == key)
-            {
-                self.order.remove(index);
-            }
-        }
-    }
-}
-
-/// 同步执行路径在短临界区内共享的合并索引和完成缓存。
-pub(super) struct SyncState {
-    /// 当前执行中的同步 leader，follower 克隆对应 flight 后离开状态锁。
-    pub(super) in_flight: HashMap<Arc<RequestKey>, Arc<SyncFlight>>,
-    /// 与同步执行路径独立绑定的有限完成缓存。
+/// 单一执行端在短临界区内共享的合并索引与完成缓存。
+///
+/// 同步与异步路径各自持有独立实例，互不共享在途请求与完成缓存，仅复用相同的角色判定状态机。
+pub(super) struct CoalesceState<F> {
+    /// 当前执行中的 leader，follower 克隆对应 flight 后离开状态锁。
+    pub(super) in_flight: HashMap<Arc<RequestKey>, Arc<F>>,
+    /// 与当前执行端独立绑定的有限完成缓存。
     pub(super) cache: CompletedCache,
 }
 
-impl SyncState {
-    /// 创建空的同步合并状态，不建立网络连接。
+impl<F> CoalesceState<F> {
+    /// 创建空的合并状态，不建立网络连接或启动后台任务。
     pub(super) fn new() -> Self {
         Self {
             in_flight: HashMap::new(),
             cache: CompletedCache::new(),
         }
     }
+
+    /// 在短临界区内判定本次请求的调度角色；按需创建完成槽的闭包仅在 Leader 分支调用。
+    pub(super) fn select_role(
+        &mut self,
+        key: &Arc<RequestKey>,
+        deduplication_policy: &DeduplicationPolicy,
+        create_flight: impl FnOnce() -> F,
+    ) -> DispatchRole<F> {
+        // 优先命中未到期完成缓存，其次跟随在途 leader，超额时绕过去重，仅 Leader 分支分配完成槽。
+        if deduplication_policy.cache_enabled()
+            && let Some(response) = self.cache.get(key, Instant::now())
+        {
+            DispatchRole::Cached(response)
+        } else if let Some(existing) = self.in_flight.get(key) {
+            DispatchRole::Follower(Arc::clone(existing))
+        } else if self.in_flight.len() >= deduplication_policy.max_inflight_keys() {
+            DispatchRole::Bypass
+        } else {
+            let flight = Arc::new(create_flight());
+            self.in_flight.insert(Arc::clone(key), Arc::clone(&flight));
+            DispatchRole::Leader(flight)
+        }
+    }
 }
+
+/// 同步执行路径在短临界区内共享的合并索引和完成缓存。
+pub(super) type SyncState = CoalesceState<SyncFlight>;
 
 /// 同步 leader 的单次完成槽，允许多个 follower 以各自 deadline 等待。
 pub(super) struct SyncFlight {
@@ -211,23 +210,7 @@ impl SyncFlight {
 
 #[cfg(feature = "http-async")]
 /// 异步执行路径专属的合并状态，不与同步连接池共享在途请求。
-pub(super) struct AsyncState {
-    /// 当前执行中的异步 leader，不与同步路径共享请求。
-    pub(super) in_flight: HashMap<Arc<RequestKey>, Arc<AsyncFlight>>,
-    /// 与异步执行路径绑定的有限完成缓存。
-    pub(super) cache: CompletedCache,
-}
-
-#[cfg(feature = "http-async")]
-impl AsyncState {
-    /// 创建空的异步合并状态，不要求 runtime 或启动任务。
-    pub(super) fn new() -> Self {
-        Self {
-            in_flight: HashMap::new(),
-            cache: CompletedCache::new(),
-        }
-    }
-}
+pub(super) type AsyncState = CoalesceState<AsyncFlight>;
 
 #[cfg(feature = "http-async")]
 /// 异步 leader 的单次完成槽；通知只用于唤醒，结果始终从 mutex 读取。
@@ -268,8 +251,8 @@ impl AsyncFlight {
             if remaining.is_zero() {
                 return Err(HttpError::CoalescedWaitTimeout);
             }
-            // 先登记通知，再重新读取结果，关闭读取和订阅之间的丢失唤醒窗口。
-            let mut notified = Box::pin(self.notify.notified());
+            // 栈上固定通知器免除每轮堆分配；先登记通知再复查结果，关闭丢失唤醒窗口。
+            let mut notified = pin!(self.notify.notified());
             notified.as_mut().enable();
             if let Some(result) = recover_lock(&self.result).as_ref() {
                 return result.clone();
@@ -281,9 +264,21 @@ impl AsyncFlight {
     }
 }
 
-/// 恢复短临界区的互斥守卫，确保 leader 异常后 follower 仍可读取取消结果。
-fn recover_lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+#[cfg(all(test, feature = "http-async"))]
+mod tests {
+    use std::mem;
+    use std::time::{Duration, Instant};
+
+    use super::AsyncFlight;
+
+    #[test]
+    fn async_flight_wait_future_stays_compact_with_stack_pin() {
+        let flight = AsyncFlight::new();
+        let fut = flight.wait(Instant::now() + Duration::from_secs(1));
+        assert!(
+            mem::size_of_val(&fut) <= 512,
+            "stack-pinned AsyncFlight::wait future grew unexpectedly: {} bytes",
+            mem::size_of_val(&fut)
+        );
+    }
 }

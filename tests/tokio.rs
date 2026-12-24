@@ -189,6 +189,55 @@ fn provider_errors_have_redacted_debug() {
     }
 }
 
+#[tokio::test]
+async fn tokio_error_display_uses_sanitized_english_messages() {
+    let sensitive = "secret-provider-message";
+    let aborted = tokio::spawn(std::future::pending::<()>());
+    aborted.abort();
+    let join_error = aborted.await.unwrap_err();
+
+    let cases = [
+        (
+            TokioError::InvalidConfig {
+                field: "worker_threads",
+            },
+            "invalid Tokio configuration: worker_threads",
+        ),
+        (
+            TokioError::RuntimeRequired,
+            "current thread is not in a Tokio runtime context",
+        ),
+        (
+            TokioError::NestedRuntime,
+            "cannot create or run another Tokio runtime inside an existing runtime context",
+        ),
+        (
+            TokioError::RuntimeBuild(std::io::Error::other(sensitive)),
+            "failed to build Tokio runtime",
+        ),
+        (TokioError::Join(join_error), "Tokio task join failed"),
+        (TokioError::Timeout, "operation timed out"),
+        (
+            TokioError::Signal(std::io::Error::other(sensitive)),
+            "OS shutdown signal handling failed",
+        ),
+        (
+            TokioError::TaskGroupClosed,
+            "Tokio task group is already closed",
+        ),
+        (
+            TokioError::TaskGroupShutdownTimeout { remaining_tasks: 2 },
+            "Tokio task group shutdown timed out with 2 remaining tasks",
+        ),
+    ];
+
+    for (error, expected) in cases {
+        let rendered = error.to_string();
+        assert_eq!(rendered, expected);
+        assert!(!rendered.contains(sensitive));
+    }
+}
+
 #[cfg(feature = "task-group")]
 #[tokio::test]
 async fn task_group_close_is_linearized_and_shutdown_is_bounded() {
@@ -263,4 +312,101 @@ async fn task_group_close_race_and_drop_abort_semantics_are_explicit() {
     yield_now().await;
     aborted.shutdown(Duration::from_secs(1)).await.unwrap();
     assert_eq!(aborted.remaining_tasks(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_for_shutdown_receives_sigterm_in_child_process() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+
+    let exe = std::env::current_exe().expect("current test executable");
+    let mut child = Command::new(exe)
+        .args([
+            "--exact",
+            "child_wait_for_shutdown_sigterm",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("AXUTILS_TOKIO_SIGTERM_CHILD", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn child process");
+
+    let stdout = child.stdout.take().expect("child stdout");
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let reader_handle = std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let mut signaled = false;
+        let mut captured = String::new();
+        // 持续排空子进程 stdout 直至 EOF，避免提前关闭读端导致子进程 libtest 触发 BrokenPipe。
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if !signaled && line.trim() == "AXUTILS_SIGTERM_READY" {
+                signaled = true;
+                let _ = ready_tx.send(());
+            }
+            captured.push_str(&line);
+            line.clear();
+        }
+        captured
+    });
+
+    if ready_rx.recv_timeout(Duration::from_secs(5)).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        let captured = reader_handle.join().unwrap_or_default();
+        panic!("child process did not signal readiness in time\nstdout:\n{captured}");
+    }
+
+    let kill_status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("send SIGTERM via kill");
+    assert!(kill_status.success(), "kill -TERM failed: {kill_status}");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll child exit") {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "child process did not exit after SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let captured = reader_handle.join().unwrap_or_default();
+    assert!(
+        status.success(),
+        "SIGTERM child failed: {status}\nstdout:\n{captured}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "由父测试以独立进程方式执行"]
+fn child_wait_for_shutdown_sigterm() {
+    use std::io::Write;
+
+    use axutils::tokio::TokioShutdownReason;
+    use tokio::task as tokio_task;
+
+    if std::env::var_os("AXUTILS_TOKIO_SIGTERM_CHILD").is_none() {
+        return;
+    }
+
+    let reason = TokioUtils::run(&TokioConfig::new(), async {
+        // 先启动并轮询一次关闭信号 future，确保 Tokio signal driver 已完成 SIGTERM 注册再通知父进程。
+        let task = tokio::spawn(async { TokioUtils::wait_for_shutdown().await });
+        tokio_task::yield_now().await;
+        tokio_task::yield_now().await;
+        println!("AXUTILS_SIGTERM_READY");
+        std::io::stdout().flush().expect("flush readiness line");
+        task.await.expect("shutdown waiter task")
+    })
+    .expect("run child Tokio runtime");
+
+    assert!(matches!(reason, Ok(TokioShutdownReason::SigTerm)));
 }

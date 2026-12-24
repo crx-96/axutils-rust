@@ -1,7 +1,6 @@
 //! 基于 `ureq` 的同步 HTTP 执行路径。
 
 use std::io::{Error, ErrorKind, Read};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -60,24 +59,11 @@ impl HttpClient {
         };
 
         // 短临界区内选定角色；仅 Leader 分支分配新的 SyncFlight，缓存命中与绕过零额外分配。
-        let role = {
-            let mut state = policy::recover_lock(&self.sync_state);
-            if prepared.deduplication_policy.cache_enabled()
-                && let Some(response) = state.cache.get(&key, Instant::now())
-            {
-                DispatchRole::Cached(response)
-            } else if let Some(existing) = state.in_flight.get(&key) {
-                DispatchRole::Follower(Arc::clone(existing))
-            } else if state.in_flight.len() >= prepared.deduplication_policy.max_inflight_keys() {
-                DispatchRole::Bypass
-            } else {
-                let flight = Arc::new(SyncFlight::new());
-                state
-                    .in_flight
-                    .insert(Arc::clone(&key), Arc::clone(&flight));
-                DispatchRole::Leader(flight)
-            }
-        };
+        let role = policy::recover_lock(&self.sync_state).select_role(
+            &key,
+            &prepared.deduplication_policy,
+            SyncFlight::new,
+        );
 
         // 离开状态锁后按角色执行：缓存直接返回、follower 等待、绕过或 leader 执行网络请求。
         match role {
@@ -97,11 +83,11 @@ impl HttpClient {
                 self.execute_network_sync(&prepared, deadline)
             }
             DispatchRole::Leader(flight) => {
-                #[cfg(feature = "tracing")]
-                http_trace::record_dispatch("sync", &prepared.method, "leader");
-
-                // 守卫接管在途键，正常/异常退出都能发布结果并清理占位。
+                // 在触发可能 panic 的观测回调前先建立守卫，确保 unwind 也能释放占位并通知 follower。
                 let guard = SyncLeaderGuard::new(self, key, flight, prepared);
+                #[cfg(feature = "tracing")]
+                http_trace::record_dispatch("sync", &guard.prepared.method, "leader");
+
                 let result = self.execute_network_sync(&guard.prepared, deadline);
                 guard.finish(result)
             }
@@ -289,11 +275,8 @@ fn read_sync_response(
             .append_internal(name.as_str(), value.as_bytes())
             .map_err(AttemptError::Local)?;
     }
-    if response
-        .body()
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
+    let content_length = response.body().content_length();
+    if content_length.is_some_and(|length| length > limit as u64) {
         return Err(AttemptError::Local(HttpError::ResponseTooLarge { limit }));
     }
     // ureq 的 BodyWithConfig::limit 位于解压前，会把小响应的压缩帧截断。
@@ -302,7 +285,15 @@ fn read_sync_response(
         .into_body()
         .into_reader()
         .take(limit.saturating_add(1) as u64);
-    let mut body = Vec::with_capacity(limit.min(8192));
+    // 有界参考 Content-Length 预分配缓冲区（上限封顶 1 MiB 且不超 limit），减少中等响应多次扩容。
+    const MAX_INITIAL_BODY_PREALLOC: usize = 1024 * 1024;
+    let initial_capacity = content_length
+        .and_then(|length| usize::try_from(length).ok())
+        .map_or_else(
+            || limit.min(8192),
+            |length| length.min(limit).min(MAX_INITIAL_BODY_PREALLOC),
+        );
+    let mut body = Vec::with_capacity(initial_capacity);
     let mut buffer = [0u8; 8192];
     loop {
         // 累计输出字节而非仅信任 Content-Length，覆盖 chunked 和解压后响应。

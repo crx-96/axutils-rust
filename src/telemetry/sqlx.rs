@@ -101,22 +101,9 @@ fn error_kind(error: &SqlxError) -> &'static str {
     }
 }
 
+/// 记录 SQLx 客户端全局初始化结果与脱敏耗时事件。
 pub(crate) fn record_client_init(result: &Result<(), SqlxError>, started: Instant) {
-    match result {
-        Ok(()) => ::tracing::debug!(
-            target: "axutils::sqlx",
-            operation = "client_init",
-            outcome = "success",
-            duration_ms = super::duration_ms(started),
-        ),
-        Err(error) => ::tracing::warn!(
-            target: "axutils::sqlx",
-            operation = "client_init",
-            outcome = "error",
-            error_kind = error_kind(error),
-            duration_ms = super::duration_ms(started),
-        ),
-    }
+    super::record_client_init_event!("axutils::sqlx", "client_init", result, started, error_kind);
 }
 
 pub(crate) fn record_init_cleanup(error: &SqlxError, started: Instant) {

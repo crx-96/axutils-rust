@@ -203,6 +203,38 @@ impl JwtAlgorithm {
         }
     }
 
+    /// 返回标准 JWS Header `{"typ":"JWT","alg":"<name>"}` 的编译期 Base64URL 无填充编码。
+    pub(crate) fn encoded_header(self) -> &'static str {
+        const HS256: [u8; 36] = encode_fixed_header(b"HS256");
+        const HS384: [u8; 36] = encode_fixed_header(b"HS384");
+        const HS512: [u8; 36] = encode_fixed_header(b"HS512");
+        const RS256: [u8; 36] = encode_fixed_header(b"RS256");
+        const RS384: [u8; 36] = encode_fixed_header(b"RS384");
+        const RS512: [u8; 36] = encode_fixed_header(b"RS512");
+        const PS256: [u8; 36] = encode_fixed_header(b"PS256");
+        const PS384: [u8; 36] = encode_fixed_header(b"PS384");
+        const PS512: [u8; 36] = encode_fixed_header(b"PS512");
+        const ES256: [u8; 36] = encode_fixed_header(b"ES256");
+        const ES384: [u8; 36] = encode_fixed_header(b"ES384");
+        const EDDSA: [u8; 36] = encode_fixed_header(b"EdDSA");
+
+        let bytes = match self {
+            Self::Hs256 => &HS256,
+            Self::Hs384 => &HS384,
+            Self::Hs512 => &HS512,
+            Self::Rs256 => &RS256,
+            Self::Rs384 => &RS384,
+            Self::Rs512 => &RS512,
+            Self::Ps256 => &PS256,
+            Self::Ps384 => &PS384,
+            Self::Ps512 => &PS512,
+            Self::Es256 => &ES256,
+            Self::Es384 => &ES384,
+            Self::Ed25519 => &EDDSA,
+        };
+        core::str::from_utf8(bytes).expect("precomputed JWT header is pure ASCII")
+    }
+
     pub(crate) fn hmac_minimum_secret_length(self) -> Option<usize> {
         match self {
             Self::Hs256 => Some(32),
@@ -211,4 +243,39 @@ impl JwtAlgorithm {
             _ => None,
         }
     }
+}
+
+/// 在编译期将固定的 27 字节 JWS Header JSON 编码为 36 字节无填充 Base64URL。
+const fn encode_fixed_header(alg: &[u8; 5]) -> [u8; 36] {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const PREFIX: &[u8; 20] = br#"{"typ":"JWT","alg":""#;
+    let mut raw = [0u8; 27];
+    let mut i = 0;
+    while i < 20 {
+        raw[i] = PREFIX[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < 5 {
+        raw[20 + j] = alg[j];
+        j += 1;
+    }
+    raw[25] = b'"';
+    raw[26] = b'}';
+
+    let mut out = [0u8; 36];
+    let mut src = 0;
+    let mut dst = 0;
+    while src < 27 {
+        let b0 = raw[src];
+        let b1 = raw[src + 1];
+        let b2 = raw[src + 2];
+        out[dst] = ALPHABET[(b0 >> 2) as usize];
+        out[dst + 1] = ALPHABET[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize];
+        out[dst + 2] = ALPHABET[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize];
+        out[dst + 3] = ALPHABET[(b2 & 0x3f) as usize];
+        src += 3;
+        dst += 4;
+    }
+    out
 }

@@ -15,6 +15,7 @@ static REDIS_CLIENT: OnceLock<RedisClient> = OnceLock::new();
 /// 返回的 [`RedisClient`] 实例调用；需要多个配置或可控生命周期时，直接持有多个
 /// `RedisClient`。初始化成功后只能保留第一个客户端，不能 reset、replace 或读取连接
 /// URL/凭据。
+#[derive(Debug)]
 pub struct RedisUtils;
 
 impl RedisUtils {

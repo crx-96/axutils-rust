@@ -17,8 +17,10 @@ use axum::{
 };
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 use tower_governor::{
-    GovernorLayer, errors::GovernorError, governor::GovernorConfigBuilder,
-    key_extractor::SmartIpKeyExtractor,
+    GovernorLayer,
+    errors::GovernorError,
+    governor::{GovernorConfig, GovernorConfigBuilder},
+    key_extractor::{KeyExtractor, PeerIpKeyExtractor, SmartIpKeyExtractor},
 };
 
 impl AxumServerBuilder {
@@ -49,29 +51,12 @@ impl AxumServerBuilder {
     /// # Ok::<(), AxumError>(())
     /// ```
     pub fn with_governor_peer(
-        mut self,
+        self,
         replenish_interval: Duration,
         burst: NonZeroU32,
     ) -> Result<Self, AxumError> {
         // 先校验 refill 周期和突发数量，再构造真实 peer IP 的独立限流状态。
-        validate(replenish_interval, burst)?;
-        let mut builder = GovernorConfigBuilder::default();
-        builder.period(replenish_interval).burst_size(burst.get());
-        let config = Arc::new(
-            builder
-                .finish()
-                .ok_or(AxumError::InvalidConfig { field: "governor" })?,
-        );
-        // 保存与 layer 共用的清理闭包；此时不启动任务，任务归 server 的运行阶段所有。
-        let cleanup = config.clone();
-        self.governor_cleanup.push(Arc::new(move || {
-            cleanup.limiter().retain_recent();
-            cleanup.limiter().shrink_to_fit();
-        }));
-        self.router = self
-            .router
-            .layer(GovernorLayer::new(config).error_handler(sanitized_error));
-        Ok(self)
+        self.install_governor(replenish_interval, burst, PeerIpKeyExtractor)
     }
     /// 按未经验证的转发 header 客户端 IP 安装限流 layer。
     ///
@@ -103,22 +88,36 @@ impl AxumServerBuilder {
     /// # Ok::<(), AxumError>(())
     /// ```
     pub fn with_governor_forwarded_headers_unchecked(
-        mut self,
+        self,
         replenish_interval: Duration,
         burst: NonZeroU32,
     ) -> Result<Self, AxumError> {
         // 显式选择信任转发头的 extractor；入口代理清理伪造头是调用方前提。
+        self.install_governor(replenish_interval, burst, SmartIpKeyExtractor)
+    }
+
+    /// 统一校验参数、构建指定限流键提取器的 Governor 配置、登记清理闭包并挂载 layer。
+    fn install_governor<K>(
+        mut self,
+        replenish_interval: Duration,
+        burst: NonZeroU32,
+        extractor: K,
+    ) -> Result<Self, AxumError>
+    where
+        K: KeyExtractor + Send + Sync + 'static,
+        K::Key: Send + Sync,
+    {
         validate(replenish_interval, burst)?;
         let mut builder = GovernorConfigBuilder::default();
         builder.period(replenish_interval).burst_size(burst.get());
-        let mut builder = builder.key_extractor(SmartIpKeyExtractor);
-        let config = Arc::new(
+        let mut builder = builder.key_extractor(extractor);
+        let config: Arc<GovernorConfig<K, _>> = Arc::new(
             builder
                 .finish()
                 .ok_or(AxumError::InvalidConfig { field: "governor" })?,
         );
-        // layer 与后台清理共用同一个 limiter，避免清理无关实例。
-        let cleanup = config.clone();
+        // 保存与 layer 共用的清理闭包；此时不启动任务，任务归 server 的运行阶段所有。
+        let cleanup = Arc::clone(&config);
         self.governor_cleanup.push(Arc::new(move || {
             cleanup.limiter().retain_recent();
             cleanup.limiter().shrink_to_fit();
@@ -179,62 +178,59 @@ fn sanitized_error(error: GovernorError) -> Response<Body> {
     response
 }
 
-/// 服务运行期间的 stale-key 清理任务集合；正常结束时通知并等待，取消时通知退出。
+/// 服务运行期间的单一 stale-key 定期清理守卫；正常结束时通知并等待，取消时通知退出。
 pub(in crate::axum) struct GovernorCleanupGuard {
     /// 广播停止状态，无清理任务时为 None；发送端关闭也会让任务退出。
     stop: Option<WatchSender<bool>>,
-    /// 每个已安装 limiter 对应的任务句柄，正常关闭时逐个等待。
-    handles: Vec<JoinHandle<()>>,
+    /// 单个后台清理任务句柄，统一轮询所有已安装 limiter，减少定时器与任务开销。
+    handle: Option<JoinHandle<()>>,
 }
 impl GovernorCleanupGuard {
-    /// 为每个 limiter 启动清理任务，使用独立计时器以兼容无 Tokio time driver 的 runtime。
+    /// 启动单一周期清理任务，使用独立计时器以兼容无 Tokio time driver 的 runtime。
     pub(in crate::axum) fn start(jobs: &[Arc<dyn Fn() + Send + Sync>]) -> Self {
         if jobs.is_empty() {
             return Self {
                 stop: None,
-                handles: Vec::new(),
+                handle: None,
             };
         }
         // watch 保存状态而非瞬时通知，即使任务尚未首次 poll，也能观察到停止。
-        let (stop, receiver) = watch_channel(false);
-        let handles = jobs
-            .iter()
-            .cloned()
-            .map(|job| {
-                let mut receiver = receiver.clone();
-                tokio::spawn(async move {
-                    // 周期清理只影响不再活跃的 key；停止/发送端释放时终止循环。
-                    loop {
-                        tokio::select! {
-                            changed = receiver.changed() => {
-                                if changed.is_err() || *receiver.borrow() { break; }
-                            }
-                            _ = Delay::new(std::time::Duration::from_secs(60)) => job(),
+        let (stop, mut receiver) = watch_channel(false);
+        let jobs = jobs.to_vec();
+        let handle = tokio::spawn(async move {
+            // 单个定时器统一清理全部已注册 limiter 的 stale key；停止或发送端释放时终止循环。
+            loop {
+                tokio::select! {
+                    changed = receiver.changed() => {
+                        if changed.is_err() || *receiver.borrow() {
+                            break;
                         }
                     }
-                })
-            })
-            .collect();
+                    _ = Delay::new(Duration::from_secs(60)) => {
+                        for job in &jobs {
+                            job();
+                        }
+                    }
+                }
+            }
+        });
         Self {
             stop: Some(stop),
-            handles,
+            handle: Some(handle),
         }
     }
-    /// 请求停止并等待所有任务；任一异常退出统一返回不含 panic payload 的错误。
+    /// 请求停止并等待清理任务；异常退出统一返回不含 panic payload 的错误。
     pub(in crate::axum) async fn stop(mut self) -> Result<(), AxumError> {
-        // 取出发送端后发送一次停止信号，避免随后的 Drop 再次广播；所有接收端已退出仍回收剩余句柄。
+        // 取出发送端后发送一次停止信号，避免随后的 Drop 再次广播。
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(true);
         }
-        let mut failed = false;
-        for handle in std::mem::take(&mut self.handles) {
-            failed |= handle.await.is_err();
+        if let Some(handle) = self.handle.take()
+            && handle.await.is_err()
+        {
+            return Err(AxumError::BackgroundTask);
         }
-        if failed {
-            Err(AxumError::BackgroundTask)
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 }
 impl Drop for GovernorCleanupGuard {

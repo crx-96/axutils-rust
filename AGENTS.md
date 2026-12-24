@@ -23,6 +23,7 @@
 | 实现、重构和库级审查的工作流程 | [Rust library 审查 Skill](docs/skills/review-rust-library-change/SKILL.md) |
 | API/feature、资源安全、测试与文档的判断依据 | 审查 Skill 中对应主题参考 |
 | 验证命令、harness、环境、live 条件和发布包检查 | [开发与验收](docs/develop.md) |
+| 性能基准、覆盖率趋势、依赖合规与 SemVer 门禁 | [开发与验收](docs/develop.md)、[审查 Skill](docs/skills/review-rust-library-change/SKILL.md) |
 | 使用方法、实际语义与版本迁移 | 源码 API doc、[示例](docs/examples/)、[CHANGELOG](CHANGELOG.md) |
 
 涉及源码实现、公共 API、错误/运行时/安全语义、feature/依赖或发布契约时，使用项目审查 Skill，
