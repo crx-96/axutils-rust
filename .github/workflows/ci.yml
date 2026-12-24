@@ -90,17 +90,17 @@ jobs:
       - name: 检查无默认 feature 的 library
         run: cargo check --lib --no-default-features
       - name: 测试无默认 feature
-        run: cargo test --no-default-features --no-fail-fast -- --test-threads="$TEST_THREADS"
+        run: cargo test --no-default-features --no-fail-fast -- --test-threads=${{ env.TEST_THREADS }}
       # 普通 cargo test 包含单元、集成和 Rustdoc 测试，保持 live 用例 ignored；MSRV 保留全量 --all-features。
       - name: 测试全部 feature
-        run: cargo test --all-features --no-fail-fast -- --test-threads="$TEST_THREADS"
+        run: cargo test --all-features --no-fail-fast -- --test-threads=${{ env.TEST_THREADS }}
       # 代表性最小单域 feature 运行时回归（防隐式 feature 耦合，不替代全量测试）。
       - name: 测试最小单域 feature 运行时组合
         if: matrix.os == 'ubuntu-latest' && matrix.toolchain == 'stable'
         run: |
-          cargo test --no-default-features --features http --test http -- --test-threads="$TEST_THREADS"
-          cargo test --no-default-features --features sqlx-sqlite --test sqlx -- --test-threads="$TEST_THREADS"
-          cargo test --no-default-features --features redis-invalidation --test redis -- --test-threads="$TEST_THREADS"
+          cargo test --no-default-features --features http --test http -- --test-threads=${{ env.TEST_THREADS }}
+          cargo test --no-default-features --features sqlx-sqlite --test sqlx -- --test-threads=${{ env.TEST_THREADS }}
+          cargo test --no-default-features --features redis-invalidation --test redis -- --test-threads=${{ env.TEST_THREADS }}
 
   feature-matrix-shared:
     name: Feature matrix (${{ matrix.shard }})
@@ -295,3 +295,7 @@ jobs:
         run: cargo deny check
       - name: 运行 cargo-semver-checks 公共 API 兼容性检查
         run: cargo semver-checks check-release --baseline-rev 44f9ca8 --all-features
+      # 清理基线检出临时目录，避免 rust-cache 清理扫描悬空路径产生 ENOENT 报错注解并膨胀缓存。
+      - name: 清理 semver-checks 临时目录
+        if: always()
+        run: rm -rf target/semver-checks
