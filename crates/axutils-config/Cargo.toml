@@ -1,0 +1,39 @@
+[package]
+name = "axutils-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Multi-format configuration loading and depth-bounded deserialization for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+yaml = ["dep:serde-saphyr"]
+toml = ["dep:toml"]
+ini = ["dep:rust-ini"]
+async = ["axutils-fs/async"]
+tracing = ["axutils-core/tracing", "dep:tracing"]
+
+[dependencies]
+axutils-core = { workspace = true }
+axutils-fs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde-saphyr = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+rust-ini = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

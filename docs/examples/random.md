@@ -1,47 +1,40 @@
-# 随机值
+# 随机字符串与数值采样 (`axutils::text::random` / `axutils::crypto::random`)
 
-启用 `rand` 后，从 `axutils::utils` 导入 `RandomUtils`、`LetterCase` 和 `RandomRangeError`。这些
-接口适合测试数据、展示标识和普通抽样，**不是密码学安全随机源**；不得生成密码、认证 token、密钥
-或安全 nonce。
+`axutils` 将非密码学伪随机与密码学 CSPRNG 安全随机明确分离：
+- 常规测试数据与临时标识：启用 `rand` feature，使用 `axutils::text::random`；
+- 密钥、会话令牌等安全敏感场景：启用 `secure-random` feature，使用 `axutils::crypto::random`（基于 `getrandom`）。
 
-## 启用与导入
+## 非密码学随机字符串与区间采样
 
-```toml
-[dependencies]
-axutils = { version = "3.3", features = ["rand"] }
-```
-
+<!-- axutils-example: features=[rand] -->
 ```rust
-use axutils::utils::{LetterCase, RandomUtils};
+use axutils::text::random::{self, LetterCase};
 
-let numeric = RandomUtils::numeric_string(8).unwrap();
-assert_eq!(numeric.len(), 8);
-assert!(numeric.bytes().all(|byte| byte.is_ascii_digit()));
+fn main() {
+    let digits = random::numeric_string(12).expect("numeric string");
+    let letters = random::alphabetic_string(8, LetterCase::Upper).expect("alphabetic string");
+    let token = random::alphanumeric_string(16).expect("alphanumeric string");
+    let int_val = random::integer(1..=100).expect("integer sample");
+    let float_val = random::float(-1.0..=1.0).expect("float sample");
 
-let letters = RandomUtils::alphabetic_string(12, LetterCase::Mixed).unwrap();
-assert_eq!(letters.len(), 12);
-
-let value = RandomUtils::integer(-10..=10).unwrap();
-assert!((-10..=10).contains(&value));
+    assert_eq!(digits.len(), 12);
+    assert_eq!(letters.len(), 8);
+    assert_eq!(token.len(), 16);
+    assert!((1..=100).contains(&int_val));
+    assert!((-1.0..=1.0).contains(&float_val));
+}
 ```
 
-## 范围与错误
+## 密码学安全随机字节
 
-整数和浮点范围均为闭区间，端点相同会返回该唯一值。反向范围或无法构造均匀分布时返回
-`RandomRangeError::InvalidRange`；浮点端点为 `NaN` 或无穷大时返回
-`RandomRangeError::NonFiniteFloat`。
-
+<!-- axutils-example: features=[secure-random] -->
 ```rust
-use axutils::utils::{RandomRangeError, RandomUtils};
+use axutils::crypto::{secure_random_bytes, secure_random_hex};
 
-assert_eq!(RandomUtils::integer(7..=7), Ok(7));
-assert_eq!(RandomUtils::float(2.5..=2.5), Ok(2.5));
-assert_eq!(RandomUtils::integer(2..=1), Err(RandomRangeError::InvalidRange));
-assert_eq!(
-    RandomUtils::float(f64::NAN..=1.0),
-    Err(RandomRangeError::NonFiniteFloat),
-);
+fn main() {
+    let key = secure_random_bytes(32).expect("CSPRNG bytes");
+    let nonce_hex = secure_random_hex(16).expect("CSPRNG hex");
+    assert_eq!(key.len(), 32);
+    assert_eq!(nonce_hex.len(), 32);
+}
 ```
-
-字符串 API 可能为所请求长度分配内存，并在无法预留容量时返回 `TryReserveError`。应用应在进入这些
-API 前限制不可信长度；本模块不提供可复现 seed 或随机序列控制。

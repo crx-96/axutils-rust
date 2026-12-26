@@ -1,0 +1,32 @@
+[package]
+name = "axutils-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic data representation and encoding utilities for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+int = ["dep:itoa"]
+float = ["dep:zmij"]
+uuid = ["dep:uuid"]
+base64 = ["dep:base64"]
+charset = ["dep:encoding_rs"]
+
+[dependencies]
+axutils-core = { workspace = true }
+itoa = { workspace = true, optional = true }
+zmij = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+encoding_rs = { workspace = true, optional = true }
+
+[lints]
+workspace = true

@@ -34,6 +34,8 @@ function Show-Usage {
   -Rebuild                   强制重新构建验证镜像
   -Isolated                  不复用 work 缓存卷，使用一次性容器临时目录进行纯净验证
   -Jobs <N>                  设置容器内 CARGO_BUILD_JOBS
+  -Cpus <N>                  设置 docker run CPU 上限 (默认: 12，或 AXUTILS_DOCKER_CPUS)
+  -Memory <SIZE>             设置 docker run 内存上限 (默认: 16g，或 AXUTILS_DOCKER_MEMORY)
   -TestThreads <N>           设置测试线程数 (默认: 4)
   -DocsFilter <filter>       设置 AXUTILS_DOCS_EXAMPLE_FILTER
   -NoAutoStart               Docker 守护进程未运行时不自动尝试启动 Docker Desktop
@@ -78,7 +80,7 @@ function Get-MsrvVersion {
         }
         return $ver
     }
-    throw "无法从 $CargoTomlPath 解析 package.rust-version"
+    throw "无法从 $CargoTomlPath 解析 workspace.package.rust-version"
 }
 
 function Ensure-DockerReady {
@@ -209,6 +211,8 @@ $RustImage = ""
 $Rebuild = $false
 $Isolated = $false
 $BuildJobs = ""
+$DockerCpus = if ($env:AXUTILS_DOCKER_CPUS) { $env:AXUTILS_DOCKER_CPUS } else { "12" }
+$DockerMemory = if ($env:AXUTILS_DOCKER_MEMORY) { $env:AXUTILS_DOCKER_MEMORY } else { "16g" }
 $TestThreads = "4"
 $DocsFilter = ""
 $AutoStart = $true
@@ -247,6 +251,18 @@ while ($idx -lt $args.Count) {
         '^(?i)(?:-Jobs|--jobs)$' {
             if ($idx + 1 -ge $args.Count) { throw "选项 $token 缺少参数值" }
             $BuildJobs = [string]$args[$idx + 1]
+            $idx += 2
+            continue
+        }
+        '^(?i)(?:-Cpus|--cpus)$' {
+            if ($idx + 1 -ge $args.Count) { throw "选项 $token 缺少参数值" }
+            $DockerCpus = [string]$args[$idx + 1]
+            $idx += 2
+            continue
+        }
+        '^(?i)(?:-Memory|--memory)$' {
+            if ($idx + 1 -ge $args.Count) { throw "选项 $token 缺少参数值" }
+            $DockerMemory = [string]$args[$idx + 1]
             $idx += 2
             continue
         }
@@ -347,6 +363,8 @@ $mountMode = if ($Command -eq "fmt-fix") { "rw" } else { "ro" }
 
 $runArgs = @(
     "run", "--rm",
+    "--cpus=$DockerCpus",
+    "--memory=$DockerMemory",
     "--label", "managed-by=axutils-docker-verify",
     "-v", "${RepoRoot}:/src:${mountMode}",
     "-v", "${CargoVolume}:/cache/cargo",

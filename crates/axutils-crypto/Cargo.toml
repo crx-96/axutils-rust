@@ -1,0 +1,35 @@
+[package]
+name = "axutils-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AES encryption, legacy MD5 digest, and CSPRNG utilities for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+aes = ["dep:aes", "dep:aes-gcm", "dep:cbc", "axutils-core/zeroize"]
+base64 = ["axutils-codec/base64"]
+md5 = ["dep:md5"]
+secure-random = ["dep:getrandom", "axutils-core/zeroize"]
+global = []
+tracing = ["axutils-core/tracing", "dep:tracing"]
+
+[dependencies]
+axutils-core = { workspace = true }
+axutils-codec = { workspace = true }
+aes = { workspace = true, optional = true }
+aes-gcm = { workspace = true, optional = true }
+cbc = { workspace = true, optional = true }
+md5 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[lints]
+workspace = true

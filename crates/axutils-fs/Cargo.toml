@@ -1,0 +1,29 @@
+[package]
+name = "axutils-fs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded filesystem operations, dual-buffer streaming transfer, and managed temporary files for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+async = ["dep:tokio"]
+temp = ["dep:tempfile"]
+
+[dependencies]
+axutils-core = { workspace = true }
+tokio = { workspace = true, optional = true, features = ["rt", "io-util"] }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

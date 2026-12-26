@@ -1,0 +1,47 @@
+[package]
+name = "axutils-axum"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Axum HTTP server builder, middleware layers, and graceful shutdown helpers for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+tower = ["tower/util", "tower/limit", "tower/load-shed"]
+tower-http = [
+    "dep:tower-http",
+    "axum/matched-path",
+    "tower-http/catch-panic",
+    "tower-http/cors",
+    "tower-http/limit",
+    "tower-http/request-id",
+    "tower-http/timeout",
+    "tower-http/trace",
+]
+governor = ["dep:tower_governor", "tower_governor/axum"]
+global = []
+tracing = ["axutils-core/tracing", "dep:tracing"]
+
+[dependencies]
+axutils-core = { workspace = true }
+axutils-rt = { workspace = true, features = ["signal"] }
+axum = { workspace = true, features = ["http1", "tokio"] }
+tower = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tower-http = { workspace = true, optional = true }
+tower_governor = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "io-util", "rt-multi-thread", "time", "net"] }
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true

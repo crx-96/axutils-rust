@@ -1,56 +1,56 @@
 # axutils 项目协作入口
 
-本仓库提供可组合的通用 Rust library `axutils`。本文件维护工作入口与仓库边界；
-公共契约、个人风格和操作流程各有独立来源。版本、edition、MSRV、feature 与依赖以
-[Cargo.toml](Cargo.toml) 为准，用户明确要求优先于项目工作偏好。
+本仓库为 `axutils` 4.0 Cargo Workspace 通用 Rust library，包含 **16 个发布业务子包（L0–L3）**、
+**1 个 L4 根聚合门面 `axutils`** 及 **2 个内部非发布工程包（`axutils-testkit`、`xtask`）**。
+版本、edition、MSRV、feature 与依赖以根 [Cargo.toml](Cargo.toml) 为准，用户明确要求优先于项目偏好。
 
 ## 项目个人规则（必读）
 
-每次开始本项目任务、切换到本项目或恢复上下文时，先读取
-[personal 个人规则](docs/rules/personal.md)。该要求适用于项目内所有工作目录，不依赖 Skill
-是否触发；同一任务内已读取且未变化的内容可复用，文件更新后重新读取。
+每次开始本项目任务、切换到本项目或恢复上下文时，先读取 [personal 个人规则](docs/rules/personal.md)。
+该要求适用于所有工作目录且跨工具中立，不要求协作者安装本机全局 Skill；同任务内未变化的内容可复用。
 
-用户确认长期保留或调整的风格、注释与协作偏好统一维护在 personal；工程事实和可复用流程
-分别维护在下列项目文档和 Skill 中，不将一次性任务要求自动变成长期规则。
+## 4.0 架构与公共契约红线
+
+- **四层单向 DAG**：严格遵守 `L4 -> L3 -> L2 -> L1 -> L0`，严禁同层循环依赖或低层反向引用高层；
+  L0 `axutils-core`、L1/L2 默认零外部第三方依赖子包及根门面 `--no-default-features` 保持零第三方依赖契约，
+  由 `cargo xtask check-deps` 强制门禁。
+- **公共 API 与全局状态**：彻底废除 `*Utils` 空单元结构体与业务层裸 `OnceLock` 单例；领域能力以
+  自由函数或强类型客户端（同步/异步正交拆分、无 `_async` 后缀）直接导出，全局单例统一基于
+  `axutils_core::cell::GlobalCell<T>`（支持 `take`/`replace`/`with_scoped`/`get_or_try_init_async`）。
+- **错误脱敏与内存清零**：所有领域错误枚举标注 `#[non_exhaustive]` 并实现 `axutils_core::error::ErrorMeta`
+  （不含 `NotInitialized`/`AlreadyInitialized`，由 `GlobalError` 承载）；`Display`、`Debug` 与
+  `Error::source()` 全链路脱敏，绝不泄露密钥、凭据、URL、业务值或原始底层错误；敏感凭据使用
+  `Secret`/`Redacted` 与 `Zeroize` 自动擦除；生产代码强制 `#![cfg_attr(not(test), forbid(unsafe_code))]`。
+- **可观测性门控**：统一使用 `axutils_core::telemetry::{maybe_start_timer!, record_operation_event!}`，
+  未启用 `tracing` feature 时零开销，启用后仅发射脱敏结构化字段。
 
 ## 按任务定位
 
 | 需要决定或核对的内容 | 维护位置 |
 | --- | --- |
-| 个人语言、注释、路径写法与协作习惯 | [personal](docs/rules/personal.md) |
-| crate 边界、公共入口、依赖方向、状态与文件拆分 | [架构基线](docs/architecture.md) |
-| 当前能力、feature、实现位置和示例 | [模块映射](docs/module-map.md) |
-| 实现、重构和库级审查的工作流程 | [Rust library 审查 Skill](docs/skills/review-rust-library-change/SKILL.md) |
-| API/feature、资源安全、测试与文档的判断依据 | 审查 Skill 中对应主题参考 |
-| 验证命令、harness、环境、live 条件和发布包检查 | [开发与验收](docs/develop.md) |
-| 性能基准、覆盖率趋势、依赖合规与 SemVer 门禁 | [开发与验收](docs/develop.md)、[审查 Skill](docs/skills/review-rust-library-change/SKILL.md) |
-| 使用方法、实际语义与版本迁移 | 源码 API doc、[示例](docs/examples/)、[CHANGELOG](CHANGELOG.md) |
+| 个人语言、注释、文件粒度与协作偏好 | [personal](docs/rules/personal.md) |
+| Workspace 分层、公共入口、依赖方向与状态边界 | [架构基线](docs/architecture.md) |
+| 各子包能力、正交 feature 与实现位置 | [模块映射](docs/module-map.md) |
+| 实现、重构、审查与发版前核验流程（触发条件见下） | [Rust library 审查 Skill](.agents/skills/review-rust-library-change/SKILL.md) |
+| Workspace/feature、安全/性能、验证预算判断依据 | `.agents/skills/review-rust-library-change/references/` 下对应主题参考 |
+| 验证命令、nextest 分组、live 环境与统一同版本发布流程 | [开发与验收](docs/develop.md) |
+| 使用示例与版本演进记录 | 源码 API doc、[示例](docs/examples/)、[CHANGELOG](CHANGELOG.md) |
 
-涉及源码实现、公共 API、错误/运行时/安全语义、feature/依赖或发布契约时，使用项目审查 Skill，
-按影响读取对应主题。新增领域和职责拆分同时核对架构，查找已有能力优先查模块映射。
-保留已经有效的上下文，不因表中存在链接而全量加载所有参考。
+**Skill 触发条件**：涉及源码实现/重构/审查、feature/依赖调整、公共 API、错误/并发/安全性能语义或发版前核验时，
+读取 `.agents/skills/review-rust-library-change/SKILL.md` 并按影响加载对应参考；纯概念问答、措辞润色或规则维护
+仅检查原意、归属与链接，不无故触发全仓编译。
 
-翻译、措辞、格式、规则/Skill、Git 或不判断库契约的工具维护直接处理相关文件；检查原意、
-归属和引用即可。若同时涉及真实行为或契约变化，再按实际影响增加工程验证。
+## 本机防卡顿与发布交付纪律
 
-## 实施与验收边界
-
-- 重构保护下游公共路径、feature 隔离、错误分类、资源所有权和平台行为；必要的行为修复
-  与纯结构移动分别说明。版本号变化本身不代表可以任意删除现有 API。
-- 基线、回归、矩阵与文档验证的流程由审查 Skill 维护，命令由 develop 维护；不能用规范
-  文档整理代替源码重构或实际验收。
-- 新规范主要约束新增内容及本次触及的直接上下文；全库审查或重构按用户指定范围完成，
-  不把所有历史风格差距自动判成运行时缺陷。注释要求以 personal 为准。
-- 修改规则或 Skill 后，重新检查成稿及直接关联引用，解决重复、冲突、失效链接和流程负担。
-  项目规则应能独立使用，不要求协作者安装本机全局 Skill。
-
-## 仓库与外部操作
-
-- `config/` 是被忽略的本地测试配置边界。密码、授权码、邮箱、节点地址等敏感内容不进入
-  提交、命令行、日志或文档；测试与示例使用受控 fixture、保留域名和占位值。
-- 发布内容由 manifest 的 `package.include` 白名单决定。根 `Cargo.lock` 不作为 library
-  的依赖策略提交；构建缓存、索引及临时记录不充当源码或规范。
-- 改版本、切换工具链、改变全局环境、连接真实服务、发布和推送分别按已有授权处理。
-  普通代码或文档修改不隐含这些操作的授权；本地打包检查不等于发布。
-- 交付说明实际结构与行为变化、验证范围及结果、未运行项与剩余问题。区分成功、预期的
-  负向失败和环境阻塞；局部检查、跳过 live 或仅高于 MSRV 的构建均不代表完整验收。
+- **定向验证与资源预算**：宿主机（16C/22T、32 GB）受 `.cargo/config.toml`（`jobs = 12`）、
+  根 `Cargo.toml`（`debug = "line-tables-only"` 及第三方 `debug = false`）与 `.config/nextest.toml`
+  （`test-threads = 10` 及四分组限流）保护；局部修改优先定向验证受影响子包，避免并发拉满 CPU 或磁盘 I/O。
+- **工具链与门禁**：依赖图检查走 `cargo xtask check-deps`，文档示例检查走 `cargo xtask check-docs`；
+  覆盖率水线为 L0/L1 ≥ 90%、L2/L3 ≥ 82%。
+- **凭据与外部边界**：`config/` 为本地忽略凭据目录，真实密钥、账号与地址严禁进入代码、测试、日志或文档。
+  Docker 守护进程为共享资源，受控外部服务经 `cargo xtask live-env [up|down|status]` 编排，仅清理本次
+  测试容器，严禁退出 Docker Desktop 或执行 `wsl --shutdown`。
+- **统一锁步同版本与发布边界**：17 个发布包固定采用统一锁步同版本（`version.workspace = true`，同步更新
+  根 `Cargo.toml` 的 `[workspace.package].version` 与 `[workspace.dependencies]` 中 16 个内部子包标准
+  SemVer 版本，不用 `=` 死锁），完整步骤见 [开发与验收](docs/develop.md)。不提交根 `Cargo.lock`；改版本、
+  切工具链、连接真实服务、发布或推送均需明确授权。交付须如实列出变更、验证结果、未运行项与剩余风险。

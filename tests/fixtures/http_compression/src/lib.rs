@@ -2,7 +2,9 @@
 
 #[cfg(test)]
 mod tests {
-    use axutils::http::{HttpClient, HttpConfig, HttpError, HttpMethod, HttpRequest, RetryPolicy};
+    use axutils::http::{
+        AsyncHttpClient, HttpClient, HttpConfig, HttpError, HttpMethod, HttpRequest, RetryPolicy,
+    };
     #[cfg(feature = "compression")]
     use reqwest::Client as ProviderClient;
     use std::{
@@ -84,22 +86,31 @@ mod tests {
         (url, server)
     }
 
+    fn client_config(limit: usize) -> HttpConfig {
+        HttpConfig::builder()
+            .request_timeout(Duration::from_secs(2))
+            .unwrap()
+            .max_response_body_bytes(limit)
+            .unwrap()
+            .retry_policy(RetryPolicy::disabled())
+            .build()
+            .unwrap()
+    }
+
     fn client() -> HttpClient {
         client_with_limit(1024)
     }
 
     fn client_with_limit(limit: usize) -> HttpClient {
-        HttpClient::new(
-            HttpConfig::builder()
-                .request_timeout(Duration::from_secs(2))
-                .unwrap()
-                .max_response_body_bytes(limit)
-                .unwrap()
-                .retry_policy(RetryPolicy::new().with_max_retries(1).unwrap())
-                .build()
-                .unwrap(),
-        )
-        .unwrap()
+        HttpClient::new(client_config(limit)).unwrap()
+    }
+
+    fn async_client() -> AsyncHttpClient {
+        async_client_with_limit(1024)
+    }
+
+    fn async_client_with_limit(limit: usize) -> AsyncHttpClient {
+        AsyncHttpClient::new(client_config(limit)).unwrap()
     }
 
     #[test]
@@ -183,11 +194,11 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let client = client();
+            let client = async_client();
             for &(encoding, encoded) in ENCODED {
                 let (url, server) = server(encoding, encoded);
                 let response = client
-                    .execute_async(HttpRequest::new(HttpMethod::Get, url).unwrap())
+                    .execute(HttpRequest::new(HttpMethod::Get, url).unwrap())
                     .await
                     .unwrap();
                 assert_eq!(response.body(), encoded, "{encoding}");
@@ -244,6 +255,7 @@ mod tests {
     #[test]
     fn response_limit_applies_to_the_returned_bytes() {
         let client = client_with_limit(PLAIN.len());
+        let async_client = async_client_with_limit(PLAIN.len());
         let runtime = RuntimeBuilder::new_current_thread()
             .enable_all()
             .build()
@@ -262,7 +274,7 @@ mod tests {
 
             let (url, server) = self::server(encoding, encoded);
             let response = runtime
-                .block_on(client.execute_async(HttpRequest::new(HttpMethod::Get, url).unwrap()));
+                .block_on(async_client.execute(HttpRequest::new(HttpMethod::Get, url).unwrap()));
             assert!(
                 matches!(response, Err(HttpError::ResponseTooLarge { limit }) if limit == PLAIN.len())
             );

@@ -1,0 +1,25 @@
+[package]
+name = "axutils-rt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Tokio runtime builders, shutdown signals, timeout helpers, and task groups for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[features]
+default = []
+signal = ["tokio/signal"]
+task-group = ["dep:tokio-util", "tokio-util/rt"]
+
+[dependencies]
+axutils-core = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+tokio-util = { workspace = true, optional = true, features = ["rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

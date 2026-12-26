@@ -33,7 +33,7 @@ fn main() {
                 let id = scheduler
                     .register(TaskSchedule::interval(Duration::from_secs(60)), || async {})
                     .unwrap();
-                assert!(scheduler.cancel(id).unwrap());
+                assert!(scheduler.cancel(id));
             });
         })
         .unwrap();

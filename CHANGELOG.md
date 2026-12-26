@@ -4,6 +4,31 @@
 重大重构同时提供简短的结构与维护摘要；检查结果由实际验收交付说明，不将未执行的测试记为通过。
 未发布的变更记入 `[Unreleased]`，发布时按 `Cargo.toml` 的 `[package].version` 归档。
 
+## [4.0.0]
+
+> 重大架构与公共契约升级，所有对外业务能力 100% 零删减。完整对照与升级步骤见 [docs/MIGRATION-4.0.md](docs/MIGRATION-4.0.md)。
+
+### Architecture & Breaking Changes
+
+- **Cargo Workspace 多子包重构**：拆分为 4 层单向 DAG（`L4 -> L3 -> L2 -> L1 -> L0`），包含 **16 个可独立引入的发布业务子包**（`axutils-core`、`axutils-codec`、`axutils-text`、`axutils-time`、`axutils-crypto`、`axutils-jwt`、`axutils-fs`、`axutils-config`、`axutils-log`、`axutils-rt`、`axutils-scheduler`、`axutils-http`、`axutils-redis`、`axutils-sql`、`axutils-email`、`axutils-axum`）、**L4 纯聚合根门面 `axutils`** 及 **2 个内部非发布包**（`axutils-testkit`、`xtask`）；根门面与 L0/L1/`fs` 默认零第三方依赖。
+- **彻底废除 17 个 `*Utils` 空单元结构体与 9 处不可逆 `OnceLock`**：各领域直接导出自由函数与强类型客户端；全部全局单例统一迁至纯标准库零 Tokio 的 `axutils_core::cell::GlobalCell<T>`（支持 `init`/`get`/`replace`/`take`/`get_or_try_init_async`/`with_scoped`/`with_scoped_async`）。
+- **同步与异步正交拆分并去除 `_async` 后缀**：拆分 `HttpClient`/`AsyncHttpClient`、`RedisClient`/`AsyncRedisClient`、`EmailClient`/`AsyncEmailClient` 及泛型强类型 `SqlClient<DB>`（`PgClient`/`MySqlClient`/`SqliteClient`）+ `AnySqlClient`，并正交化对应 feature 开关。
+- **统一 `ErrorMeta` 与全链路脱敏**：所有领域错误枚举标注 `#[non_exhaustive]` 并实现 `axutils_core::error::ErrorMeta`，移除各业务枚举中的 `NotInitialized`/`AlreadyInitialized`（由 `GlobalError` 承载）；全链路 `Display`/`Debug`/`Error::source()` 脱敏（彻底修复 `AxumError`/`RtError` 的 `source()` 泄露底层 `&io::Error` 破口）。
+- **淘汰 6 项内部冗余依赖**：移除 `chrono-tz`（`axutils-scheduler` 切 `jiff` + `croner(jiff)` 并消除 `RUSTSEC-2026-0555`）、`ryu`（合并至单引擎 `zmij`）、`regex`（零依赖校验）、`r2d2`（自研锁外建连惰性驱逐同步池）、`futures-timer`（改用 `tokio::time`）、`async-tempfile`（统一基于 `tempfile`）。
+
+### Security, Reliability & Performance
+
+- **Core & Codec & Text & Time**：16 分片无伪共享 `KeyedAdmission`（拒绝零分配）；连续索引迭代 `tree::build_forest`；`escape_html` 字节整段切片快路径；零依赖 `is_email`/`is_email_strict`/`is_phone_cn` 与 32B 栈缓冲 `is_phone`；`strfmt` `FlatMapSerializer` 混合快路径与 `Result<String, TemplateError>`；`UnixTimestamp` 具名结构（移除 5 个 deprecated panic 方法）与编译期 `const` `DateTimeTemplate` + 三大时间库统一 Sealed Trait。
+- **Crypto & JWT**：`AesCipher` 构造期预展开 6 变体轮密钥并析构清零（100% 兼容 3.x 二进制密文容器格式）；CSPRNG 改用 `Zeroizing<[u8; 64]>` 栈缓冲直写；`JwtCodec::decode` 改为先验签后单遍深度受限解码，支持 `Clone` 与可注入 `Clock`。
+- **FS & Config & Log & Rt**：`axutils-fs` 移除异步流式循环内逐块 `flush`，双缓冲零重分配 `transfer` 与单次 `spawn_blocking` 异步封装；`axutils-config` 显式栈值树、`DepthBudgetDeserializer` 强类型防栈溢出与 `strip_prefix('\u{feff}')` 零搬移去 BOM；`axutils-log` 接入 `tracing_appender::non_blocking` + `#[must_use] LogGuard` 与 `build_dispatch`；`axutils-rt` 跨平台统一无 runtime 返回 `Err(RtError::RuntimeRequired)`。
+- **Scheduler & HTTP & Redis & SQL & Email & Axum**：`Scheduler` 缓存 `runtime::Id` 并新增 `shutdown_graceful`；`HttpClient`/`AsyncHttpClient` 改链式 `RequestBuilder`、`Bytes` 零拷贝、16 分片单飞合并与 64B `Copy` `RetryPolicy` 位图；`Redis` 统一 48 类 `CommandSpec`、锁外异步 Cluster 单飞握手、有界事务池与 `BinaryHeap` 失效队列；`SqlClient` 新增 5 字节 `SqlState([u8; 5])` 与受管 `SqlTransaction`；`AsyncEmailClient` 引入 `Semaphore(max_connections)` 有界并发池与 `Zeroizing<String>` 凭据；`AxumServer` 真实挂载 `AxumConfig` 安全限额（编译期隐藏未启用 feature 的 setter）、新增 `drain_timeout` 排空上限、路由收敛立即返回 `Result`、`AxumCorsConfig` 全字段私有化及 Governor 低频条件收缩；全仓统一 `maybe_start_timer!` 惰性观测门控。
+
+### Testing, Tooling & Documentation
+
+- 建立 `axutils-testkit` 高保真离线协议替身（`HttpMockServer`、`RespClusterMock`、`SmtpMockServer`、`SqlWireStub`）与 `xtask`（`check-deps`、`check-docs`、`live-env`）。
+- 落地宿主机防卡顿三件套（`.cargo/config.toml`、`debug = "line-tables-only"`、`.config/nextest.toml` 四分组限流），收敛各子包为单 `tests/it.rs`，全部 16 个发布子包实测覆盖率超越 L0/L1 ≥ 90% 与 L2/L3 ≥ 82% 水线。
+- 全面重写 `AGENTS.md`、`docs/rules/personal.md`、项目审查 Skill、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`docs/architecture.md`、`docs/module-map.md`、`docs/develop.md` 并新增 `docs/MIGRATION-4.0.md`。
+
 ## [3.3.0]
 
 ### Fixed

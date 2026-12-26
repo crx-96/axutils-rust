@@ -1,0 +1,58 @@
+[package]
+name = "axutils-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Orthogonal sync and async HTTP clients with request coalescing and retry policy for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+sync = ["dep:ureq", "dep:url", "dep:bytes"]
+async = [
+    "dep:reqwest",
+    "dep:tokio",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "dep:url",
+    "dep:bytes",
+]
+json = ["dep:serde", "dep:serde_json", "dep:serde_urlencoded"]
+global = []
+tracing = ["axutils-core/tracing", "dep:tracing"]
+
+[dependencies]
+axutils-core = { workspace = true }
+bytes = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+serde_urlencoded = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+axutils-testkit = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

@@ -9,10 +9,9 @@ all-features = true
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
 ignore = [
-    # 3.x 兼容主线须保留公开 opt-in feature `chrono` 与 `scheduler`（依赖 chrono / chrono-tz），
-    # 仅豁免这两条非漏洞 unmaintained 通告；所有安全漏洞（vulnerability）与其他通告继续硬阻断。
-    { id = "RUSTSEC-2026-0543", reason = "3.x public opt-in feature `chrono` and `scheduler` require chrono; non-vulnerability unmaintained notice tracked for 4.0" },
-    { id = "RUSTSEC-2026-0555", reason = "3.x `scheduler` feature requires chrono-tz; non-vulnerability unmaintained notice tracked for 4.0" },
+    # 4.0 中 scheduler 已切换至 jiff 并彻底移除 chrono-tz（RUSTSEC-2026-0555 已清理）；
+    # 仅保留非漏洞 unmaintained 通告 RUSTSEC-2026-0543，作用域收窄至 axutils-time 的 opt-in `chrono` 互操作 feature。
+    { id = "RUSTSEC-2026-0543", reason = "Required only by optional `axutils-time/chrono` interoperability feature; non-vulnerability unmaintained notice" },
 ]
 
 [licenses]

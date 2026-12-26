@@ -1,269 +1,98 @@
 # axutils
 
-`axutils` 是一个单 crate、按能力 feature 组合的 Rust 工具库。默认 feature 为空，默认构建不引入
-第三方正常依赖；网络、异步、数据库、配置后端、模板和加密后端均按需启用。
+[![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange.svg)](https://www.rust-lang.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-- MSRV：Rust 1.95
-- 当前 crate 版本：`3.3.0`
-- Edition：2024
-- 默认 feature：`[]`
+`axutils` 4.0 是一个面向生产环境的模块化通用 Rust 工具库 Cargo Workspace：由 **16 个可独立按需引入的发布业务子包（L0–L3）** 与 **1 个零业务代码的 L4 根聚合门面 `axutils`** 构成。
 
-## API 组织
+- **默认零第三方依赖**：根门面 `axutils` 及核心 L0/L1/L2 子包均采用 `default = []`，按正交 feature 精确启用外部依赖；
+- **清晰现代的 4.0 API**：彻底废除 `*Utils` 空壳与不可逆 `OnceLock`，提供强类型同步/异步正交客户端、`GlobalCell<T>`（支持热替换、卸载清零与作用域测试隔离）及统一的 `ErrorMeta` 脱敏错误契约；
+- **全链路安全与性能护栏**：生产代码 `#![forbid(unsafe_code)]`，错误与观测全链路脱敏，敏感凭据自动 `Zeroize`，所有 I/O、嵌套解析与优雅停机均设显式预算上限。
 
-公共 API 保留来源信息：
+> 从 `3.x` 升级？请阅读完整的 [3.x → 4.0 迁移指南](docs/MIGRATION-4.0.md)。
 
-- Client、配置、错误和领域模型：`axutils::<domain>::Type`
-- 工具 façade：`axutils::utils::XxxUtils`
-- crate 根不重导出类型
-- `utils::*_utils` 叶模块是私有实现路径
+---
 
-```rust
-use axutils::{
-    config::{ConfigFormat, ConfigLoader, ConfigValue},
-    redis::{RedisClient, RedisConfig},
-    utils::{ConfigUtils, RedisUtils},
-};
-# let _ = (
-#     ConfigFormat::Json,
-#     ConfigLoader::new(),
-#     ConfigValue::Null,
-#     RedisClient::new,
-#     RedisConfig::single("redis://127.0.0.1:6379/0"),
-#     ConfigUtils::loader(),
-#     RedisUtils::is_initialized(),
-# );
-```
+## 安装与引入方式
 
-不提供 `prelude`。这种结构让 `ConfigLoader`、`RedisClient` 或 `JwtCodec` 的领域归属在调用点保持
-清晰。
-
-## 安装
-
-只使用默认的标准库能力：
+### 方式一：通过 L4 根聚合门面按需启用 Feature
 
 ```toml
 [dependencies]
-axutils = { version = "3.3", default-features = false }
+# 默认零第三方依赖：包含 core、codec(hex/utf8)、text(基础)、time(基础)、fs(同步)
+axutils = "4.0"
+
+# 按需启用正交能力（示例：AES-GCM + Base64 + 异步 HTTP JSON + Axum 服务）
+# axutils = { version = "4.0", features = ["aes", "base64", "http-async", "http-json", "axum", "axum-tower-http"] }
 ```
 
-按能力组合：
+### 方式二：直接引入单个 L0–L3 子包（最小编译图）
 
 ```toml
-[dependencies.axutils]
-version = "3.3"
-default-features = false
-features = ["config-yaml", "http-async", "http-json", "redis-async"]
+[dependencies]
+axutils-crypto = { version = "4.0", features = ["aes", "secure-random"] }
+axutils-http = { version = "4.0", features = ["async", "json"] }
 ```
 
-异步示例使用 `#[tokio::main]` 时，应用仍需直接依赖 Tokio 并启用宏/runtime feature。库的领域
-feature 只保证其自身所需的最小 runtime 能力，不替应用选择执行器配置。
+---
 
-## 默认可用能力
-
-无第三方依赖时可使用：
-
-- `PathUtils`：词法路径组合、当前目录与可执行文件路径；
-- `FsUtils`：同步文件/目录、受限读取与同步流式传输；
-- `TimeUtils`：Unix 时间戳；
-- `FormatUtils`：持续时间、字符串脱敏、HTML 转义与单次字面标记替换；
-- `tree`：泛型森林构建、结构校验与后序转换；
-- `concurrency`：按键准入与 Drop 释放占用；
-- `CryptoUtils`：Hex；
-- `TextEncoding::Utf8`；
-- `ConvertUtils` 类型本身（具体转换方法由 feature 开放）。
+## 快速上手
 
 ```rust
-use axutils::utils::{CryptoUtils, FormatUtils, PathUtils, TimeUtils};
+use axutils::{codec::hex, text::{format::escape_html, validate::is_email}};
 
-let path = PathUtils::join(["var", "data", "app.json"]);
-let masked = FormatUtils::mask_email("user@example.com", None);
-let hex = CryptoUtils::hex_encode(b"axutils")?;
-let seconds = TimeUtils::try_timestamp_seconds()?;
-
-assert!(path.ends_with("app.json"));
-assert!(masked.is_some());
-assert_eq!(hex, "61787574696c73");
-assert!(seconds > 0);
-# Ok::<(), Box<dyn std::error::Error>>(())
+let encoded = hex::encode_lower(b"axutils").unwrap();
+assert_eq!(encoded, "61787574696c73");
+assert_eq!(escape_html("<b>hi</b>"), "&lt;b&gt;hi&lt;/b&gt;");
+assert!(is_email("dev@example.com"));
 ```
 
-## Feature 一览
+启用 `aes` 与 `base64` feature 后使用预展开轮密钥的 `AesCipher`：
 
-### 基础工具
+```rust,ignore
+use axutils::crypto::{AesCipher, AesMode, Base64Options};
 
-| Feature | 能力 |
-| --- | --- |
-| `itoa` | 整数高性能格式化 |
-| `ryu` / `zmij` | 两种显式选择的浮点格式化后端 |
-| `uuid` | UUID 解析与格式化 |
-| `rand` | ASCII 字符串和有界数值随机能力 |
-| `secure-random` | 可失败的系统安全随机字节、数字与小写 Hex 字符串 |
-| `regex` | 邮箱和中国大陆手机号校验 |
-| `phone-validation` | 国际手机号校验；包含 `regex` |
-| `template-strfmt` | Strfmt 模板 |
-| `template-minijinja` | MiniJinja 模板 |
-| `chrono` / `time` / `jiff` | 对应后端的带后缀时间 API |
-| `base64` / `md5` / `aes` | 编码、摘要或 AES |
-| `encoding_rs` | legacy 文本编码 |
-| `jwt` | JWS、公开 `JwtCodec` 与全局生命周期入口 |
-| `tracing` | 脱敏结构化事件 |
-| `logging` | subscriber 初始化；包含 `tracing` |
-
-### 文件、配置和外部服务
-
-| Feature | 能力 |
-| --- | --- |
-| `fs-async` | 异步 FS |
-| `fs-temp` | 同步临时资源 |
-| `fs-temp-async` | 异步临时资源，不开放完整异步 FS |
-| `config` | JSON、`.env`、typed/untyped 配置 |
-| `config-yaml` / `config-toml` / `config-ini` | 对应格式并包含 `config` |
-| `config-async` | 异步配置文件读取并包含 `config` |
-| `email` / `email-async` | 同步邮件 / 显式异步邮件 |
-| `http` | 同步 `ureq + url`，不包含 `reqwest` |
-| `http-async` | 异步 HTTP 并包含 `http` |
-| `http-json` | JSON/query API 并包含 `http` |
-| `redis` | 单机同步、MessagePack、事务与锁 |
-| `redis-cluster` | 同步 Cluster |
-| `redis-async` | 异步单机 |
-| `redis-cluster-async` | 异步 Cluster |
-| `redis-invalidation` | 显式 RedisClient 的进程内去重失效队列；包含 `redis-async + tokio` |
-| `sqlx-postgres` / `sqlx-mysql` / `sqlx-sqlite` | SQLx Any + 单 driver |
-| `sqlx` | 聚合三个 SQLx driver |
-
-异步 JSON HTTP 组合为 `http-async + http-json`。Redis 四层 feature 互不偷带能力：
-`redis-cluster + redis-async` 同时具有同步 Cluster 和异步单机 API，但只有
-`redis-cluster-async` 开放异步 Cluster 后端。
-
-`redis-invalidation` 按调用方配置限制待处理键数、批次、超时和有限退避重试；容量不包含在途批次。
-应用保留缓存键、业务提交时机与失败处理策略，队列不提供持久投递或强一致性。详见
-[Redis 缓存失效队列](docs/examples/redis.md#缓存失效队列)。
-
-### Runtime 与服务
-
-| Feature | 能力 |
-| --- | --- |
-| `tokio` | Tokio 工具本身 |
-| `task-group` | Tokio 任务组 |
-| `scheduler` | 完整调度器（单 feature 即可使用） |
-| `axum` | 基础 Axum server |
-| `axum-tower` | concurrency limit / load shed |
-| `axum-tower-http` | CORS、request-id、timeout、body-limit、panic |
-| `axum-governor` | 限流 |
-
-单独启用 `tokio` 不会开放 FS、Config、Email、HTTP、Redis 或 SQLx 的异步 API。
-
-完整映射见仓库中的 [模块与 feature 定位](https://github.com/crx-96/axutils-rust/blob/main/docs/module-map.md)。
-
-## 实例优先，全局入口保持薄
-
-HTTP、Redis、Email、JWT、SQLx、Scheduler 和 Axum 都提供实例 API。全局 `*Utils` 只负责一次
-初始化、状态查询和取得实例：
-
-```rust,no_run
-use axutils::{
-    http::{HttpConfig, HttpError, HttpMethod, HttpRequest},
-    utils::HttpUtils,
-};
-
-HttpUtils::init(HttpConfig::default())?;
-let request = HttpRequest::new(HttpMethod::Get, "https://example.com/health")?;
-let response = HttpUtils::client()?.execute(request)?;
-assert!(HttpUtils::is_initialized());
-# Ok::<(), HttpError>(())
+let cipher = AesCipher::from_key_bytes([0x11; 32], AesMode::Gcm)?;
+let token = cipher.encrypt_base64("hello", Base64Options::URL_SAFE_NO_PAD)?;
+let plain = cipher.decrypt_base64(&token, Base64Options::URL_SAFE_NO_PAD)?;
+assert_eq!(plain, b"hello");
 ```
 
-需要多个账号、多个连接池、测试隔离或可控销毁时，应直接创建领域实例，而不是使用全局入口。全局
-初始化成功后不可 reset 或 replace；初始化失败不得占用位置。
+---
 
-直接持有 `JwtCodec` 即可绕过 `JwtUtils` 的全局初始化。每个实例独立持有密钥和验证规则，
-签发和验签共用 `jsonwebtoken` 的进程级加密 provider。
+## 16 个子包与 Feature 速览
 
-```rust
-use axutils::jwt::{
-    JwtAlgorithm, JwtCodec, JwtConfig, JwtError, JwtSigningKey, JwtValidation,
-};
+| 层级 | 子包 | 根门面模块 | 根门面 Feature | 核心能力 |
+| --- | --- | --- | --- | --- |
+| **L0** | `axutils-core` | `axutils::core`（及 `cell`/`concurrency`/`error`/`path`/`secret`/`telemetry`/`tree`） | 默认可用；可选 `tracing` | `GlobalCell<T>`、`ErrorMeta`、`Secret`/`Redacted`、`maybe_start_timer!`、`build_forest`、`KeyedAdmission`、词法路径 |
+| **L1** | `axutils-codec` | `axutils::codec` | 默认 `hex`/`Utf8`；可选 `codec-int`/`codec-float`/`codec-uuid`/`base64`/`charset` | 无密钥确定性编解码（`itoa`、`zmij`、`uuid`、Base64 四变体、6 种 WHATWG 字符集） |
+| **L1** | `axutils-text` | `axutils::text` | 默认可用；可选 `phone-validation`/`template-strfmt`/`template-minijinja`/`rand` | HTML 转义、占位符替换、UTF-8 掩码、中文时长、零依赖邮箱/大陆手机校验、双引擎模板与随机串 |
+| **L1** | `axutils-time` | `axutils::time` | 默认可用；可选 `chrono`/`time`/`jiff` | `UnixTimestamp`、`TimeZoneOffset`、`const` `DateTimeTemplate` 与三大时间库统一格式化 |
+| **L1** | `axutils-crypto` | `axutils::crypto` | `aes`/`md5`/`secure-random`（与 `base64`/`tracing` 正交组合） | 6 变体预展开 `AesCipher`（3.x 密文 100% 兼容）、MD5 legacy 摘要、栈零化 CSPRNG、`global_aes()` |
+| **L2** | `axutils-jwt` | `axutils::jwt` | `jwt` | 12 种 JWS 算法、`JwtCodec`（先验签后深度受限解码、`Clone`、可注入 `Clock`） |
+| **L2** | `axutils-fs` | `axutils::fs` | 默认同步；可选 `fs-async`/`fs-temp` | 有界读写/原子写、双缓冲流式 `transfer`、基于 `tempfile` 的同步/异步受控临时资源 |
+| **L2** | `axutils-config` | `axutils::config` | `config` / `config-{yaml,toml,ini,async}` | JSON/`.env`/YAML/TOML/INI 加载、显式栈 `ConfigValue` 与防栈溢出 `DepthBudgetDeserializer` |
+| **L2** | `axutils-log` | `axutils::log` | `log` | 控制台与滚动文件日志、`non_blocking` + `#[must_use] LogGuard`、局部 `build_dispatch` |
+| **L2** | `axutils-rt` | `axutils::rt` | `rt` / `task-group` | 最小 Tokio 运行时构建、跨平台 `wait_for_shutdown`、`with_timeout`、`TaskGuard`、`TaskGroup` |
+| **L3** | `axutils-scheduler` | `axutils::scheduler` | `scheduler` | Once / Interval / 6 段秒级 Cron（`jiff` + `croner`）、`shutdown_graceful` |
+| **L3** | `axutils-http` | `axutils::http` | `http-sync` / `http-async` / `http-json` | 正交双端、链式 `RequestBuilder`、`Bytes` 零拷贝、16 分片单飞合并与 `RetryPolicy` 位图 |
+| **L3** | `axutils-redis` | `axutils::redis` | `redis-{sync,async,cluster,cluster-async,invalidation}` | 正交双端（自研同步池，零 `r2d2`）、48 类统一 `CommandSpec`、CSPRNG 租约锁与失效队列 |
+| **L3** | `axutils-sql` | `axutils::sql` | `sql-{postgres,mysql,sqlite,any}` / `sql` | 泛型 `SqlClient<DB>` + `AnySqlClient`、受管 `SqlTransaction<'c, DB>`、5 字节 `SqlState` |
+| **L3** | `axutils-email` | `axutils::email` | `email-sync` / `email-async` | 正交双端、`Zeroizing` 凭据、异步 `Semaphore` 有界池与有界附件 |
+| **L3** | `axutils-axum` | `axutils::axum` | `axum` / `axum-{tower,tower-http,governor}` | `AxumApp`、`AxumConfig` 真实限额挂载、`drain_timeout` 排空上限、CORS/RequestId/CatchPanic/Governor |
 
-let config = JwtConfig::new(
-    JwtAlgorithm::Hs256,
-    Some(JwtSigningKey::from_hmac_secret([0x11; 32])?),
-    None,
-    JwtValidation::new(),
-)?;
-let codec = JwtCodec::new(config);
-let _ = codec;
-# Ok::<(), JwtError>(())
-```
+---
 
-日志业务事件使用标准 `tracing` 宏；`LogUtils` 只初始化 subscriber 并报告状态。
+## 文档导航
 
-## 安全与运行时边界
+- [3.x → 4.0 迁移指南](docs/MIGRATION-4.0.md)
+- [架构基线](docs/architecture.md)
+- [模块与子包映射](docs/module-map.md)
+- [开发、测试与验收指南](docs/develop.md)
+- [各领域使用示例](docs/examples/)
+- [变更记录 (CHANGELOG)](CHANGELOG.md)
+- [贡献指南](CONTRIBUTING.md) 与 [安全策略](SECURITY.md)
 
-- 错误、`Debug` 和 telemetry 不应回显 URL 凭据、Header、正文、SQL/bind、Redis key/value/token、
-  邮件账号、配置原文或密钥。
-- HTTPS 与 SMTP TLS 不提供跳过证书/hostname 校验或自动降级；HTTP 仍可显式使用 `http://`，
-  Redis 首版只支持明文 `redis://`，SQLx 首版不配置 TLS。后两者必须部署在可信网络或受控隧道中，
-  且不得在不受信链路传输敏感值。真实凭据由下游应用安全管理，不得写入仓库、命令或日志。
-- 异步领域 API 使用调用方 runtime，不隐式 `block_on`，也不创建隐藏 runtime。
-- 文件写入、传输、临时资源和取消语义以对应领域文档为准；库不提供安全根或事务式文件系统。
-- Redis 锁不是 Redlock 或 fencing token；SQLx 不代替原生 bind/transaction 语义。
-- AES-CBC 不提供完整性认证；MD5 不适用于对抗性安全用途。
-- library 不注册全局 allocator。下游 binary 如需 `mimalloc`、`rpmalloc` 或其他 allocator，应自行
-  声明唯一的 `#[global_allocator]`。
+## 许可证
 
-## 领域文档
-
-- [Concurrency](docs/examples/concurrency.md)
-- [Convert](docs/examples/convert.md)
-- [Crypto](docs/examples/crypto.md)
-- [Format](docs/examples/format.md)
-- [Path](docs/examples/path.md)
-- [Random](docs/examples/random.md)
-- [Reg](docs/examples/reg.md)
-- [Time](docs/examples/time.md)
-- [Tree](docs/examples/tree.md)
-- [FS](docs/examples/fs.md)
-- [Config](docs/examples/config.md)
-- [Email](docs/examples/email.md)
-- [HTTP](docs/examples/http.md)
-- [JWT](docs/examples/jwt.md)
-- [Redis](docs/examples/redis.md)
-- [SQLx](docs/examples/sqlx.md)
-- [Tokio](docs/examples/tokio.md)
-- [Scheduler](docs/examples/scheduler.md)
-- [Axum](docs/examples/axum.md)
-- [Logging](docs/examples/log.md)
-
-## 开发与验证
-
-常用快速门禁：
-
-```bash
-cargo fmt --all -- --check
-cargo test --no-default-features
-cargo clippy --no-default-features --all-targets -- -D warnings
-```
-
-完整非 live 门禁、feature matrix、文档示例 harness 与发布包检查见
-[开发与验收](https://github.com/crx-96/axutils-rust/blob/main/docs/develop.md)。真实 SMTP、Redis 和 Redis Cluster 测试默认 ignored，不能在没有
-显式授权和受控服务的情况下运行。
-
-## 从旧公共路径迁移
-
-| 旧形式 | 当前形式 |
-| --- | --- |
-| `axutils::RedisClient` | `axutils::redis::RedisClient` |
-| `axutils::ConfigUtils` | `axutils::utils::ConfigUtils` |
-| `axutils::utils::redis_utils::RedisUtils` | `axutils::utils::RedisUtils` |
-| `RedisUtils::get(...)` | `RedisUtils::client()?.get(...)` |
-| `SqlxUtils::init(...)` | `SqlxUtils::init_async(...)` |
-| 多个 provider feature 手工拼装 Scheduler | `scheduler` |
-| `http + tokio` | `http-async` |
-| `redis + tokio` | `redis-async` |
-
-旧根路径、公开叶模块、provider-only feature、状态 façade 业务转发、单后端时间无后缀 API 和
-library allocator feature 已删除。
-
-## License
-
-MIT，见 [LICENSE](LICENSE)。
+本项目采用 [MIT License](LICENSE) 开源许可。

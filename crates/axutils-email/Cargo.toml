@@ -1,0 +1,34 @@
+[package]
+name = "axutils-email"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Orthogonal sync and async SMTP email clients for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[features]
+default = []
+sync = ["lettre/pool"]
+async = ["dep:tokio", "tokio/rt", "tokio/sync", "tokio/time", "lettre/tokio1-rustls"]
+global = []
+tracing = ["axutils-core/tracing", "dep:tracing"]
+
+[dependencies]
+axutils-core = { workspace = true, features = ["zeroize"] }
+lettre = { workspace = true }
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+axutils-testkit = { workspace = true }
+rustls = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -1,4 +1,4 @@
-//! Runtime 与 I/O 域热路径基准骨架（覆盖同步 FS 读写/流式拷贝、TokioTaskGroup、Scheduler 与 SQLite 查询）。
+//! Runtime 与 I/O 域热路径基准（覆盖双缓冲流式 `transfer`、`time` 静态模板、`config` 显式栈解析、`rt::TaskGroup`、`Scheduler` 与 `SqliteClient`）。
 
 use std::convert::Infallible;
 use std::env;
@@ -6,11 +6,10 @@ use std::fs;
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::process;
+use std::time::Duration;
 
-use axutils::{
-    fs::{FsChunkProcessor, FsTransferOptions},
-    utils::FsUtils,
-};
+use axutils::fs::{self as axfs, FsChunkProcessor, FsTransferOptions};
+use axutils::time::{DateTimeTemplate, UnixTimestamp};
 use criterion::{Criterion, criterion_group, criterion_main};
 
 /// 基准临时文件清理守卫，确保退出或 panic 时回收创建的临时文件。
@@ -27,24 +26,25 @@ impl Drop for BenchTempFiles {
     }
 }
 
-/// 透传块处理器，隔离流式复制过程中的缓冲区分配开销。
+/// 双缓冲透传块处理器，隔离稳态零重分配流式传输开销。
 struct IdentityProcessor;
 
 impl FsChunkProcessor for IdentityProcessor {
     type Error = Infallible;
 
-    fn process(&mut self, chunk: Vec<u8>) -> Result<Vec<u8>, Self::Error> {
-        Ok(chunk)
+    fn process(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<(), Self::Error> {
+        output.extend_from_slice(input);
+        Ok(())
     }
 }
 
-/// 基准（默认可用）：受限文件读取与按块流式复制（64 KiB）。
+/// 基准（默认可用）：受限文件读取与双缓冲零重分配流式 `transfer` / `copy_file_with`（64 KiB）。
 fn bench_fs_sync(c: &mut Criterion) {
     let pid = process::id();
     let src_path = env::temp_dir().join(format!("axutils-bench-src-{pid}.bin"));
     let dst_path = env::temp_dir().join(format!("axutils-bench-dst-{pid}.bin"));
     let payload = vec![0x55u8; 64 * 1024];
-    FsUtils::write(&src_path, &payload).expect("write bench source");
+    axfs::write(&src_path, &payload).expect("write bench source");
     let _cleanup = BenchTempFiles {
         paths: vec![src_path.clone(), dst_path.clone()],
     };
@@ -52,13 +52,13 @@ fn bench_fs_sync(c: &mut Criterion) {
     let mut group = c.benchmark_group("runtime_io/fs_sync");
     group.bench_function("read_bytes_64k", |b| {
         b.iter(|| {
-            let data = FsUtils::read_bytes(black_box(&src_path), 128 * 1024).expect("read bytes");
+            let data = axfs::read_bytes(black_box(&src_path), 128 * 1024).expect("read bytes");
             black_box(data)
         });
     });
     group.bench_function("copy_file_with_64k", |b| {
         b.iter(|| {
-            let stats = FsUtils::copy_file_with(
+            let stats = axfs::copy_file_with(
                 black_box(&src_path),
                 black_box(&dst_path),
                 FsTransferOptions::default(),
@@ -68,15 +68,68 @@ fn bench_fs_sync(c: &mut Criterion) {
             black_box(stats)
         });
     });
+    group.bench_function("transfer_double_buffer_64k", |b| {
+        let mut sink = Vec::with_capacity(payload.len());
+        b.iter(|| {
+            let mut src = black_box(payload.as_slice());
+            sink.clear();
+            let stats = axfs::transfer(
+                &mut src,
+                &mut sink,
+                FsTransferOptions::default(),
+                IdentityProcessor,
+            )
+            .expect("transfer");
+            black_box(stats)
+        });
+    });
     group.finish();
 }
 
-/// 基准（需 `task-group`）：`TokioTaskGroup` 批量登记与等待任务。
-#[cfg(feature = "task-group")]
-fn bench_tokio_task_group(c: &mut Criterion) {
-    use std::time::Duration;
+/// 基准（默认可用）：具名 `UnixTimestamp` 采样与 `const` 静态模板编译/校验开销。
+fn bench_time_const_template(c: &mut Criterion) {
+    let mut group = c.benchmark_group("runtime_io/time");
+    group.bench_function("unix_timestamp_from_duration", |b| {
+        b.iter(|| {
+            let ts =
+                UnixTimestamp::from_duration(black_box(Duration::new(1_735_000_000, 123_456_789)));
+            black_box(ts)
+        });
+    });
+    group.bench_function("template_compile_rfc3339", |b| {
+        b.iter(|| {
+            let tpl = DateTimeTemplate::compile(black_box("yyyy-MM-dd'T'HH:mm:ss.SSSXXX"))
+                .expect("compile template");
+            black_box(tpl)
+        });
+    });
+    group.bench_function("const_static_template_check", |b| {
+        b.iter(|| black_box(DateTimeTemplate::RFC3339_MILLIS.requires_offset()));
+    });
+    group.finish();
+}
 
-    use axutils::tokio::TokioTaskGroup;
+/// 基准（需 `config`）：显式栈 JSON 无类型值树解析。
+#[cfg(feature = "config")]
+fn bench_config_explicit_stack(c: &mut Criterion) {
+    use axutils::config::{self, ConfigFormat};
+
+    let sample = r#"{"app":{"name":"axutils","port":8080,"tags":["a","b","c"],"nested":{"enabled":true,"ratio":0.75,"items":[1,2,3,4,5]}}}"#;
+    let mut group = c.benchmark_group("runtime_io/config");
+    group.bench_function("parse_json_value_explicit_stack", |b| {
+        b.iter(|| {
+            let val = config::parse_value(black_box(sample), ConfigFormat::Json)
+                .expect("parse json value");
+            black_box(val)
+        });
+    });
+    group.finish();
+}
+
+/// 基准（需 `task-group`）：`axutils::rt::TaskGroup` 批量登记与协作关闭。
+#[cfg(feature = "task-group")]
+fn bench_rt_task_group(c: &mut Criterion) {
+    use axutils::rt::TaskGroup;
     use tokio::runtime::Builder;
 
     let runtime = Builder::new_current_thread()
@@ -87,7 +140,7 @@ fn bench_tokio_task_group(c: &mut Criterion) {
     let mut group = c.benchmark_group("runtime_io/task_group");
     group.bench_function("spawn_16_tasks", |b| {
         b.to_async(&runtime).iter(|| async {
-            let group_handle = TokioTaskGroup::new();
+            let group_handle = TaskGroup::new();
             let mut handles = Vec::with_capacity(16);
             for value in 0..16usize {
                 let join = group_handle
@@ -107,11 +160,9 @@ fn bench_tokio_task_group(c: &mut Criterion) {
     group.finish();
 }
 
-/// 基准（需 `scheduler`）：调度器任务注册与立即取消（测量 ID 分配与注册表开销）。
+/// 基准（需 `scheduler`）：调度器任务注册与立即取消（测量 `runtime::Id` 缓存与注册表开销）。
 #[cfg(feature = "scheduler")]
 fn bench_scheduler_register_cancel(c: &mut Criterion) {
-    use std::time::Duration;
-
     use axutils::scheduler::{Scheduler, SchedulerConfig, TaskSchedule};
     use tokio::runtime::Builder;
 
@@ -127,18 +178,18 @@ fn bench_scheduler_register_cancel(c: &mut Criterion) {
             let id = scheduler
                 .register(TaskSchedule::once(Duration::from_secs(60)), || async {})
                 .expect("register task");
-            let canceled = scheduler.cancel(id).expect("cancel task");
+            let canceled = scheduler.cancel(id);
             black_box(canceled)
         });
     });
     group.finish();
-    let _ = scheduler.shutdown();
+    scheduler.shutdown();
 }
 
-/// 基准（需 `sqlx-sqlite`）：内存 SQLite `fetch_all_async` 有界收集路径。
-#[cfg(feature = "sqlx-sqlite")]
-fn bench_sqlx_sqlite_query(c: &mut Criterion) {
-    use axutils::sqlx::{SqlxClient, SqlxConfig};
+/// 基准（需 `sql-sqlite`）：强类型 `SqliteClient` 有界 `fetch_all` 收集路径。
+#[cfg(feature = "sql-sqlite")]
+fn bench_sql_sqlite_query(c: &mut Criterion) {
+    use axutils::sql::{SqlConfig, SqliteClient};
     use tokio::runtime::Builder;
 
     let runtime = Builder::new_current_thread()
@@ -148,16 +199,16 @@ fn bench_sqlx_sqlite_query(c: &mut Criterion) {
 
     let client = runtime.block_on(async {
         let client =
-            SqlxClient::connect(SqlxConfig::new("sqlite::memory:").expect("sqlite config"))
+            SqliteClient::connect(SqlConfig::new("sqlite::memory:").expect("sqlite config"))
                 .await
                 .expect("sqlite connect");
         client
-            .execute_async(client.query("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)"))
+            .execute(client.query("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)"))
             .await
             .expect("create table");
         for idx in 0..32i64 {
             client
-                .execute_async(
+                .execute(
                     client
                         .query("INSERT INTO items (id, name) VALUES (?, ?)")
                         .bind(idx)
@@ -169,11 +220,11 @@ fn bench_sqlx_sqlite_query(c: &mut Criterion) {
         client
     });
 
-    let mut group = c.benchmark_group("runtime_io/sqlx_sqlite");
+    let mut group = c.benchmark_group("runtime_io/sql_sqlite");
     group.bench_function("fetch_all_32_rows", |b| {
         b.to_async(&runtime).iter(|| async {
             let rows = client
-                .fetch_all_async(client.query("SELECT id, name FROM items ORDER BY id"))
+                .fetch_all(client.query("SELECT id, name FROM items ORDER BY id"))
                 .await
                 .expect("fetch rows");
             black_box(rows)
@@ -181,18 +232,21 @@ fn bench_sqlx_sqlite_query(c: &mut Criterion) {
     });
     group.finish();
 
-    let _ = runtime.block_on(client.close_async());
+    let _ = runtime.block_on(client.close());
 }
 
 /// 聚合所有已启用 feature 对应的 Runtime 与 I/O 基准分组。
 fn bench_runtime_io(c: &mut Criterion) {
     bench_fs_sync(c);
+    bench_time_const_template(c);
+    #[cfg(feature = "config")]
+    bench_config_explicit_stack(c);
     #[cfg(feature = "task-group")]
-    bench_tokio_task_group(c);
+    bench_rt_task_group(c);
     #[cfg(feature = "scheduler")]
     bench_scheduler_register_cancel(c);
-    #[cfg(feature = "sqlx-sqlite")]
-    bench_sqlx_sqlite_query(c);
+    #[cfg(feature = "sql-sqlite")]
+    bench_sql_sqlite_query(c);
 }
 
 criterion_group!(benches, bench_runtime_io);

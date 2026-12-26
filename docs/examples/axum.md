@@ -1,82 +1,60 @@
-# Axum
+# Axum HTTP/1 服务示例（`axutils::axum`）
 
-基础 server 使用 `axum`。附加 middleware 能力按需单独开启：`axum-tower` 提供 Tower
-limit/load-shed，`axum-tower-http` 提供 CORS、request-id、timeout、body-limit 与 panic；
-HTTP trace 还需组合 `tracing`。`axum-governor` 提供 Governor 限流。这些扩展均包含基础 `axum`，
-但彼此不互相启用。
+`axutils::axum` 提供类型安全的 `AxumApp`、真实挂载安全限额 Layer 的 `AxumConfig` 与
+`AxumServerBuilder`、以及支持 `drain_timeout` 排空上限的 `AxumServer`。
 
-```toml
-[dependencies]
-axutils = { version = "3.3", features = ["axum", "axum-tower-http"] }
-```
+- 未启用 `axum-tower-http` / `axum-tower` 时，对应的限体、超时与并发限制 setter 在编译期隐藏，
+  避免“配置了限额但静默失效”。
+- 启用 `axum-tower-http` 后可挂载 RequestId、超时、请求体上限、`catch-panic` 与全私有字段的
+  `AxumCorsConfig`。
 
-路由与 layer 的公共签名保留 Axum/Tower 原生类型。应用若要命名 `Router`、注册 route 或直接组合
-layer，应直接依赖兼容的 Axum 0.8.x；直接使用 Tower 类型时还应依赖兼容的 Tower 0.5.x，不能依赖
-传递依赖恰好可见。执行 `serve*` 还要求调用方提供 Tokio runtime；应用应直接依赖兼容的 Tokio
-1.x 并启用所需 runtime、network 与 signal 能力。
+## 组装应用、真实挂载限额与优雅排空配置
 
-## 创建应用和 server
+<!-- axutils-example: features=[axum-tower, axum-tower-http, tracing] deps=[axum:http1, tokio:rt-multi-thread, tokio:macros, tokio:time] -->
 
-`AxumApp` 是路由和 layer 的构建入口，`AxumConfig` 是 server 配置。构建 server 不绑定端口；
-实际运行会监听网络并等待 shutdown，因此示例不执行。
+```rust
+use std::time::Duration;
 
-```rust,no_run
-use axutils::axum::{AxumApp, AxumConfig, AxumError, AxumServer};
+use axutils::axum::{AxumApp, AxumConfig, AxumCorsConfig, TimeoutStatus};
 
-fn build_server() -> Result<AxumServer, AxumError> {
-    AxumApp::new()
-        .into_server_builder()
-        .config(AxumConfig::new())
-        .build()
-}
+fn main() {
+    let config = AxumConfig::new()
+        .with_drain_timeout(Duration::from_secs(10))
+        .unwrap()
+        .with_max_body_bytes(2 * 1024 * 1024)
+        .unwrap()
+        .with_service_timeout(Duration::from_secs(15))
+        .unwrap()
+        .with_timeout_status(TimeoutStatus::GatewayTimeout)
+        .with_max_concurrency(512)
+        .unwrap();
 
-async fn run() -> Result<(), AxumError> {
-    let address = "127.0.0.1:3000".parse().expect("static socket address");
-    let _outcome = build_server()?.serve_addr(address).await?;
-    Ok(())
-}
-```
-
-`AxumConfig` 当前只校验并记录 `service_timeout`、`max_body_bytes` 和 `max_concurrency` 声明值，
-`build()` 不会自动把它们安装成 middleware。要真正执行这些预算，调用方必须分别通过
-`axum-tower-http` 的 `with_timeout`/`with_body_limit`、`axum-tower` 的
-`with_concurrency_limit`，或应用自有 layer 显式安装，并自行保证 layer 参数与配置声明一致。
-读取 `server.config()` 不能证明这些限制已经生效。
-
-`with_concurrency_limit` 的许可由全 Router 的路径、HTTP 方法和 fallback 共享，server clone
-不会复制配额；满载立即返回 503。许可覆盖 service future，返回响应头后释放，不包含后续流式
-响应正文的传输时间。
-
-有状态路由可先通过 `AxumApp::<State>::create_router()` 创建原生 router，再使用
-`AxumApp::from_router(router)` 继续构建。应用负责路由 handler 的认证、输入限制与业务错误映射；
-启用的 middleware 不是这些安全策略的替代品。
-
-## 进程级入口
-
-`AxumUtils` 只管理已经构建的 server 的一次初始化、状态和实例访问，不提供路由或应用构建转发。
-成功初始化后不可 reset 或 replace。`AxumServer` 是可 clone 但共享状态的单次运行状态机：同一实例
-并发 `serve*` 返回 `AlreadyRunning`，进入 stopped 或 abandoned 后不能再次启动；每个监听器或独立
-生命周期都必须单独构建一个 server。
-
-```rust,no_run
-use axutils::{
-    axum::{AxumApp, AxumConfig, AxumError},
-    utils::AxumUtils,
-};
-
-fn initialize() -> Result<(), AxumError> {
     let server = AxumApp::new()
+        .route("/health", axum::routing::get(|| async { "ok" }))
         .into_server_builder()
-        .config(AxumConfig::new())
-        .build()?;
-    AxumUtils::init(server)?;
-    let _server = AxumUtils::server()?;
-    Ok(())
+        .unwrap()
+        .config(config)
+        .with_request_id()
+        .with_catch_panic()
+        .with_cors(AxumCorsConfig::new())
+        .with_http_trace()
+        .build()
+        .unwrap();
+
+    let handle = server.shutdown_handle();
+    let _ = handle;
+    // 在 Tokio 运行时中调用：let outcome = server.serve_addr(addr).await?;
 }
 ```
 
-调用 `server()` 不会启动监听；启动、shutdown、端口与信号策略仍由应用显式控制。
+## 编译期隐藏未启用 feature 的限额 setter
 
-基础 server 只支持 HTTP/1，不内建 TLS、HTTP/2 或强制 drain deadline。Governor 的 forwarded-header
-模式不会验证可信代理 CIDR，只有受信入口代理会覆盖/清理客户端转发 Header 时才可使用；其他部署
-应使用真实 peer IP 模式或在应用边界完成可信代理校验。
+<!-- axutils-example: features=[axum] mode=[compile_fail] expect="with_max_body_bytes" -->
+
+```rust
+use axutils::axum::AxumConfig;
+
+fn main() {
+    let _ = AxumConfig::new().with_max_body_bytes(1024);
+}
+```

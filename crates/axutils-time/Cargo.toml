@@ -1,0 +1,27 @@
+[package]
+name = "axutils-time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unix timestamps, timezone offsets, and precompiled datetime formatting for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[features]
+default = []
+chrono = ["dep:chrono"]
+time = ["dep:time"]
+jiff = ["dep:jiff"]
+
+[dependencies]
+axutils-core = { workspace = true }
+chrono = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,33 @@
+[package]
+name = "axutils-scheduler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Once, interval, and cron task scheduler for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+global = []
+tracing = ["axutils-core/tracing", "dep:tracing"]
+
+[dependencies]
+axutils-core = { workspace = true }
+axutils-rt = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "sync"] }
+jiff = { workspace = true, features = ["std", "tzdb-bundle-always"] }
+croner = { workspace = true, features = ["jiff"] }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "test-util"] }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

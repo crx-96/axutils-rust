@@ -1,14 +1,43 @@
-# cargo-nextest 配置：仅用于常规单元与集成测试，不运行离线矩阵、文档示例 harness 与 live 测试。
+# cargo-nextest 配置：控制并发预算与测试分组，避免高并发编译或 IO 造成宿主机卡顿。
+
+[test-groups.cargo-subprocess]
+max-threads = 6
+
+[test-groups.heavy-fs-io]
+max-threads = 4
+
+[test-groups.timing-and-net]
+max-threads = 4
+
+[test-groups.docker-live]
+max-threads = 2
 
 [profile.default]
-default-filter = "not binary(feature_matrix) and not binary(docs_examples)"
+test-threads = 10
 slow-timeout = { period = "30s", terminate-after = 4 }
 fail-fast = false
 status-level = "pass"
 final-status-level = "flaky"
 
+[[profile.default.overrides]]
+filter = "binary(downstream_contracts)"
+test-group = "cargo-subprocess"
+threads-required = 6
+
+[[profile.default.overrides]]
+filter = "package(axutils-fs) or package(axutils-config) or package(axutils-log)"
+test-group = "heavy-fs-io"
+
+[[profile.default.overrides]]
+filter = "package(axutils-scheduler) or package(axutils-http) or package(axutils-email) or package(axutils-axum) or package(axutils-rt)"
+test-group = "timing-and-net"
+
+[[profile.default.overrides]]
+filter = "test(live)"
+test-group = "docker-live"
+
 [profile.ci]
-default-filter = "not binary(feature_matrix) and not binary(docs_examples)"
+test-threads = 10
 slow-timeout = { period = "60s", terminate-after = 4 }
 fail-fast = false
 failure-output = "immediate-final"

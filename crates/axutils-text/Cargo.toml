@@ -1,0 +1,44 @@
+[package]
+name = "axutils-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Human text processing, formatting, validation, templating, and random helpers for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+phone = ["dep:phonenumber"]
+template-strfmt = [
+    "dep:serde",
+    "dep:serde_json",
+    "dep:strfmt",
+    "dep:axutils-codec",
+    "axutils-codec/int",
+    "axutils-codec/float",
+]
+template-minijinja = ["dep:serde", "dep:minijinja"]
+rand = ["dep:rand"]
+
+[dependencies]
+axutils-core = { workspace = true }
+axutils-codec = { workspace = true, optional = true }
+phonenumber = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+strfmt = { workspace = true, optional = true }
+minijinja = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+
+[lints]
+workspace = true

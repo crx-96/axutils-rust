@@ -18,6 +18,8 @@ show_usage() {
   --rebuild                  强制重新构建验证镜像
   --isolated                 不复用 work 缓存卷，使用一次性容器临时目录进行纯净验证
   --jobs <N>                 设置容器内 CARGO_BUILD_JOBS
+  --cpus <N>                 设置 docker run CPU 上限 (默认: 12，或 AXUTILS_DOCKER_CPUS)
+  --memory <SIZE>            设置 docker run 内存上限 (默认: 16g，或 AXUTILS_DOCKER_MEMORY)
   --test-threads <N>         设置测试线程数 (默认: 4)
   --docs-filter <filter>     设置 AXUTILS_DOCS_EXAMPLE_FILTER
   -h | --help                显示帮助
@@ -52,7 +54,7 @@ get_msrv_version() {
     local ver
     ver="$(sed -n 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CARGO_TOML_PATH" | head -n 1)"
     if [[ -z "$ver" ]]; then
-        echo "错误: 无法从 $CARGO_TOML_PATH 解析 package.rust-version" >&2
+        echo "错误: 无法从 $CARGO_TOML_PATH 解析 workspace.package.rust-version" >&2
         exit 1
     fi
     if [[ "$ver" =~ ^[0-9]+\.[0-9]+$ ]]; then
@@ -132,6 +134,8 @@ RUST_IMAGE=""
 REBUILD="0"
 ISOLATED="0"
 BUILD_JOBS=""
+DOCKER_CPUS="${AXUTILS_DOCKER_CPUS:-12}"
+DOCKER_MEMORY="${AXUTILS_DOCKER_MEMORY:-16g}"
 TEST_THREADS="4"
 DOCS_FILTER=""
 
@@ -159,6 +163,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --jobs)
             BUILD_JOBS="${2:?--jobs 缺少参数}"
+            shift 2
+            ;;
+        --cpus)
+            DOCKER_CPUS="${2:?--cpus 缺少参数}"
+            shift 2
+            ;;
+        --memory)
+            DOCKER_MEMORY="${2:?--memory 缺少参数}"
             shift 2
             ;;
         --test-threads)
@@ -246,6 +258,8 @@ fi
 
 RUN_ARGS=(
     run --rm
+    "--cpus=${DOCKER_CPUS}"
+    "--memory=${DOCKER_MEMORY}"
     --label managed-by=axutils-docker-verify
     -v "${REPO_ROOT}:/src:${MOUNT_MODE}"
     -v "${CARGO_VOLUME}:/cache/cargo"

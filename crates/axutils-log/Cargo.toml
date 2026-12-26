@@ -1,0 +1,21 @@
+[package]
+name = "axutils-log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Structured console and rolling-file logging initialization for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[features]
+default = []
+
+[dependencies]
+axutils-core = { workspace = true, features = ["tracing"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
+
+[lints]
+workspace = true

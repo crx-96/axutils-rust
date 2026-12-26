@@ -1,0 +1,152 @@
+# 受控的 axutils 4.0 外部服务本地/CI 验证栈（仅绑定回环地址，全部使用 tmpfs 内存盘与资源上限）。
+# 用法示例：
+#   docker compose -f docker/compose.services.yml up -d --wait
+#   docker compose -f docker/compose.services.yml down -v
+# 注意：仅管理本 compose 创建的容器与网络，严禁关闭共享 Docker Desktop 或执行 wsl --shutdown。
+
+name: axutils-live-services
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    labels:
+      managed-by: axutils-live-env
+    environment:
+      POSTGRES_USER: axutils
+      POSTGRES_PASSWORD: axutils_test_password
+      POSTGRES_DB: axutils_test
+    ports:
+      - "127.0.0.1:5432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data:rw,size=256m
+    mem_limit: 512m
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U axutils -d axutils_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: "no"
+
+  mysql:
+    image: mysql:8.4
+    labels:
+      managed-by: axutils-live-env
+    command:
+      - --innodb-buffer-pool-size=128M
+      - --performance-schema=OFF
+    environment:
+      MYSQL_ROOT_PASSWORD: axutils_root_password
+      MYSQL_DATABASE: axutils_test
+      MYSQL_USER: axutils
+      MYSQL_PASSWORD: axutils_test_password
+    ports:
+      - "127.0.0.1:3306:3306"
+    tmpfs:
+      - /var/lib/mysql:rw,size=384m
+    mem_limit: 512m
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uaxutils -paxutils_test_password --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+    restart: "no"
+
+  redis:
+    image: redis:7.4-alpine
+    labels:
+      managed-by: axutils-live-env
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    tmpfs:
+      - /data:rw,size=64m
+    mem_limit: 256m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    restart: "no"
+
+  # 单容器三主节点 Redis 7.4 微集群：跨平台兼容 Docker Desktop (Windows/macOS) 与 Linux CI。
+  # 三节点共享容器网络命名空间并向客户端通告 127.0.0.1:7001-7003，无须宿主机 host network。
+  redis-cluster:
+    image: redis:7.4-alpine
+    labels:
+      managed-by: axutils-live-env
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        for port in 7001 7002 7003; do
+          mkdir -p "/data/$$port"
+          redis-server \
+            --port "$$port" \
+            --cluster-enabled yes \
+            --cluster-config-file "/data/$$port/nodes.conf" \
+            --cluster-node-timeout 5000 \
+            --cluster-announce-ip 127.0.0.1 \
+            --cluster-announce-port "$$port" \
+            --cluster-announce-bus-port "$$((port + 10000))" \
+            --dir "/data/$$port" \
+            --save "" \
+            --appendonly no \
+            --maxmemory 64mb \
+            --daemonize yes
+        done
+        for port in 7001 7002 7003; do
+          until redis-cli -h 127.0.0.1 -p "$$port" ping >/dev/null 2>&1; do sleep 0.2; done
+        done
+        if ! redis-cli -h 127.0.0.1 -p 7001 cluster info | grep -q 'cluster_state:ok'; then
+          redis-cli --cluster create 127.0.0.1:7001 127.0.0.1:7002 127.0.0.1:7003 \
+            --cluster-replicas 0 --cluster-yes
+        fi
+        trap 'for p in 7001 7002 7003; do redis-cli -h 127.0.0.1 -p "$$p" shutdown nosave >/dev/null 2>&1 || true; done; exit 0' TERM INT
+        tail -f /dev/null &
+        wait "$$!"
+    ports:
+      - "127.0.0.1:7001:7001"
+      - "127.0.0.1:7002:7002"
+      - "127.0.0.1:7003:7003"
+    tmpfs:
+      - /data:rw,size=128m
+    mem_limit: 256m
+    cpus: 1.0
+    stop_grace_period: 3s
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -h 127.0.0.1 -p 7001 cluster info | grep -q 'cluster_state:ok'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: "no"
+
+  mailpit:
+    image: axllent/mailpit:latest
+    labels:
+      managed-by: axutils-live-env
+    environment:
+      MP_MAX_MESSAGES: "500"
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    tmpfs:
+      - /data:rw,size=64m
+    mem_limit: 256m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    restart: "no"

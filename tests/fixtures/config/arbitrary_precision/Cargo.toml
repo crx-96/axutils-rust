@@ -4,8 +4,6 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
-[workspace]
-
 [features]
 jwt = ["axutils/jwt", "dep:serde"]
 jwt-dual-provider = ["jwt", "dep:jsonwebtoken"]
