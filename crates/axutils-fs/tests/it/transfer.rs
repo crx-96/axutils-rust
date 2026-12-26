@@ -581,24 +581,25 @@ mod async_transfer {
 
         // 4. 第二块挂起时取消 future，第一块前缀保持已写入。
         let second_block = Arc::new(Notify::new());
-        let mut transfer_fut = Box::pin(copy_file_with_async(
-            &source,
-            &destination,
-            FsTransferOptions::new().with_chunk_size(1024).unwrap(),
-            AsyncCancelAfterFirst {
-                processed: 0,
-                second_block: Arc::clone(&second_block),
-            },
-        ));
-        timeout(Duration::from_secs(5), async {
-            tokio::select! {
-                res = &mut transfer_fut => panic!("第二块应保持挂起：{res:?}"),
-                () = second_block.notified() => {},
-            }
-        })
-        .await
-        .unwrap();
-        drop(transfer_fut);
+        {
+            let mut transfer_fut = pin!(copy_file_with_async(
+                &source,
+                &destination,
+                FsTransferOptions::new().with_chunk_size(1024).unwrap(),
+                AsyncCancelAfterFirst {
+                    processed: 0,
+                    second_block: Arc::clone(&second_block),
+                },
+            ));
+            timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    res = &mut transfer_fut => panic!("第二块应保持挂起：{res:?}"),
+                    () = second_block.notified() => {},
+                }
+            })
+            .await
+            .unwrap();
+        }
         assert_eq!(read_bytes(&destination, 1024).unwrap().len(), 1024);
         temp.cleanup();
     }

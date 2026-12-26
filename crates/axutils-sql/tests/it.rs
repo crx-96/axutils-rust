@@ -445,6 +445,7 @@ mod mysql_tests {
 mod sqlite_tests {
     use std::{
         future::Future,
+        pin::pin,
         task::{Context, Poll, Waker},
         time::Duration,
     };
@@ -454,7 +455,7 @@ mod sqlite_tests {
 
     #[test]
     fn sqlite_connect_rejects_missing_runtime_before_io() {
-        let mut fut = Box::pin(SqliteClient::connect(
+        let mut fut = pin!(SqliteClient::connect(
             SqlConfig::new("sqlite::memory:").unwrap(),
         ));
         let mut cx = Context::from_waker(Waker::noop());

@@ -911,7 +911,7 @@ mod async_tests {
     use std::{
         collections::BTreeMap,
         future::Future,
-        pin::Pin,
+        pin::pin,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -948,15 +948,15 @@ mod async_tests {
         let client = async_client("redis://127.0.0.1:6379/0", 2);
         let mut cx = Context::from_waker(Waker::noop());
 
-        let mut ping_fut = Box::pin(client.ping());
+        let mut ping_fut = pin!(client.ping());
         assert_eq!(
-            Pin::new(&mut ping_fut).poll(&mut cx),
+            ping_fut.as_mut().poll(&mut cx),
             Poll::Ready(Err(RedisError::RuntimeRequired))
         );
 
-        let mut tx_fut = Box::pin(client.transaction(|tx| tx.set("k", 1_u8)));
+        let mut tx_fut = pin!(client.transaction(|tx| tx.set("k", 1_u8)));
         assert_eq!(
-            Pin::new(&mut tx_fut).poll(&mut cx),
+            tx_fut.as_mut().poll(&mut cx),
             Poll::Ready(Err(RedisError::RuntimeRequired))
         );
     }
