@@ -4,7 +4,9 @@
 use std::{error::Error as _, time::Duration};
 
 use axutils_core::error::{ErrorCategory, ErrorMeta};
-use axutils_sql::{SqlConfig, SqlDriver, SqlError, SqlState, SqlTransportErrorKind};
+use axutils_sql::{
+    SqlConfig, SqlDriver, SqlError, SqlState, SqlStatementLogLevel, SqlTransportErrorKind,
+};
 
 #[test]
 fn sql_config_offline_validation_and_redaction() {
@@ -18,10 +20,15 @@ fn sql_config_offline_validation_and_redaction() {
     assert_eq!(pg.min_connections(), 0);
     assert_eq!(pg.acquire_timeout(), Duration::from_secs(30));
     assert_eq!(pg.max_rows(), 1_024);
+    assert_eq!(pg.statement_log_level(), SqlStatementLogLevel::Off);
+    assert_eq!(pg.slow_statement_log_level(), SqlStatementLogLevel::Off);
+    assert_eq!(pg.slow_statement_threshold(), Duration::from_secs(1));
     assert!(!pg.is_sqlite_memory());
 
     let dbg = format!("{pg:?}");
     assert!(dbg.contains("PostgreSql"));
+    assert!(dbg.contains("statement_log_level: Off"));
+    assert!(dbg.contains("slow_statement_log_level: Off"));
     for secret in [
         "postgres://",
         "user",
@@ -162,6 +169,58 @@ fn sql_config_offline_validation_and_redaction() {
             field: "min_connections"
         }
     );
+
+    // 语句日志级别与慢查询阈值边界校验。
+    let log_cfg = SqlConfig::new("postgres://user:top-secret@example.invalid/db")
+        .unwrap()
+        .with_statement_log_level(SqlStatementLogLevel::Debug)
+        .with_slow_statement_logging(SqlStatementLogLevel::Warn, Duration::from_millis(200))
+        .unwrap();
+    assert_eq!(log_cfg.statement_log_level(), SqlStatementLogLevel::Debug);
+    assert_eq!(
+        log_cfg.slow_statement_log_level(),
+        SqlStatementLogLevel::Warn
+    );
+    assert_eq!(
+        log_cfg.slow_statement_threshold(),
+        Duration::from_millis(200)
+    );
+    let log_dbg = format!("{log_cfg:?}");
+    assert!(log_dbg.contains("statement_log_level: Debug"));
+    assert!(log_dbg.contains("slow_statement_log_level: Warn"));
+    assert!(!log_dbg.contains("top-secret"));
+
+    let zero_slow = SqlConfig::new("sqlite::memory:")
+        .unwrap()
+        .with_slow_statement_logging(SqlStatementLogLevel::Info, Duration::ZERO)
+        .unwrap();
+    assert_eq!(zero_slow.slow_statement_threshold(), Duration::ZERO);
+
+    let max_slow = SqlConfig::new("sqlite::memory:")
+        .unwrap()
+        .with_slow_statement_logging(
+            SqlStatementLogLevel::Error,
+            Duration::from_secs(24 * 60 * 60),
+        )
+        .unwrap();
+    assert_eq!(
+        max_slow.slow_statement_threshold(),
+        Duration::from_secs(24 * 60 * 60)
+    );
+    assert_eq!(
+        SqlConfig::new("sqlite::memory:")
+            .unwrap()
+            .with_slow_statement_logging(
+                SqlStatementLogLevel::Warn,
+                Duration::from_secs(24 * 60 * 60) + Duration::from_nanos(1),
+            )
+            .unwrap_err(),
+        SqlError::InvalidConfig {
+            field: "slow_statement_threshold"
+        }
+    );
+    assert_eq!(SqlStatementLogLevel::default(), SqlStatementLogLevel::Off);
+    assert_eq!(SqlStatementLogLevel::Trace.as_str(), "trace");
 }
 
 #[test]
@@ -784,65 +843,224 @@ async fn global_sqlite_supports_init_scoped_replace_and_take() {
     taken.close().await.unwrap();
 }
 
-#[cfg(all(feature = "tracing", feature = "sqlite"))]
-#[tokio::test]
-async fn tracing_events_redact_sql_literals() {
+#[cfg(feature = "sqlite")]
+mod tracing_capture {
     use std::{
+        future::Future,
         io::Write,
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError},
     };
 
-    use axutils_sql::{SqlConfig, SqliteClient};
+    use tokio::sync::Mutex as AsyncMutex;
     use tracing::{Level, subscriber};
     use tracing_subscriber::fmt::writer::MakeWriter;
 
     #[derive(Clone)]
-    struct Capture(Arc<Mutex<Vec<u8>>>);
+    struct Capture(Arc<StdMutex<Vec<u8>>>);
+
     impl Write for Capture {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
             Ok(bytes.len())
         }
+
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
+
     impl<'a> MakeWriter<'a> for Capture {
         type Writer = Self;
+
         fn make_writer(&'a self) -> Self::Writer {
             self.clone()
         }
     }
 
-    let capture = Arc::new(Mutex::new(Vec::new()));
-    let dispatch = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_max_level(Level::TRACE)
-        .with_writer(Capture(Arc::clone(&capture)))
-        .finish();
-    // 本测试二进制仅此用例安装订阅者；使用全局默认订阅者同时消除跨线程 callsite
-    // interest cache 竞态，并覆盖 SQLx 工作线程上可能产生的上游日志。
-    subscriber::set_global_default(dispatch).expect("set global tracing subscriber");
+    struct GlobalHarness {
+        buffer: Arc<StdMutex<Vec<u8>>>,
+        lock: AsyncMutex<()>,
+    }
 
-    let client = SqliteClient::connect(SqlConfig::new("sqlite::memory:").unwrap())
-        .await
-        .unwrap();
-    let value = client
-        .fetch_scalar(client.query_scalar::<String>("SELECT 'AXUTILS_SQL_LITERAL_SECRET'"))
-        .await
-        .unwrap();
-    assert_eq!(value, "AXUTILS_SQL_LITERAL_SECRET");
-    let _ = client.fetch_one(client.query("SELECT 1 WHERE 0")).await;
-    client.close().await.unwrap();
+    static HARNESS: OnceLock<GlobalHarness> = OnceLock::new();
 
-    let output = String::from_utf8(capture.lock().unwrap().clone()).unwrap();
+    /// 在整个测试二进制内仅安装一次全局 TRACE 订阅者并串行隔离单次捕获，
+    /// 同时兼容单进程 `cargo test` 与多进程 `cargo nextest`，并覆盖 SQLx 工作线程事件。
+    pub(super) async fn capture_logs<F, Fut>(action: F) -> String
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let harness = HARNESS.get_or_init(|| {
+            let buffer = Arc::new(StdMutex::new(Vec::new()));
+            let dispatch = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(Level::TRACE)
+                .with_writer(Capture(Arc::clone(&buffer)))
+                .finish();
+            subscriber::set_global_default(dispatch).expect("set global tracing subscriber");
+            GlobalHarness {
+                buffer,
+                lock: AsyncMutex::new(()),
+            }
+        });
+        let _guard = harness.lock.lock().await;
+        harness
+            .buffer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        action().await;
+        let bytes = harness
+            .buffer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        String::from_utf8(bytes).unwrap()
+    }
+}
+
+#[cfg(all(feature = "tracing", feature = "sqlite"))]
+#[tokio::test]
+async fn tracing_events_redact_sql_literals() {
+    use axutils_sql::{SqlConfig, SqliteClient};
+
+    let output = tracing_capture::capture_logs(|| async {
+        let client = SqliteClient::connect(SqlConfig::new("sqlite::memory:").unwrap())
+            .await
+            .unwrap();
+        let value = client
+            .fetch_scalar(client.query_scalar::<String>("SELECT 'AXUTILS_SQL_LITERAL_SECRET'"))
+            .await
+            .unwrap();
+        assert_eq!(value, "AXUTILS_SQL_LITERAL_SECRET");
+        let _ = client.fetch_one(client.query("SELECT 1 WHERE 0")).await;
+        client.close().await.unwrap();
+    })
+    .await;
+
     assert!(
         output.contains("axutils::sql"),
         "未捕获到观测事件: {output}"
     );
     assert!(
         !output.contains("AXUTILS_SQL_LITERAL_SECRET"),
-        "SQL 字面量泄漏: {output}"
+        "默认关闭语句日志时 SQL 字面量不应泄漏: {output}"
+    );
+    assert!(
+        !output.contains("sqlx::query"),
+        "默认关闭语句日志时不应输出 sqlx::query 事件: {output}"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn configurable_statement_logging_emits_regular_and_slow_sqlx_events() {
+    use axutils_sql::{SqlConfig, SqlStatementLogLevel, SqliteClient};
+
+    // 1. 显式开启普通语句日志（无需开启 axutils-sql/tracing feature 即可由 SQLx 直接发射）；
+    //    即使同时显式设置 `slow == Off` 且阈值为 0，长耗时查询也应按普通级别记录且不误标 slow。
+    let regular_output = tracing_capture::capture_logs(|| async {
+        let cfg = SqlConfig::new("sqlite::memory:")
+            .unwrap()
+            .with_statement_log_level(SqlStatementLogLevel::Info)
+            .with_slow_statement_logging(SqlStatementLogLevel::Off, Duration::ZERO)
+            .unwrap();
+        let client = SqliteClient::connect(cfg).await.unwrap();
+        let value = client
+            .fetch_scalar(client.query_scalar::<String>("SELECT 'AXUTILS_SQL_REGULAR_LOG_TOKEN'"))
+            .await
+            .unwrap();
+        assert_eq!(value, "AXUTILS_SQL_REGULAR_LOG_TOKEN");
+        client.close().await.unwrap();
+    })
+    .await;
+    assert!(
+        regular_output.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("sqlx::query")
+                && line.contains("AXUTILS_SQL_REGULAR_LOG_TOKEN")
+                && !line.contains("slow statement")
+        }),
+        "普通语句日志未按单行 INFO sqlx::query 正常输出: {regular_output}"
+    );
+
+    // 2. 仅开启慢语句日志（阈值 0 确定性命中），普通语句保持 Off。
+    let slow_output = tracing_capture::capture_logs(|| async {
+        let cfg = SqlConfig::new("sqlite::memory:")
+            .unwrap()
+            .with_slow_statement_logging(SqlStatementLogLevel::Warn, Duration::ZERO)
+            .unwrap();
+        let client = SqliteClient::connect(cfg).await.unwrap();
+        let value = client
+            .fetch_scalar(client.query_scalar::<String>("SELECT 'AXUTILS_SQL_SLOW_LOG_TOKEN'"))
+            .await
+            .unwrap();
+        assert_eq!(value, "AXUTILS_SQL_SLOW_LOG_TOKEN");
+        client.close().await.unwrap();
+    })
+    .await;
+    assert!(
+        slow_output.lines().any(|line| {
+            line.contains("WARN")
+                && line.contains("sqlx::query")
+                && line.contains("slow statement")
+                && line.contains("AXUTILS_SQL_SLOW_LOG_TOKEN")
+        }),
+        "慢查询日志未按单行 WARN sqlx::query slow statement 输出: {slow_output}"
+    );
+
+    // 3. 慢查询阈值较高且普通语句保持 Off 时，不应输出该语句。
+    let quiet_output = tracing_capture::capture_logs(|| async {
+        let cfg = SqlConfig::new("sqlite::memory:")
+            .unwrap()
+            .with_slow_statement_logging(SqlStatementLogLevel::Warn, Duration::from_secs(60))
+            .unwrap();
+        let client = SqliteClient::connect(cfg).await.unwrap();
+        let value = client
+            .fetch_scalar(
+                client.query_scalar::<String>("SELECT 'AXUTILS_SQL_BELOW_THRESHOLD_TOKEN'"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value, "AXUTILS_SQL_BELOW_THRESHOLD_TOKEN");
+        client.close().await.unwrap();
+    })
+    .await;
+    assert!(
+        !quiet_output.contains("AXUTILS_SQL_BELOW_THRESHOLD_TOKEN"),
+        "未达慢查询阈值的语句不应输出: {quiet_output}"
+    );
+}
+
+#[cfg(all(feature = "any", feature = "sqlite"))]
+#[tokio::test]
+async fn any_sql_client_forwards_statement_logging_config() {
+    use axutils_sql::{AnySqlClient, SqlConfig, SqlStatementLogLevel};
+
+    let output = tracing_capture::capture_logs(|| async {
+        let cfg = SqlConfig::new("sqlite::memory:")
+            .unwrap()
+            .with_statement_log_level(SqlStatementLogLevel::Debug);
+        let client = AnySqlClient::connect(cfg).await.unwrap();
+        let value = client
+            .fetch_scalar(client.query_scalar::<String>("SELECT 'AXUTILS_SQL_ANY_LOG_TOKEN'"))
+            .await
+            .unwrap();
+        assert_eq!(value, "AXUTILS_SQL_ANY_LOG_TOKEN");
+        client.close().await.unwrap();
+    })
+    .await;
+    assert!(
+        output.lines().any(|line| {
+            line.contains("DEBUG")
+                && line.contains("sqlx::query")
+                && line.contains("AXUTILS_SQL_ANY_LOG_TOKEN")
+        }),
+        "AnySqlClient 未透传语句日志配置: {output}"
     );
 }
 

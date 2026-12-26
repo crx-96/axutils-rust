@@ -4,6 +4,12 @@
 重大重构同时提供简短的结构与维护摘要；检查结果由实际验收交付说明，不将未执行的测试记为通过。
 未发布的变更记入 `[Unreleased]`，发布时按 `Cargo.toml` 的 `[package].version` 归档。
 
+## [4.0.1]
+
+### Added
+
+- **`axutils-sql` 可配置 SQLx 原生语句与慢查询日志**：新增 `SqlStatementLogLevel`（`Off`/`Error`/`Warn`/`Info`/`Debug`/`Trace`，默认 `Off`，实现 `fmt::Display`）以及 `SqlConfig::with_statement_log_level`、`SqlConfig::with_slow_statement_logging` 与对应只读访问器；四个驱动后端（`postgres`/`mysql`/`sqlite`/`any`）不再硬编码禁用语句日志，默认保持关闭以守住脱敏基线，显式开启后由 SQLx 直接发射 `target = "sqlx::query"` 原生 `tracing` 事件（无需 `tracing-log` 桥接）。
+
 ## [4.0.0]
 
 > 重大架构与公共契约升级，所有对外业务能力 100% 零删减。完整对照与升级步骤见 [docs/MIGRATION-4.0.md](docs/MIGRATION-4.0.md)。

@@ -8,6 +8,8 @@
 //!   `None`），在 [`SqlError::Database`] 中安全保留 5 字节 ASCII [`SqlState`] 与唯一性
 //!   标记，提供 [`SqlError::sql_state`]、[`SqlError::is_postgres_transaction_conflict`]
 //!   与 [`SqlError::is_unique_violation`]；
+//! - 默认禁用 SQLx 原生语句日志以守住脱敏基线，并可通过 [`SqlConfig::with_statement_log_level`]
+//!   与 [`SqlConfig::with_slow_statement_logging`] 按需开启 `sqlx::query` 原生语句/慢查询日志；
 //! - 启用 `global` feature 后通过 [`axutils_core::cell::GlobalCell`] 提供可卸载、可作用域
 //!   覆盖的全局客户端入口。
 
@@ -25,9 +27,10 @@ mod global;
 mod postgres;
 mod telemetry;
 mod transaction;
+mod url_policy;
 
 pub use client::SqlClient;
-pub use config::{SqlConfig, SqlDriver};
+pub use config::{SqlConfig, SqlDriver, SqlStatementLogLevel};
 pub use error::{SqlError, SqlState, SqlTransportErrorKind};
 #[cfg(feature = "postgres")]
 #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]

@@ -28,6 +28,7 @@ sqlx = { workspace = true, features = ["runtime-tokio"] }
 futures-util = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 url = { workspace = true }
+log = { workspace = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]

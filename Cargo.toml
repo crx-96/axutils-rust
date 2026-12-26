@@ -24,7 +24,7 @@ members = [
 exclude = ["tests/fixtures"]
 
 [workspace.package]
-version = "4.0.0"
+version = "4.0.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -40,22 +40,22 @@ absolute_paths = "deny"
 
 [workspace.dependencies]
 # 工作区内部子包
-axutils-core = { version = "4.0.0", path = "crates/axutils-core", default-features = false }
-axutils-codec = { version = "4.0.0", path = "crates/axutils-codec", default-features = false }
-axutils-text = { version = "4.0.0", path = "crates/axutils-text", default-features = false }
-axutils-time = { version = "4.0.0", path = "crates/axutils-time", default-features = false }
-axutils-crypto = { version = "4.0.0", path = "crates/axutils-crypto", default-features = false }
-axutils-jwt = { version = "4.0.0", path = "crates/axutils-jwt", default-features = false }
-axutils-fs = { version = "4.0.0", path = "crates/axutils-fs", default-features = false }
-axutils-config = { version = "4.0.0", path = "crates/axutils-config", default-features = false }
-axutils-log = { version = "4.0.0", path = "crates/axutils-log", default-features = false }
-axutils-rt = { version = "4.0.0", path = "crates/axutils-rt", default-features = false }
-axutils-scheduler = { version = "4.0.0", path = "crates/axutils-scheduler", default-features = false }
-axutils-http = { version = "4.0.0", path = "crates/axutils-http", default-features = false }
-axutils-redis = { version = "4.0.0", path = "crates/axutils-redis", default-features = false }
-axutils-sql = { version = "4.0.0", path = "crates/axutils-sql", default-features = false }
-axutils-email = { version = "4.0.0", path = "crates/axutils-email", default-features = false }
-axutils-axum = { version = "4.0.0", path = "crates/axutils-axum", default-features = false }
+axutils-core = { version = "4.0.1", path = "crates/axutils-core", default-features = false }
+axutils-codec = { version = "4.0.1", path = "crates/axutils-codec", default-features = false }
+axutils-text = { version = "4.0.1", path = "crates/axutils-text", default-features = false }
+axutils-time = { version = "4.0.1", path = "crates/axutils-time", default-features = false }
+axutils-crypto = { version = "4.0.1", path = "crates/axutils-crypto", default-features = false }
+axutils-jwt = { version = "4.0.1", path = "crates/axutils-jwt", default-features = false }
+axutils-fs = { version = "4.0.1", path = "crates/axutils-fs", default-features = false }
+axutils-config = { version = "4.0.1", path = "crates/axutils-config", default-features = false }
+axutils-log = { version = "4.0.1", path = "crates/axutils-log", default-features = false }
+axutils-rt = { version = "4.0.1", path = "crates/axutils-rt", default-features = false }
+axutils-scheduler = { version = "4.0.1", path = "crates/axutils-scheduler", default-features = false }
+axutils-http = { version = "4.0.1", path = "crates/axutils-http", default-features = false }
+axutils-redis = { version = "4.0.1", path = "crates/axutils-redis", default-features = false }
+axutils-sql = { version = "4.0.1", path = "crates/axutils-sql", default-features = false }
+axutils-email = { version = "4.0.1", path = "crates/axutils-email", default-features = false }
+axutils-axum = { version = "4.0.1", path = "crates/axutils-axum", default-features = false }
 axutils-testkit = { path = "crates/axutils-testkit" }
 
 # L0 / 观测与安全
@@ -104,6 +104,7 @@ url = { version = "2.5.9", default-features = false, features = ["std"] }
 redis = { version = "1.8.3", default-features = false }
 rmp-serde = { version = "1.3.1" }
 sqlx = { version = "0.9.1", default-features = false }
+log = { version = "0.4.35", default-features = false }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots"] }
 axum = { version = "0.8.9", default-features = false }
