@@ -1,10 +1,10 @@
 //! `axutils-email` 是 `axutils` 4.0 工作区的 L3 邮件发送子包。
 //!
 //! 本包提供彼此正交、零 `_async` 后缀的双栈 SMTP 客户端：
-//! - 启用 `sync` feature 后导出同步 [`EmailClient`]（基于 `lettre/pool`）；
-//! - 启用 `async` feature 后导出异步 [`AsyncEmailClient`]（内置 `tokio::sync::Semaphore`
+//! - 启用 `sync` feature 后导出同步 `EmailClient`（基于 `lettre/pool`）；
+//! - 启用 `async` feature 后导出异步 `AsyncEmailClient`（内置 `tokio::sync::Semaphore`
 //!   有界并发连接池与空闲回收）；
-//! - 启用 `global` feature 后导出基于 [`axutils_core::cell::GlobalCell`] 的 [`global`] 模块；
+//! - 启用 `global` feature 后导出基于 [`axutils_core::cell::GlobalCell`] 的 `global` 模块；
 //! - 启用 `tracing` feature 后通过惰性计时宏发射全链路脱敏观测事件。
 //!
 //! 凭据使用 [`axutils_core::secret::Zeroizing`] 保护并避免构造期多余明文克隆，

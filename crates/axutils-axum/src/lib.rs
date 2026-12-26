@@ -7,11 +7,11 @@
 //!   复用 `axutils-rt` 的跨平台 OS 关闭信号监听与 `drain_timeout` 强制排空上限；
 //! - `tower`：真实挂载全局并发限制与 fail-fast 503 过载保护（`max_concurrency`）；
 //! - `tower-http`：真实挂载请求体上限（413，`max_body_bytes`）、服务超时（408/504，
-//!   `service_timeout`）、CORS（全私有字段 [`AxumCorsConfig`]）、`catch-panic` 脱敏 500、
+//!   `service_timeout`）、CORS（全私有字段 `AxumCorsConfig`）、`catch-panic` 脱敏 500、
 //!   RequestId 透传；组合 `tracing` 时额外提供脱敏 HTTP 请求跟踪；
 //! - `governor`：按真实 peer IP 或显式声明的转发头限流（脱敏 429 + `Retry-After`），
 //!   后台清理采用纯 `tokio::time` 与低频条件收缩（零 `futures-timer`）；
-//! - `global`：基于 [`axutils_core::cell::GlobalCell`] 提供 [`global_server`] 进程级共享槽；
+//! - `global`：基于 [`axutils_core::cell::GlobalCell`] 提供 `global_server` 进程级共享槽；
 //! - `tracing`：通过 [`axutils_core::telemetry`] 发射脱敏生命周期与 HTTP 观测事件。
 //!
 //! 本包废除了 3.x 中的空壳 `AxumUtils` 与裸 `OnceLock`；[`AxumError`] 统一实现

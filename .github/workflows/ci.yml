@@ -36,6 +36,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: 检查格式
         run: cargo fmt --all -- --check
+      - name: 下载依赖
+        run: cargo fetch
       - name: 检查 Workspace 依赖 DAG 与隔离规则
         run: cargo xtask check-deps --verbose
       - name: 检查无默认 feature 的全工作区目标

@@ -36,6 +36,8 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# 允许工作区内部 `publish = false` 私有包（如 `axutils-testkit`）使用纯 path 依赖；外部 registry 通配符仍硬阻断。
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]

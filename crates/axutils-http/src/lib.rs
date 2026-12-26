@@ -1,12 +1,12 @@
 //! `axutils-http`：正交解耦的同步/异步受限 HTTP 客户端子包。
 //!
 //! 本包默认零外部第三方依赖（仅依赖 `axutils-core`），按正交 feature 独立启用传输栈：
-//! - `sync`：基于 `ureq` 的同步阻塞客户端 [`HttpClient`]（零 `reqwest`/`tokio` 依赖）；
-//! - `async`：基于 `reqwest` + `tokio` 的异步客户端 [`AsyncHttpClient`]（零 `ureq` 依赖）；
+//! - `sync`：基于 `ureq` 的同步阻塞客户端 `HttpClient`（零 `reqwest`/`tokio` 依赖）；
+//! - `async`：基于 `reqwest` + `tokio` 的异步客户端 `AsyncHttpClient`（零 `ureq` 依赖）；
 //! - `json`：基于 `serde` / `serde_json` / `serde_urlencoded` 的链式 `.query()` / `.json()` /
 //!   `.form()` 与 `resp.json::<T>()` 编解码；
 //! - `global`：基于 [`axutils_core::cell::GlobalCell`] 的可替换、可作用域隔离全局客户端槽
-//!   [`global_sync`] 与 [`global_async`]；
+//!   `global_sync` 与 `global_async`；
 //! - `tracing`：基于 `axutils_core::telemetry::maybe_start_timer!` 的脱敏观测事件。
 //!
 //! # 核心安全与性能契约

@@ -16,7 +16,7 @@
 //!   [`JwtCodec::decode_at`] / [`JwtCodec::decode_with_clock`]，便于确定性边界测试。
 //! - **全链路脱敏**：[`JwtError`] 实现 [`axutils_core::error::ErrorMeta`]，其
 //!   `Display`、`Debug` 与 `source()` 均绝不泄露令牌、密钥、声明原文或第三方错误细节。
-//! - **可选全局槽与观测**：启用 `global` feature 后可通过 [`global`] 访问基于
+//! - **可选全局槽与观测**：启用 `global` feature 后可通过 `global` 访问基于
 //!   [`axutils_core::cell::GlobalCell`] 的可替换、可作用域隔离全局编解码器；启用
 //!   `tracing` feature 后接入惰性计时与脱敏观测事件。
 

@@ -3,7 +3,7 @@
 //! 4.0 变更要点：
 //!
 //! - 彻底废除 `SchedulerUtils` 空壳与裸 `OnceLock`，启用 `global` feature 时通过
-//!   [`global`] 返回 [`axutils_core::cell::GlobalCell<Scheduler>`]；
+//!   `global` 返回 [`axutils_core::cell::GlobalCell<Scheduler>`]；
 //! - Cron 时区与 DST 跳变（gap）/ 回拨折叠（fold）全面迁移至 `jiff`（含 `tzdb-bundle-always`）
 //!   与关闭默认 `chrono` 的 `croner`，零 `chrono` / `chrono-tz` 依赖；
 //! - 私有化 [`SchedulerConfig`] 全部字段防绕过校验；

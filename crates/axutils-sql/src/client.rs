@@ -18,8 +18,8 @@ use crate::{
 
 /// 可廉价克隆的 SQLx 异步连接池客户端。
 ///
-/// 泛型参数 `DB` 在编译期锁定驱动类型（如 [`crate::PgClient`]、[`crate::MySqlClient`]、
-/// [`crate::SqliteClient`]），同时兼容动态 [`crate::AnySqlClient`]。全部异步方法均已移除
+/// 泛型参数 `DB` 在编译期锁定驱动类型（如 `crate::PgClient`、`crate::MySqlClient`、
+/// `crate::SqliteClient`），同时兼容动态 `crate::AnySqlClient`。全部异步方法均已移除
 /// `_async` 后缀，且要求在现有 Tokio runtime 上下文中调用。
 pub struct SqlClient<DB: Database> {
     /// 共享连接池句柄。

@@ -3,7 +3,7 @@
 //! - [`Redacted<T>`] 用于阻止任意值的 [`fmt::Debug`] 与 [`fmt::Display`] 泄露明文；
 //! - [`Secret<T>`]、[`SecretString`] 与 [`SecretBytes`] 用于承载密钥、密码与令牌，
 //!   全链路恒输出 [`REDACTED_PLACEHOLDER`]；启用 `zeroize` feature 后，[`SecretString`] 与
-//!   [`SecretBytes`] 在析构时自动擦除堆内存，同时为 [`Secret<T>`] 提供 [`Zeroize`] 实现。
+//!   [`SecretBytes`] 在析构时自动擦除堆内存，同时为 [`Secret<T>`] 提供 `Zeroize` 实现。
 
 use std::fmt;
 
@@ -70,7 +70,7 @@ impl<T> fmt::Display for Redacted<T> {
 ///
 /// 无论是否启用 `zeroize` feature，[`Secret<T>`] 的泛型签名始终保持一致（遵循 Cargo
 /// feature 加法原则），且 [`fmt::Debug`] 与 [`fmt::Display`] 恒输出 [`REDACTED_PLACEHOLDER`]。
-/// 启用 `zeroize` feature 后，对任意 `T: Zeroize` 自动实现 [`Zeroize`]。
+/// 启用 `zeroize` feature 后，对任意 `T: Zeroize` 自动实现 `Zeroize`。
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct Secret<T> {
     /// 被保护的敏感凭据。

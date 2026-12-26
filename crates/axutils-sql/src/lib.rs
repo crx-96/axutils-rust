@@ -2,8 +2,8 @@
 //!
 //! 废除旧版 `SqlxUtils` 空壳、裸 `OnceLock` 以及所有 `_async` 方法后缀：
 //! - 提供泛型强类型 [`SqlClient<DB>`] 与受管事务 [`SqlTransaction<'c, DB>`]（自动继承
-//!   `max_rows` 结果行数截断上限），并按启用的驱动 feature 导出 [`PgClient`]、
-//!   [`MySqlClient`]、[`SqliteClient`] 与动态 [`AnySqlClient`] 别名；
+//!   `max_rows` 结果行数截断上限），并按启用的驱动 feature 导出 `PgClient`、
+//!   `MySqlClient`、`SqliteClient` 与动态 `AnySqlClient` 别名；
 //! - [`SqlError`] 实现 [`axutils_core::error::ErrorMeta`]，全链路脱敏（`source()` 恒为
 //!   `None`），在 [`SqlError::Database`] 中安全保留 5 字节 ASCII [`SqlState`] 与唯一性
 //!   标记，提供 [`SqlError::sql_state`]、[`SqlError::is_postgres_transaction_conflict`]

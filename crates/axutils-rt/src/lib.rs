@@ -1,8 +1,8 @@
 //! `axutils-rt` 是 `axutils` 4.0 工作区的 L2 运行时辅助子包。
 //!
 //! 本包仅依赖最小 `tokio` 特性（`rt`、`rt-multi-thread`、`sync`、`time`），按需开启：
-//! - `signal`：跨平台关闭信号等待 [`wait_for_shutdown`] 与 [`ShutdownReason`]；
-//! - `task-group`：基于 `tokio-util` 的协作式任务组 [`TaskGroup`]（关闭超时使用纯
+//! - `signal`：跨平台关闭信号等待 `wait_for_shutdown` 与 `ShutdownReason`；
+//! - `task-group`：基于 `tokio-util` 的协作式任务组 `TaskGroup`（关闭超时使用纯
 //!   `tokio::time::timeout`，不依赖 `futures-timer`）。
 //!
 //! 与旧版 3.x 不同，本包不再提供空壳 `TokioUtils`，而是直接导出简洁的顶层运行时函数；

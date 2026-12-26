@@ -16,17 +16,17 @@
 //! # 按需启用的领域子包
 //!
 //! 其余 11 个领域子包均按正交 feature 显式按需启用，绝不反向拉起无关依赖：
-//! - `aes` / `md5` / `secure-random` -> [`crypto`]
-//! - `jwt` -> [`jwt`]
-//! - `config`（及 `config-yaml` / `config-toml` / `config-ini` / `config-async`）-> [`config`]
-//! - `log` -> [`log`]
-//! - `rt`（及 `task-group`）-> [`rt`]
-//! - `scheduler` -> [`scheduler`]
-//! - `http-sync` / `http-async` / `http-json` -> [`http`]
-//! - `redis-sync` / `redis-async`（及 `redis-cluster` / `redis-cluster-async` / `redis-invalidation`）-> [`redis`]
-//! - `sql-postgres` / `sql-mysql` / `sql-sqlite` / `sql-any` / `sql` -> [`sql`]
-//! - `email-sync` / `email-async` -> [`email`]
-//! - `axum`（及 `axum-tower` / `axum-tower-http` / `axum-governor`）-> [`axum`]
+//! - `aes` / `md5` / `secure-random` -> `crypto`
+//! - `jwt` -> `jwt`
+//! - `config`（及 `config-yaml` / `config-toml` / `config-ini` / `config-async`）-> `config`
+//! - `log` -> `log`
+//! - `rt`（及 `task-group`）-> `rt`
+//! - `scheduler` -> `scheduler`
+//! - `http-sync` / `http-async` / `http-json` -> `http`
+//! - `redis-sync` / `redis-async`（及 `redis-cluster` / `redis-cluster-async` / `redis-invalidation`）-> `redis`
+//! - `sql-postgres` / `sql-mysql` / `sql-sqlite` / `sql-any` / `sql` -> `sql`
+//! - `email-sync` / `email-async` -> `email`
+//! - `axum`（及 `axum-tower` / `axum-tower-http` / `axum-governor`）-> `axum`
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 #![cfg_attr(docsrs, feature(doc_cfg))]

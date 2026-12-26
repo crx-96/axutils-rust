@@ -1,7 +1,7 @@
 //! 零依赖电子邮箱与手机号码格式校验（彻底移除 `regex`）。
 //!
 //! 启用 `phone` feature 后额外提供基于 `phonenumber` 与 32 字节栈写缓冲的严格 E.164
-//! 国际手机号校验 [`is_phone`]。
+//! 国际手机号校验 `is_phone`。
 
 #[cfg(feature = "phone")]
 use std::fmt::{self, Write as _};

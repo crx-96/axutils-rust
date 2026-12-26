@@ -3,8 +3,8 @@
 //! # 正交 Feature 矩阵
 //!
 //! 本包默认不启用任何客户端栈（`default = []`），按需开启以下正交能力：
-//! - `sync`：基于自研零后台线程有界同步连接池（锁外建连 + checkout 惰性淘汰，彻底移除 `r2d2`）的 [`RedisClient`] 与 [`RedisLockGuard`]；
-//! - `async`：基于锁外单飞握手与有界并发事务池的 [`AsyncRedisClient`] 与 [`RedisAsyncLockGuard`]；
+//! - `sync`：基于自研零后台线程有界同步连接池（锁外建连 + checkout 惰性淘汰，彻底移除 `r2d2`）的 `RedisClient` 与 `RedisLockGuard`；
+//! - `async`：基于锁外单飞握手与有界并发事务池的 `AsyncRedisClient` 与 `RedisAsyncLockGuard`；
 //! - `cluster`：启用 `RedisConfig::cluster` 与同步 Cluster 拓扑支持；
 //! - `cluster-async`：启用 `cluster` + `async` 及锁外单飞握手的异步 Cluster 支持；
 //! - `invalidation`：启用 `async` + `axutils-rt` 的单锁 `HashMap + BinaryHeap`（`O(log N)`）有界缓存失效队列；
