@@ -4,6 +4,16 @@
 重大重构同时提供简短的结构与维护摘要；检查结果由实际验收交付说明，不将未执行的测试记为通过。
 未发布的变更记入 `[Unreleased]`，发布时按 `Cargo.toml` 的 `[package].version` 归档。
 
+## [4.0.2]
+
+### Added
+
+- **`axutils-axum` 请求级 `tracing::Span` 自动透传 `request_id`**：在启用 `tracing` feature 后，`AxumServerBuilder::with_request_id`（及自动开启该层的 `with_http_trace`）会在最外层以 `target = "axutils::axum"`、`ERROR` 级别的 `http_request` Span 包裹整条请求链路，仅记录脱敏 `request_id` 字段，使 `catch_panic`、内层中间件、handler 与 `sqlx::query` 等下游日志在各日志级别（含 `EnvFilter = "error"` / `error,sqlx::query=debug`）下均自动携带同一 `request_id`，且在默认 `FmtSpan::NONE` 下不额外产生空日志；关闭 `tracing` feature 时保持零额外开销。
+
+### Changed
+
+- **`axutils-axum` 完成日志去重与内部模块拆分**：`http request completed` 事件不再重复输出 `request_id` 字段（改由同 target 外层 `http_request` Span 统一透传）；将 `AxumCorsConfig` / `CorsOrigin` 与 `with_cors` 拆分至独立内部子模块 `cors_support`，对外导出与行为保持 100% 兼容。
+
 ## [4.0.1]
 
 ### Added

@@ -928,156 +928,609 @@ mod global_tests {
 
 #[cfg(all(feature = "tower-http", feature = "tracing"))]
 mod tracing_tests {
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeSet,
+        future::Future,
+        io::Write,
+        sync::{OnceLock, PoisonError},
+    };
 
-    use tracing::{
-        Event, Level, Metadata, Subscriber,
-        field::{Field, Visit},
-        span, subscriber,
+    use axum::extract::Path;
+    use tokio::sync::{Barrier, Mutex as AsyncMutex};
+    use tracing::subscriber;
+    use tracing_subscriber::{
+        EnvFilter, Registry,
+        fmt::{self, MakeWriter},
+        layer::SubscriberExt,
+        reload,
     };
 
     use super::*;
 
-    #[derive(Clone, Debug)]
-    struct CapturedEvent {
-        target: String,
-        fields: BTreeMap<String, String>,
-    }
+    #[derive(Clone)]
+    struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
 
-    struct FieldVisitor<'a> {
-        fields: &'a mut BTreeMap<String, String>,
-    }
-
-    impl Visit for FieldVisitor<'_> {
-        fn record_str(&mut self, field: &Field, value: &str) {
-            self.fields
-                .insert(field.name().to_owned(), value.to_owned());
+    impl Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
         }
 
-        fn record_u64(&mut self, field: &Field, value: u64) {
-            self.fields
-                .insert(field.name().to_owned(), value.to_string());
-        }
-
-        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            self.fields
-                .insert(field.name().to_owned(), format!("{value:?}"));
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
         }
     }
 
-    struct CaptureSubscriber {
-        events: Arc<Mutex<Vec<CapturedEvent>>>,
+    impl<'a> MakeWriter<'a> for CaptureWriter {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
     }
 
-    impl Subscriber for CaptureSubscriber {
-        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-            metadata.target() == "axutils::axum" && metadata.level() <= &Level::INFO
-        }
+    struct TracingHarness {
+        buffer: Arc<Mutex<Vec<u8>>>,
+        reload_handle: reload::Handle<EnvFilter, Registry>,
+        lock: AsyncMutex<()>,
+    }
 
-        fn new_span(&self, _span: &span::Attributes<'_>) -> span::Id {
-            span::Id::from_u64(1)
-        }
+    static HARNESS: OnceLock<TracingHarness> = OnceLock::new();
 
-        fn record(&self, _span: &span::Id, _values: &span::Record<'_>) {}
-
-        fn record_follows_from(&self, _span: &span::Id, _follows: &span::Id) {}
-
-        fn event(&self, event: &Event<'_>) {
-            if event.metadata().target() != "axutils::axum" {
-                return;
+    /// 在单进程内复用同一个可动态重载 `EnvFilter` 的全局 `tracing_subscriber::fmt` 捕获器，
+    /// 既覆盖 `axum::serve` 派生的连接任务，又兼容 `cargo test` 单进程与 `cargo nextest` 多进程运行。
+    ///
+    /// 注意：单进程 `cargo test` 下同二进制中其他测试的事件也可能写入共享缓冲，因此调用方
+    /// 断言须绑定各自请求的唯一 `request_id` 或独特日志标记，避免按全局总行数判等。
+    async fn capture_with_filter<F, Fut>(filter: &str, action: F) -> String
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let harness = HARNESS.get_or_init(|| {
+            let buffer = Arc::new(Mutex::new(Vec::new()));
+            let (filter_layer, reload_handle) = reload::Layer::new(EnvFilter::new("info"));
+            let fmt_layer = fmt::layer()
+                .with_ansi(false)
+                .with_target(true)
+                .with_writer(CaptureWriter(Arc::clone(&buffer)));
+            let subscriber = tracing_subscriber::registry()
+                .with(filter_layer)
+                .with(fmt_layer);
+            subscriber::set_global_default(subscriber).expect("install tracing subscriber once");
+            TracingHarness {
+                buffer,
+                reload_handle,
+                lock: AsyncMutex::new(()),
             }
-            let mut fields = BTreeMap::new();
-            event.record(&mut FieldVisitor {
-                fields: &mut fields,
-            });
-            self.events.lock().unwrap().push(CapturedEvent {
-                target: event.metadata().target().to_owned(),
-                fields,
-            });
+        });
+
+        let _guard = harness.lock.lock().await;
+        harness
+            .reload_handle
+            .reload(EnvFilter::new(filter))
+            .expect("reload env filter");
+        harness
+            .buffer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+
+        action().await;
+
+        let bytes = harness
+            .buffer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        String::from_utf8(bytes).expect("captured tracing logs are valid utf8")
+    }
+
+    fn extract_request_id(response: &str) -> String {
+        let (headers, _) = response
+            .split_once("\r\n\r\n")
+            .expect("http response has header/body separator");
+        headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("x-request-id")
+                    .then(|| value.trim().to_owned())
+            })
+            .expect("x-request-id header present")
+    }
+
+    #[tokio::test]
+    async fn request_id_span_propagates_to_handler_and_downstream_targets_without_http_trace() {
+        async fn work_handler() -> &'static str {
+            tracing::error!(target: "app::biz", code = "E_BIZ", "business failure");
+            tracing::warn!(target: "sqlx::query", db_op = "select", "slow sql simulated");
+            "ok"
         }
 
-        fn enter(&self, _span: &span::Id) {}
+        async fn panic_handler() -> &'static str {
+            panic!("SENSITIVE_REQUEST_ID_PANIC")
+        }
 
-        fn exit(&self, _span: &span::Id) {}
+        let mut work_id = String::new();
+        let mut clean_id = String::new();
+        let mut panic_id = String::new();
+
+        let logs = capture_with_filter("info", || async {
+            let inner_middleware =
+                middleware::from_fn(|req: Request, next: middleware::Next| async move {
+                    if req.uri().path() == "/work" {
+                        tracing::info!(target: "app::mw", "inner_middleware_marker");
+                    }
+                    next.run(req).await
+                });
+            let server = AxumApp::new()
+                .route("/work", get(work_handler))
+                .route("/clean", get(|| async { "ok" }))
+                .route("/panic", get(panic_handler))
+                .with_layer(inner_middleware)
+                .into_server_builder()
+                .unwrap()
+                .with_catch_panic()
+                .with_request_id()
+                .build()
+                .unwrap();
+
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, rx) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                server
+                    .serve_with_shutdown(listener, async move {
+                        let _ = rx.await;
+                        ShutdownReason::Programmatic
+                    })
+                    .await
+            });
+
+            let work_resp = http_request(addr, "/work", "x-request-id: spoofed-span-id\r\n").await;
+            assert!(work_resp.starts_with("HTTP/1.1 200"));
+            work_id = extract_request_id(&work_resp);
+            assert_ne!(work_id, "spoofed-span-id");
+
+            let clean_resp = http_request(addr, "/clean", "").await;
+            assert!(clean_resp.starts_with("HTTP/1.1 200"));
+            clean_id = extract_request_id(&clean_resp);
+
+            let panic_resp = http_request(addr, "/panic", "").await;
+            assert!(panic_resp.starts_with("HTTP/1.1 500"));
+            panic_id = extract_request_id(&panic_resp);
+
+            tx.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await;
+
+        assert!(!logs.contains("spoofed-span-id"));
+
+        let mw_line = logs
+            .lines()
+            .find(|line| line.contains("app::mw") && line.contains("inner_middleware_marker"))
+            .unwrap_or_else(|| panic!("missing inner middleware log in:\n{logs}"));
+        assert!(mw_line.contains(&format!("http_request{{request_id=\"{work_id}\"}}")));
+
+        let biz_line = logs
+            .lines()
+            .find(|line| line.contains("app::biz") && line.contains("business failure"))
+            .unwrap_or_else(|| panic!("missing app::biz error log in:\n{logs}"));
+        assert!(biz_line.contains(&format!("http_request{{request_id=\"{work_id}\"}}")));
+        assert!(biz_line.contains("code=\"E_BIZ\""));
+
+        let sql_line = logs
+            .lines()
+            .find(|line| line.contains("sqlx::query") && line.contains("slow sql simulated"))
+            .unwrap_or_else(|| panic!("missing sqlx::query log in:\n{logs}"));
+        assert!(sql_line.contains(&format!("http_request{{request_id=\"{work_id}\"}}")));
+
+        // 未启用 with_http_trace 时，不产生 http request completed，且无事件请求不产生多余空 Span 日志。
+        assert!(
+            !logs
+                .lines()
+                .any(|line| line.contains(&work_id) && line.contains("http request completed"))
+        );
+        assert!(!logs.contains(&clean_id));
+
+        let panic_line = logs
+            .lines()
+            .find(|line| line.contains(&panic_id) && line.contains("service panicked"))
+            .unwrap_or_else(|| panic!("missing service panicked log with request_id in:\n{logs}"));
+        assert!(panic_line.contains("axutils::axum"));
+        assert!(panic_line.contains("error_kind=\"service_panic\""));
+        assert!(!logs.contains("SENSITIVE_REQUEST_ID_PANIC"));
+    }
+
+    #[tokio::test]
+    async fn request_id_span_survives_error_only_and_selective_env_filter() {
+        async fn err_handler() -> &'static str {
+            tracing::info!(target: "app::biz", "filtered_info_marker");
+            tracing::error!(target: "app::biz", "fatal_error_marker");
+            "ok"
+        }
+
+        async fn sql_handler() -> &'static str {
+            tracing::info!(target: "app::biz", "ignored_biz_info_marker");
+            tracing::debug!(target: "sqlx::query", rows = 3_u64, "sqlx_debug_marker");
+            tracing::error!(target: "app::biz", "sql_path_error_marker");
+            "ok"
+        }
+
+        // 1. 仅放行 error：Span 使用 ERROR 级别，不放开 axutils::axum=info 也能透传 request_id，且无空日志。
+        let mut err_id = String::new();
+        let mut clean_id = String::new();
+        let error_logs = capture_with_filter("error", || async {
+            let server = AxumApp::new()
+                .route("/err", get(err_handler))
+                .route("/clean", get(|| async { "ok" }))
+                .into_server_builder()
+                .unwrap()
+                .with_request_id()
+                .build()
+                .unwrap();
+
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, rx) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                server
+                    .serve_with_shutdown(listener, async move {
+                        let _ = rx.await;
+                        ShutdownReason::Programmatic
+                    })
+                    .await
+            });
+
+            let err_resp = http_request(addr, "/err", "").await;
+            assert!(err_resp.starts_with("HTTP/1.1 200"));
+            err_id = extract_request_id(&err_resp);
+
+            let clean_resp = http_request(addr, "/clean", "").await;
+            assert!(clean_resp.starts_with("HTTP/1.1 200"));
+            clean_id = extract_request_id(&clean_resp);
+
+            tx.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await;
+
+        let err_line = error_logs
+            .lines()
+            .find(|line| line.contains("fatal_error_marker"))
+            .unwrap_or_else(|| panic!("missing fatal_error_marker in:\n{error_logs}"));
+        assert!(err_line.contains(&format!("http_request{{request_id=\"{err_id}\"}}")));
+        assert!(!error_logs.contains("filtered_info_marker"));
+        assert!(!error_logs.contains(&clean_id));
+
+        // 2. 放行 error,sqlx::query=debug：sqlx::query 的 debug 日志同样自动带出 request_id。
+        let mut sql_id = String::new();
+        let selective_logs = capture_with_filter("error,sqlx::query=debug", || async {
+            let server = AxumApp::new()
+                .route("/sql", get(sql_handler))
+                .into_server_builder()
+                .unwrap()
+                .with_request_id()
+                .build()
+                .unwrap();
+
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, rx) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                server
+                    .serve_with_shutdown(listener, async move {
+                        let _ = rx.await;
+                        ShutdownReason::Programmatic
+                    })
+                    .await
+            });
+
+            let sql_resp = http_request(addr, "/sql", "").await;
+            assert!(sql_resp.starts_with("HTTP/1.1 200"));
+            sql_id = extract_request_id(&sql_resp);
+
+            tx.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await;
+
+        let sql_line = selective_logs
+            .lines()
+            .find(|line| line.contains("sqlx::query") && line.contains("sqlx_debug_marker"))
+            .unwrap_or_else(|| panic!("missing sqlx_debug_marker in:\n{selective_logs}"));
+        assert!(sql_line.contains(&format!("http_request{{request_id=\"{sql_id}\"}}")));
+
+        let sql_err_line = selective_logs
+            .lines()
+            .find(|line| line.contains("sql_path_error_marker"))
+            .unwrap_or_else(|| panic!("missing sql_path_error_marker in:\n{selective_logs}"));
+        assert!(sql_err_line.contains(&format!("http_request{{request_id=\"{sql_id}\"}}")));
+        assert!(!selective_logs.contains("ignored_biz_info_marker"));
+
+        // 3. 显式配置 axutils::axum=off 可关闭请求级 Span 透传。
+        let mut opt_out_id = String::new();
+        let opt_out_logs = capture_with_filter("error,axutils::axum=off", || async {
+            let server = AxumApp::new()
+                .route("/err", get(err_handler))
+                .into_server_builder()
+                .unwrap()
+                .with_request_id()
+                .build()
+                .unwrap();
+
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, rx) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                server
+                    .serve_with_shutdown(listener, async move {
+                        let _ = rx.await;
+                        ShutdownReason::Programmatic
+                    })
+                    .await
+            });
+
+            let resp = http_request(addr, "/err", "").await;
+            assert!(resp.starts_with("HTTP/1.1 200"));
+            opt_out_id = extract_request_id(&resp);
+
+            tx.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await;
+
+        let opt_out_line = opt_out_logs
+            .lines()
+            .find(|line| line.contains("fatal_error_marker"))
+            .unwrap_or_else(|| panic!("missing fatal_error_marker in:\n{opt_out_logs}"));
+        assert!(!opt_out_line.contains(&opt_out_id));
+
+        // 4. 全局默认 off 时显式放行 axutils::axum=error 仍可透传 request_id。
+        let mut opt_in_id = String::new();
+        let opt_in_logs = capture_with_filter("off,app::biz=error,axutils::axum=error", || async {
+            let server = AxumApp::new()
+                .route("/err", get(err_handler))
+                .into_server_builder()
+                .unwrap()
+                .with_request_id()
+                .build()
+                .unwrap();
+
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, rx) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                server
+                    .serve_with_shutdown(listener, async move {
+                        let _ = rx.await;
+                        ShutdownReason::Programmatic
+                    })
+                    .await
+            });
+
+            let resp = http_request(addr, "/err", "").await;
+            assert!(resp.starts_with("HTTP/1.1 200"));
+            opt_in_id = extract_request_id(&resp);
+
+            tx.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await;
+
+        let opt_in_line = opt_in_logs
+            .lines()
+            .find(|line| line.contains("fatal_error_marker"))
+            .unwrap_or_else(|| panic!("missing fatal_error_marker in:\n{opt_in_logs}"));
+        assert!(opt_in_line.contains(&format!("http_request{{request_id=\"{opt_in_id}\"}}")));
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_do_not_cross_talk_request_ids() {
+        const CONCURRENCY: usize = 8;
+
+        async fn concurrent_handler(
+            State(barrier): State<Arc<Barrier>>,
+            Path(tag): Path<String>,
+        ) -> &'static str {
+            tracing::error!(
+                target: "app::concurrent",
+                stage = "before",
+                req_tag = %tag,
+                "concurrent_marker"
+            );
+            // 通过 Barrier 强制多个并发请求跨 .await 交错执行，验证 Span 上下文隔离无串扰。
+            barrier.wait().await;
+            task::yield_now().await;
+            tracing::error!(
+                target: "app::concurrent",
+                stage = "after",
+                req_tag = %tag,
+                "concurrent_marker"
+            );
+            "ok"
+        }
+
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let logs = capture_with_filter("error", || async {
+            let barrier = Arc::new(Barrier::new(CONCURRENCY));
+            let server = AxumApp::from_router(
+                Router::new().route("/concurrent/{tag}", get(concurrent_handler)),
+            )
+            .with_state(barrier)
+            .unwrap()
+            .with_request_id()
+            .build()
+            .unwrap();
+
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, rx) = oneshot::channel();
+            let server_task = tokio::spawn(async move {
+                server
+                    .serve_with_shutdown(listener, async move {
+                        let _ = rx.await;
+                        ShutdownReason::Programmatic
+                    })
+                    .await
+            });
+
+            let mut handles = Vec::with_capacity(CONCURRENCY);
+            for i in 0..CONCURRENCY {
+                let tag = format!("req_tag_{i}");
+                let path = format!("/concurrent/{tag}");
+                handles.push(tokio::spawn(async move {
+                    let resp = http_request(addr, &path, "").await;
+                    assert!(resp.starts_with("HTTP/1.1 200"));
+                    (tag, extract_request_id(&resp))
+                }));
+            }
+            for handle in handles {
+                pairs.push(handle.await.unwrap());
+            }
+
+            tx.send(()).unwrap();
+            server_task.await.unwrap().unwrap();
+        })
+        .await;
+
+        let unique_ids: BTreeSet<&str> = pairs.iter().map(|(_, id)| id.as_str()).collect();
+        assert_eq!(unique_ids.len(), CONCURRENCY);
+
+        for (tag, req_id) in &pairs {
+            let expected_span = format!("http_request{{request_id=\"{req_id}\"}}");
+            let tag_lines: Vec<&str> = logs
+                .lines()
+                .filter(|line| {
+                    line.contains("app::concurrent") && line.contains(&format!("req_tag={tag}"))
+                })
+                .collect();
+            assert_eq!(
+                tag_lines.len(),
+                2,
+                "expected before+after logs for {tag} in:\n{logs}"
+            );
+            assert!(
+                tag_lines
+                    .iter()
+                    .any(|line| line.contains("stage=\"before\""))
+            );
+            assert!(
+                tag_lines
+                    .iter()
+                    .any(|line| line.contains("stage=\"after\""))
+            );
+            for line in tag_lines {
+                assert!(line.contains(&expected_span));
+                for (_, other_id) in &pairs {
+                    if other_id != req_id {
+                        assert!(!line.contains(other_id));
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]
     async fn http_trace_and_catch_panic_redact_query_headers_and_payload() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sub = CaptureSubscriber {
-            events: Arc::clone(&events),
-        };
-        subscriber::set_global_default(sub).expect("install tracing subscriber once");
-
         async fn panic_route() -> &'static str {
             panic!("SENSITIVE_TRACE_PANIC")
         }
 
-        let server = AxumApp::new()
-            .route("/items/{id}", get(|| async { "ok" }))
-            .route("/panic", get(panic_route))
-            .into_server_builder()
-            .unwrap()
-            .with_catch_panic()
-            .with_http_trace()
-            .build()
-            .unwrap();
+        let mut ok_id = String::new();
+        let mut panic_id = String::new();
+        let mut missing_id = String::new();
 
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (tx, rx) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            server
-                .serve_with_shutdown(listener, async move {
-                    let _ = rx.await;
-                    ShutdownReason::Programmatic
-                })
-                .await
-        });
+        let logs = capture_with_filter("info", || async {
+            let server = AxumApp::new()
+                .route("/items/{id}", get(|| async { "ok" }))
+                .route("/panic", get(panic_route))
+                .into_server_builder()
+                .unwrap()
+                .with_catch_panic()
+                .with_http_trace()
+                .build()
+                .unwrap();
 
-        assert!(
-            http_request(
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, rx) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                server
+                    .serve_with_shutdown(listener, async move {
+                        let _ = rx.await;
+                        ShutdownReason::Programmatic
+                    })
+                    .await
+            });
+
+            let ok_resp = http_request(
                 addr,
                 "/items/42?secret_query=hidden",
-                "x-secret: header-secret\r\n"
+                "x-secret: header-secret\r\n",
             )
-            .await
-            .starts_with("HTTP/1.1 200")
-        );
-        assert!(
-            http_request(addr, "/panic", "")
-                .await
-                .starts_with("HTTP/1.1 500")
-        );
-        assert!(
-            http_request(addr, "/missing?secret_query=hidden", "")
-                .await
-                .starts_with("HTTP/1.1 404")
-        );
+            .await;
+            assert!(ok_resp.starts_with("HTTP/1.1 200"));
+            ok_id = extract_request_id(&ok_resp);
 
-        tx.send(()).unwrap();
-        task.await.unwrap().unwrap();
+            let panic_resp = http_request(addr, "/panic", "").await;
+            assert!(panic_resp.starts_with("HTTP/1.1 500"));
+            panic_id = extract_request_id(&panic_resp);
 
-        let guard = events.lock().unwrap();
-        assert!(guard.iter().all(|ev| ev.target == "axutils::axum"));
-        assert!(
-            guard
-                .iter()
-                .any(|ev| ev.fields.get("error_kind").map(String::as_str) == Some("service_panic"))
-        );
-        assert!(
-            guard
-                .iter()
-                .any(|ev| ev.fields.get("matched_route").map(String::as_str) == Some("/items/{id}"))
-        );
-        assert!(
-            guard
-                .iter()
-                .any(|ev| ev.fields.get("matched_route").map(String::as_str) == Some("<unmatched>"))
-        );
-        let rendered = format!("{:?}", *guard);
-        assert!(!rendered.contains("SENSITIVE_TRACE_PANIC"));
-        assert!(!rendered.contains("secret_query"));
-        assert!(!rendered.contains("header-secret"));
+            let missing_resp = http_request(addr, "/missing?secret_query=hidden", "").await;
+            assert!(missing_resp.starts_with("HTTP/1.1 404"));
+            missing_id = extract_request_id(&missing_resp);
+
+            tx.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await;
+
+        let ok_line = logs
+            .lines()
+            .find(|line| line.contains(&ok_id) && line.contains("http request completed"))
+            .unwrap_or_else(|| panic!("missing 200 http request completed log in:\n{logs}"));
+        assert!(ok_line.contains("axutils::axum"));
+        assert!(ok_line.contains("method=GET"));
+        assert!(ok_line.contains("matched_route=/items/{id}"));
+        assert!(ok_line.contains("status=200"));
+        assert!(ok_line.contains("duration_ms="));
+        assert!(ok_line.contains(&format!("http_request{{request_id=\"{ok_id}\"}}")));
+        // 核验 request_id 仅由外层 Span 输出一次，不再在事件字段重复。
+        assert_eq!(ok_line.matches("request_id=").count(), 1);
+        assert_eq!(ok_line.matches(&ok_id).count(), 1);
+
+        let panic_event_line = logs
+            .lines()
+            .find(|line| line.contains(&panic_id) && line.contains("service panicked"))
+            .unwrap_or_else(|| panic!("missing service panicked log in:\n{logs}"));
+        assert!(panic_event_line.contains("axutils::axum"));
+        assert!(panic_event_line.contains("error_kind=\"service_panic\""));
+        assert!(panic_event_line.contains(&format!("http_request{{request_id=\"{panic_id}\"}}")));
+
+        let panic_completed_line = logs
+            .lines()
+            .find(|line| line.contains(&panic_id) && line.contains("http request completed"))
+            .unwrap_or_else(|| panic!("missing 500 http request completed log in:\n{logs}"));
+        assert!(panic_completed_line.contains("matched_route=/panic"));
+        assert!(panic_completed_line.contains("status=500"));
+        assert_eq!(panic_completed_line.matches("request_id=").count(), 1);
+
+        let missing_line = logs
+            .lines()
+            .find(|line| line.contains(&missing_id) && line.contains("http request completed"))
+            .unwrap_or_else(|| panic!("missing 404 http request completed log in:\n{logs}"));
+        assert!(missing_line.contains("matched_route=<unmatched>"));
+        assert!(missing_line.contains("status=404"));
+        assert_eq!(missing_line.matches("request_id=").count(), 1);
+
+        assert!(!logs.contains("SENSITIVE_TRACE_PANIC"));
+        assert!(!logs.contains("secret_query"));
+        assert!(!logs.contains("header-secret"));
     }
 }

@@ -7,6 +7,14 @@
   避免“配置了限额但静默失效”。
 - 启用 `axum-tower-http` 后可挂载 RequestId、超时、请求体上限、`catch-panic` 与全私有字段的
   `AxumCorsConfig`。
+- 同时启用 `tracing` 时，只要调用 `.with_request_id()`（或 `.with_http_trace()`），最外层会自动以
+  `target = "axutils::axum"`、`ERROR` 级别的 `http_request` Span 包裹整条请求链路，仅记录
+  `request_id` 字段，使 `catch_panic`、业务 `tracing::error!/warn!/info!` 及 `sqlx::query`
+  等下游日志自动携带同一 `request_id`：
+  - 在 `EnvFilter` 设为 `error` 或 `error,sqlx::query=debug` 时依然生效，且默认 `FmtSpan::NONE`
+    下不会输出多余空日志；若全局默认级别为 `off`，需显式放行 `axutils::axum=error`。
+  - 在 handler 内通过 `tokio::spawn` 创建脱离当前请求的异步任务时，需显式调用
+    `tracing::Instrument::in_current_span` 继承当前请求的 `request_id` 上下文。
 
 ## 组装应用、真实挂载限额与优雅排空配置
 

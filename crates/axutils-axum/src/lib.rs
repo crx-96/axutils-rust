@@ -8,7 +8,10 @@
 //! - `tower`：真实挂载全局并发限制与 fail-fast 503 过载保护（`max_concurrency`）；
 //! - `tower-http`：真实挂载请求体上限（413，`max_body_bytes`）、服务超时（408/504，
 //!   `service_timeout`）、CORS（全私有字段 `AxumCorsConfig`）、`catch-panic` 脱敏 500、
-//!   RequestId 透传；组合 `tracing` 时额外提供脱敏 HTTP 请求跟踪；
+//!   RequestId 透传；组合 `tracing` 时，`AxumServerBuilder::with_request_id` 会自动以
+//!   请求级 `ERROR` 级 `http_request` Span 透传 `request_id`（脱离请求的 `tokio::spawn`
+//!   任务需自行调用 `.in_current_span()`），`AxumServerBuilder::with_http_trace` 额外提供
+//!   脱敏 HTTP 完成日志；
 //! - `governor`：按真实 peer IP 或显式声明的转发头限流（脱敏 429 + `Retry-After`），
 //!   后台清理采用纯 `tokio::time` 与低频条件收缩（零 `futures-timer`）；
 //! - `global`：基于 [`axutils_core::cell::GlobalCell`] 提供 `global_server` 进程级共享槽；
