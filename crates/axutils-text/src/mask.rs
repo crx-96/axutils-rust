@@ -229,3 +229,69 @@ pub fn mask_email_with_parts(
     output.push_str(domain);
     Some(output)
 }
+
+/// 按 Unicode 标量值保留文本首尾指定字符数，将中间段替换为脱敏占位符。
+///
+/// 适用于手机号、身份证号、银行卡号或用户名等通用脱敏场景：
+/// - `replacement` 为 `None` 时默认使用 `"****"`；
+/// - 当输入为空串时返回空串副本；
+/// - 当输入 Unicode 字符数不超过 `keep_prefix + keep_suffix` 时，为防止首尾重叠或明文原样暴露，
+///   退回将整串替换为 `replacement`（保证至少遮蔽一个字符）。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_text::mask;
+///
+/// assert_eq!(mask::mask_keep_ends("13812345678", 3, 4, None), Some("138****5678".to_owned()));
+/// assert_eq!(mask::mask_keep_ends("张小三", 1, 1, Some("*")), Some("张*三".to_owned()));
+/// assert_eq!(mask::mask_keep_ends("张三", 1, 1, Some("*")), Some("*".to_owned()));
+/// ```
+#[must_use]
+pub fn mask_keep_ends(
+    value: &str,
+    keep_prefix: usize,
+    keep_suffix: usize,
+    replacement: Option<&str>,
+) -> Option<String> {
+    if value.is_empty() {
+        return Some(String::new());
+    }
+    let replacement = replacement.unwrap_or("****");
+    let char_count = value.chars().count();
+    let keep_total = keep_prefix.saturating_add(keep_suffix);
+    let (prefix_end, suffix_start) = if char_count <= keep_total {
+        (0, value.len())
+    } else {
+        let prefix_end = if keep_prefix == 0 {
+            0
+        } else {
+            value
+                .char_indices()
+                .nth(keep_prefix)
+                .map_or(value.len(), |(offset, _)| offset)
+        };
+        let suffix_start = if keep_suffix == 0 {
+            value.len()
+        } else {
+            value
+                .char_indices()
+                .nth(char_count - keep_suffix)
+                .map_or(value.len(), |(offset, _)| offset)
+        };
+        (prefix_end, suffix_start)
+    };
+
+    let prefix = &value[..prefix_end];
+    let suffix = &value[suffix_start..];
+    let capacity = prefix
+        .len()
+        .checked_add(replacement.len())?
+        .checked_add(suffix.len())?;
+    let mut output = String::new();
+    output.try_reserve_exact(capacity).ok()?;
+    output.push_str(prefix);
+    output.push_str(replacement);
+    output.push_str(suffix);
+    Some(output)
+}

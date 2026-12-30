@@ -21,7 +21,7 @@ use std::{
 
 use tokio::{
     runtime::{Handle, Runtime},
-    sync::mpsc,
+    sync::{broadcast, mpsc},
     task::JoinHandle,
     time::timeout as await_timeout,
 };
@@ -37,8 +37,10 @@ mod task_guard;
 pub use config::{RtConfig, RuntimeFlavor};
 pub use error::RtError;
 #[cfg(feature = "signal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "signal")))]
 pub use shutdown::{ShutdownReason, wait_for_shutdown};
 #[cfg(feature = "task-group")]
+#[cfg_attr(docsrs, doc(cfg(feature = "task-group")))]
 pub use task_group::TaskGroup;
 pub use task_guard::TaskGuard;
 
@@ -115,6 +117,13 @@ where
         .map_err(|_| RtError::Timeout)
 }
 
+/// 等待原生 [`JoinHandle`] 并将取消/panic 统一脱敏收敛为 [`RtError::Join`]。
+pub async fn join<T>(handle: JoinHandle<T>) -> Result<T, RtError> {
+    handle
+        .await
+        .map_err(|error| RtError::from_join_error(&error))
+}
+
 /// 创建容量在 `1..=1_000_000` 范围内的有界 Tokio `mpsc` 通道。
 ///
 /// 容量越界时返回 `RtError::InvalidConfig { field: "channel_capacity" }`。
@@ -125,6 +134,20 @@ pub fn bounded_mpsc<T>(capacity: usize) -> Result<(mpsc::Sender<T>, mpsc::Receiv
         });
     }
     Ok(mpsc::channel(capacity))
+}
+
+/// 创建容量在 `1..=1_000_000` 范围内的有界 Tokio `broadcast` 发送端。
+///
+/// 避免直接调用 `tokio::sync::broadcast::channel(0)` 或超大容量时触发 panic；越界统一返回
+/// `RtError::InvalidConfig { field: "channel_capacity" }`。调用方可通过 `sender.subscribe()`
+/// 按需创建多个订阅接收端。
+pub fn bounded_broadcast<T: Clone>(capacity: usize) -> Result<broadcast::Sender<T>, RtError> {
+    if !(1..=MAX_CHANNEL_CAPACITY).contains(&capacity) {
+        return Err(RtError::InvalidConfig {
+            field: "channel_capacity",
+        });
+    }
+    Ok(broadcast::channel(capacity).0)
 }
 
 /// 在当前线程未处于 runtime 上下文时构建拥有型 [`Runtime`]。

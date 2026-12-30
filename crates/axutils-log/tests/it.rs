@@ -398,3 +398,86 @@ fn init_global_rejects_second_install_with_conflict_error() {
     );
     drop(first);
 }
+
+#[test]
+fn stream_format_options_env_directives_and_run_scoped_work() {
+    use axutils_log::LogStream;
+    use std::{
+        io::{self, Write},
+        sync::{Arc, Mutex},
+    };
+    use tracing::dispatcher;
+
+    let cfg = LogConfig::new()
+        .with_level(LogLevel::Debug)
+        .with_stream(LogStream::Stderr)
+        .with_ansi(true)
+        .with_thread_ids(true)
+        .with_file_line(true);
+    assert!(cfg.stdout());
+    assert_eq!(cfg.stream(), LogStream::Stderr);
+    assert!(cfg.ansi());
+    assert!(cfg.thread_ids());
+    assert!(cfg.file_line());
+    assert_eq!(cfg.level(), LogLevel::Debug);
+    assert!(cfg.file().is_none());
+
+    // 未设置的环境变量保持原配置不变；非法变量名直接报错。
+    let unchanged = cfg
+        .clone()
+        .with_env_directives("AXUTILS_LOG_NONEXISTENT_VAR_410")
+        .unwrap();
+    assert_eq!(unchanged.level(), LogLevel::Debug);
+    assert_eq!(
+        cfg.clone().with_env_directives("").unwrap_err(),
+        LogError::InvalidConfig { field: "filter" }
+    );
+    assert_eq!(
+        cfg.clone().with_env_directives("BAD=NAME").unwrap_err(),
+        LogError::InvalidConfig { field: "filter" }
+    );
+
+    // build_dispatch_with_writer 确认线程 ID 与文件行号开关生效。
+    let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let writer_buf = Arc::clone(&buffer);
+    let dispatch = LogConfig::new()
+        .with_level(LogLevel::Info)
+        .with_thread_ids(true)
+        .with_file_line(true)
+        .build_dispatch_with_writer(move || {
+            struct VecWriter(Arc<Mutex<Vec<u8>>>);
+            impl Write for VecWriter {
+                fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                    self.0.lock().unwrap().extend_from_slice(buf);
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+            VecWriter(Arc::clone(&writer_buf))
+        })
+        .unwrap();
+    dispatcher::with_default(&dispatch, || {
+        tracing::info!("v410_format_check");
+    });
+    let output = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+    assert!(output.contains("v410_format_check"));
+    assert!(output.contains("it.rs:"));
+
+    // run_scoped 写入文件并保证退出后可靠刷盘。
+    let root = unique_temp_dir("run_scoped");
+    let log_path = root.join("scoped.log");
+    let val = LogConfig::new()
+        .with_stdout(false)
+        .with_file(LogFileConfig::new(&log_path).with_rotation(LogRotation::Never))
+        .run_scoped(|| {
+            tracing::info!("run_scoped_flushed_event");
+            123usize
+        })
+        .unwrap();
+    assert_eq!(val, 123);
+    let content = fs::read_to_string(&log_path).unwrap();
+    assert!(content.contains("run_scoped_flushed_event"));
+    let _ = fs::remove_dir_all(root);
+}

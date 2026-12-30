@@ -1970,3 +1970,170 @@ async fn async_builder_full_surface_completed_cache_and_redirect_errors() {
         HttpError::TooManyRedirects { limit: 2 }
     );
 }
+
+#[test]
+fn v410_http_status_error_meta_and_options_bearer_auth() {
+    for (status, cat, retryable) in [
+        (401, ErrorCategory::Auth, false),
+        (403, ErrorCategory::Auth, false),
+        (404, ErrorCategory::InvalidInput, false),
+        (408, ErrorCategory::Timeout, true),
+        (409, ErrorCategory::Conflict, false),
+        (429, ErrorCategory::RateLimited, true),
+        (503, ErrorCategory::Unavailable, true),
+        (400, ErrorCategory::InvalidInput, false),
+    ] {
+        let err = HttpError::HttpStatus { status };
+        assert_eq!(err.category(), cat);
+        assert_eq!(err.error_code(), "http_status_error");
+        assert_eq!(err.is_retryable(), retryable);
+        assert!(err.source().is_none());
+    }
+
+    let opts = HttpRequestOptions::new()
+        .with_bearer_auth("tok_123")
+        .unwrap();
+    assert_eq!(
+        opts.headers().get("authorization"),
+        Some(&b"Bearer tok_123"[..])
+    );
+    assert_eq!(
+        HttpRequestOptions::new().with_bearer_auth(""),
+        Err(HttpError::InvalidHeaderValue)
+    );
+    assert_eq!(
+        HttpRequestOptions::new().with_bearer_auth("bad token"),
+        Err(HttpError::InvalidHeaderValue)
+    );
+    assert_eq!(
+        HttpRequestOptions::new().with_bearer_auth("bad\r\ntoken"),
+        Err(HttpError::InvalidHeaderValue)
+    );
+    assert_eq!(
+        HttpRequestOptions::new().with_bearer_auth("bad\u{00A0}token"),
+        Err(HttpError::InvalidHeaderValue)
+    );
+    assert_eq!(
+        HttpRequestOptions::new().with_bearer_auth("令牌"),
+        Err(HttpError::InvalidHeaderValue)
+    );
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn v410_sync_response_helpers_bearer_auth_and_send_json() {
+    use axutils_http::{HttpClient, HttpConfig, HttpMethod, HttpRequest, RetryPolicy};
+    use axutils_testkit::http::{HttpMockResponse, HttpMockServer};
+
+    let server = HttpMockServer::start_handler(|req, _| match req.path.as_str() {
+        "/redir" => HttpMockResponse::status(302, b"moved".to_vec()),
+        "/notfound" => HttpMockResponse::status(404, b"missing".to_vec()),
+        "/boom" => HttpMockResponse::status(503, b"down".to_vec()),
+        "/ok" => {
+            HttpMockResponse::json(200, br#"{"ok":true}"#.to_vec()).with_header("X-Msg", "hello")
+        }
+        _ => HttpMockResponse::status(400, b"bad".to_vec()),
+    });
+    let client = HttpClient::new(
+        HttpConfig::builder()
+            .base_url(server.url())
+            .unwrap()
+            .retry_policy(RetryPolicy::disabled())
+            .build()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let redir = client.get("/redir").send().unwrap();
+    assert!(redir.is_redirection());
+    assert!(!redir.is_client_error());
+    assert_eq!(
+        redir.error_for_status().unwrap_err(),
+        HttpError::HttpStatus { status: 302 }
+    );
+
+    let nf = client.get("/notfound").send().unwrap();
+    assert!(nf.is_client_error());
+    assert_eq!(
+        nf.error_for_status().unwrap_err(),
+        HttpError::HttpStatus { status: 404 }
+    );
+
+    let boom = client.get("/boom").send().unwrap();
+    assert!(boom.is_server_error());
+
+    let ok = client.get("/ok").bearer_auth("my-jwt").send().unwrap();
+    assert_eq!(ok.header_str("x-msg").unwrap(), Some("hello"));
+    assert_eq!(ok.header_str("x-none").unwrap(), None);
+    assert!(ok.error_for_status().is_ok());
+
+    let last = server.requests().last().unwrap().clone();
+    assert_eq!(last.header("authorization"), Some("Bearer my-jwt"));
+
+    let built = HttpRequest::builder()
+        .method(HttpMethod::Get)
+        .url("/ok")
+        .bearer_auth("builder-tok")
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(
+        built.headers().get("authorization"),
+        Some(&b"Bearer builder-tok"[..])
+    );
+
+    #[cfg(feature = "json")]
+    {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct OkBody {
+            ok: bool,
+        }
+        let parsed: OkBody = client.get("/ok").send_json().unwrap();
+        assert_eq!(parsed, OkBody { ok: true });
+        assert_eq!(
+            client.get("/notfound").send_json::<OkBody>().unwrap_err(),
+            HttpError::HttpStatus { status: 404 }
+        );
+    }
+}
+
+#[cfg(all(feature = "async", feature = "json"))]
+#[tokio::test]
+async fn v410_async_bearer_auth_and_send_json() {
+    use axutils_http::{AsyncHttpClient, HttpConfig, RetryPolicy};
+    use axutils_testkit::http::{HttpMockResponse, HttpMockServer};
+
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    struct Reply {
+        v: u32,
+    }
+
+    let server = HttpMockServer::start_handler(|req, _| {
+        if req.header("authorization") == Some("Bearer async-tok") {
+            HttpMockResponse::json(200, br#"{"v":7}"#.to_vec())
+        } else {
+            HttpMockResponse::status(401, b"unauthorized".to_vec())
+        }
+    });
+    let client = AsyncHttpClient::new(
+        HttpConfig::builder()
+            .base_url(server.url())
+            .unwrap()
+            .retry_policy(RetryPolicy::disabled())
+            .build()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let ok: Reply = client
+        .get("/check")
+        .bearer_auth("async-tok")
+        .send_json()
+        .await
+        .unwrap();
+    assert_eq!(ok, Reply { v: 7 });
+    assert_eq!(
+        client.get("/check").send_json::<Reply>().await.unwrap_err(),
+        HttpError::HttpStatus { status: 401 }
+    );
+}

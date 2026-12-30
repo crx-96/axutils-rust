@@ -1177,4 +1177,173 @@ mod path {
     fn empty_input_represents_current_directory() {
         assert_eq!(path::join(std::iter::empty::<&str>()), PathBuf::from("."));
     }
+
+    #[test]
+    fn join_within_accepts_contained_relative_and_rejects_escapes() {
+        assert_eq!(
+            path::join_within("/srv/uploads", "2026/a/../photo.png"),
+            Some(PathBuf::from("/srv/uploads").join("2026").join("photo.png"))
+        );
+        assert_eq!(
+            path::join_within("/srv/uploads", ""),
+            Some(PathBuf::from("/srv/uploads"))
+        );
+        assert_eq!(
+            path::join_within("/srv/uploads", "./a/.."),
+            Some(PathBuf::from("/srv/uploads"))
+        );
+        assert_eq!(path::join_within("/srv/uploads", "../etc/passwd"), None);
+        assert_eq!(
+            path::join_within("/srv/uploads", "a/../../etc/passwd"),
+            None
+        );
+        assert_eq!(path::join_within("/srv/uploads", "/etc/passwd"), None);
+        #[cfg(windows)]
+        {
+            assert_eq!(path::join_within(r"C:\uploads", r"\Windows"), None);
+            assert_eq!(path::join_within(r"C:\uploads", r"D:\secret"), None);
+        }
+    }
+}
+
+mod v410_enhancements {
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
+
+    use axutils_core::{cell::GlobalCell, tree::TreeNode};
+
+    #[test]
+    fn global_cell_sync_singleflight_success_error_panic_and_scoped() {
+        let cell: Arc<GlobalCell<u64>> = Arc::new(GlobalCell::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(4));
+
+        // 首次失败后不锁死，后续调用可接棒重试。
+        let failed: Result<Arc<u64>, &'static str> = cell.get_or_try_init(|| Err("init_failed"));
+        assert_eq!(failed, Err("init_failed"));
+        assert!(!cell.is_initialized());
+
+        // panic 后门闩复位，不锁死。
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _: Result<Arc<u64>, ()> = cell.get_or_try_init(|| panic!("boom"));
+        }));
+        assert!(panicked.is_err());
+        assert!(!cell.is_initialized());
+
+        // 4 线程并发竞争，仅执行 1 次 init。
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let cell = Arc::clone(&cell);
+                let calls = Arc::clone(&calls);
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    cell.get_or_try_init(|| -> Result<u64, ()> {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(std::time::Duration::from_millis(10));
+                        Ok(99)
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        for item in &results {
+            assert_eq!(**item, 99);
+            assert!(Arc::ptr_eq(item, &results[0]));
+        }
+
+        // 局部作用域覆盖存在时，get_or_try_init 直接命中局部值且不调用 init。
+        cell.with_scoped(777, || {
+            let v = cell
+                .get_or_try_init(|| -> Result<u64, ()> { panic!("should not run") })
+                .unwrap();
+            assert_eq!(*v, 777);
+        });
+
+        // 同步与异步单飞混合竞争：同步领导者完成后应唤醒异步等待者并共享同一实例。
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        let mixed: Arc<GlobalCell<u64>> = Arc::new(GlobalCell::new());
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let m_sync = Arc::clone(&mixed);
+        let e_sync = Arc::clone(&entered);
+        let r_sync = Arc::clone(&release);
+        let sync_thread = thread::spawn(move || {
+            m_sync
+                .get_or_try_init(|| -> Result<u64, ()> {
+                    e_sync.wait();
+                    r_sync.wait();
+                    Ok(555)
+                })
+                .unwrap()
+        });
+        entered.wait();
+
+        let mut async_fut = Box::pin(mixed.get_or_try_init_async(|| async { Ok::<_, ()>(999) }));
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert!(matches!(async_fut.as_mut().poll(&mut cx), Poll::Pending));
+        release.wait();
+        let sync_val = sync_thread.join().unwrap();
+        let async_val = match async_fut.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(v)) => v,
+            other => panic!("expected Ready(Ok(555)), got {other:?}"),
+        };
+        assert_eq!(*sync_val, 555);
+        assert!(Arc::ptr_eq(&sync_val, &async_val));
+    }
+
+    #[test]
+    fn tree_node_preorder_flatten_and_try_visit_with_short_circuit() {
+        let root = TreeNode {
+            item: 1,
+            children: vec![
+                TreeNode {
+                    item: 2,
+                    children: vec![TreeNode {
+                        item: 4,
+                        children: vec![],
+                    }],
+                },
+                TreeNode {
+                    item: 3,
+                    children: vec![TreeNode {
+                        item: 5,
+                        children: vec![],
+                    }],
+                },
+            ],
+        };
+
+        let mut seen = Vec::new();
+        root.try_visit_preorder(|item, depth| {
+            seen.push((*item, depth));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(seen, vec![(1, 0), (2, 1), (4, 2), (3, 1), (5, 2)]);
+
+        let mut stopped = Vec::new();
+        let err = root
+            .try_visit_preorder(|item, depth| {
+                stopped.push((*item, depth));
+                if *item == 4 { Err("stop") } else { Ok(()) }
+            })
+            .unwrap_err();
+        assert_eq!(err, "stop");
+        assert_eq!(stopped, vec![(1, 0), (2, 1), (4, 2)]);
+
+        assert_eq!(root.into_preorder(), vec![1, 2, 4, 3, 5]);
+    }
 }

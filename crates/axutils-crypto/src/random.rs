@@ -4,7 +4,7 @@
 //! 避免在栈或临时堆缓冲中残留原始熵；容量溢出与系统随机源故障统一映射为脱敏的
 //! [`CryptoError`]。
 
-use axutils_core::secret::Zeroizing;
+use axutils_core::secret::{SecretBytes, Zeroize, Zeroizing};
 
 use crate::error::CryptoError;
 
@@ -13,6 +13,10 @@ const STACK_BATCH_SIZE: usize = 64;
 
 /// 小写十六进制 ASCII 映射表，供栈缓冲直写使用，避免每批产生额外堆分配。
 const LOWER_HEX_TABLE: &[u8; 16] = b"0123456789abcdef";
+
+/// 62 字符 ASCII 字母数字表（`0-9`、`A-Z`、`a-z`）；配合 `0..248`（`62 * 4`）拒绝采样无模偏。
+const ALPHANUMERIC_TABLE: &[u8; 62] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 /// 生成 `length` 字节的操作系统密码学安全随机数据。
 ///
@@ -35,6 +39,61 @@ const LOWER_HEX_TABLE: &[u8; 16] = b"0123456789abcdef";
 /// ```
 pub fn secure_random_bytes(length: usize) -> Result<Vec<u8>, CryptoError> {
     bytes_with(length, fill_random)
+}
+
+/// 使用操作系统密码学安全随机源原地填充调用方切片，零堆分配。
+///
+/// 空切片直接返回 `Ok(())` 且不访问随机源；若随机源写入失败，目标切片在返回错误前自动清零，
+/// 防止暴露部分随机字节。
+///
+/// # Errors
+///
+/// 操作系统随机源不可用时返回 [`CryptoError::RandomSource`]。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_crypto::random::secure_random_bytes_into;
+///
+/// let mut nonce = [0u8; 12];
+/// secure_random_bytes_into(&mut nonce).unwrap();
+/// ```
+pub fn secure_random_bytes_into(dest: &mut [u8]) -> Result<(), CryptoError> {
+    fill_into_with(dest, fill_random)
+}
+
+/// 生成 `length` 字节密码学安全随机材料并封装为析构自动清零且 `Debug` 脱敏的 [`SecretBytes`]。
+///
+/// 适合直接生成对称密钥、盐值或会话密钥；与 [`secure_random_bytes`] 相比免去调用方手动擦除负担。
+///
+/// # Errors
+///
+/// 容量预留失败返回 [`CryptoError::OutputTooLarge`]；随机源不可用返回 [`CryptoError::RandomSource`]。
+pub fn secure_random_secret_bytes(length: usize) -> Result<SecretBytes, CryptoError> {
+    Ok(SecretBytes::new(bytes_with(length, fill_random)?))
+}
+
+/// 生成 `length` 字符的密码学安全 ASCII 字母数字字符串（`0-9`、`A-Z`、`a-z`）。
+///
+/// 采用 `0..248`（`62 * 4`）拒绝采样彻底消除取模偏差，适用于 API Key、CSRF Token 与邀请码等
+/// 安全令牌场景（弥补 `axutils-text::random` 非密码学采样的边界）。
+///
+/// # Errors
+///
+/// - `length` 无法预留精确缓冲区时返回 [`CryptoError::OutputTooLarge`]；
+/// - 操作系统随机源不可用时返回 [`CryptoError::RandomSource`]。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_crypto::random::secure_random_alphanumeric;
+///
+/// let token = secure_random_alphanumeric(32).unwrap();
+/// assert_eq!(token.len(), 32);
+/// assert!(token.bytes().all(|b| b.is_ascii_alphanumeric()));
+/// ```
+pub fn secure_random_alphanumeric(length: usize) -> Result<String, CryptoError> {
+    alphanumeric_with(length, fill_random)
 }
 
 /// 生成 `length` 位密码学安全 ASCII 数字字符串（`0`–`9`），保留前导零。
@@ -87,6 +146,51 @@ pub fn secure_random_hex(byte_length: usize) -> Result<String, CryptoError> {
 /// 调用操作系统随机源填充目标切片，屏蔽底层平台错误细节。
 fn fill_random(output: &mut [u8]) -> Result<(), CryptoError> {
     getrandom::fill(output).map_err(|_| CryptoError::RandomSource)
+}
+
+/// 原地填充目标切片，空切片不触碰随机源；失败时清零已写区域。
+fn fill_into_with<F>(dest: &mut [u8], mut fill: F) -> Result<(), CryptoError>
+where
+    F: FnMut(&mut [u8]) -> Result<(), CryptoError>,
+{
+    if dest.is_empty() {
+        return Ok(());
+    }
+    if let Err(error) = fill(dest) {
+        dest.zeroize();
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// 使用 `0..248`（`62 * 4`）均匀子集拒绝采样并直写 ASCII 字母数字字符串。
+fn alphanumeric_with<F>(length: usize, mut fill: F) -> Result<String, CryptoError>
+where
+    F: FnMut(&mut [u8]) -> Result<(), CryptoError>,
+{
+    let mut output = Zeroizing::new(String::new());
+    output
+        .try_reserve_exact(length)
+        .map_err(|_| CryptoError::OutputTooLarge {
+            operation: "secure_random_alphanumeric",
+        })?;
+    if length == 0 {
+        return Ok(String::new());
+    }
+
+    let mut batch = Zeroizing::new([0u8; STACK_BATCH_SIZE]);
+    while output.len() < length {
+        let count = (length - output.len()).min(STACK_BATCH_SIZE);
+        let chunk = &mut batch[..count];
+        fill(chunk)?;
+        for &byte in chunk.iter() {
+            if byte < 248 {
+                output.push(ALPHANUMERIC_TABLE[(byte % 62) as usize] as char);
+            }
+        }
+    }
+
+    Ok(std::mem::take(&mut *output))
 }
 
 /// 使用 `Zeroizing<[u8; 64]>` 栈缓冲分批填充目标字节向量；私有注入点供单元测试验证失败路径。

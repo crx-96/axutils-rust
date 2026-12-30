@@ -9,10 +9,10 @@
 
 use axutils_core::telemetry::{maybe_start_timer, record_operation_event};
 use jsonwebtoken::crypto as jwt_crypto;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 
 use super::{JwtCodec, MAX_TOKEN_BYTES, ensure_crypto_provider, error_map};
-use crate::{claims, clock::Clock, error::JwtError, header};
+use crate::{claims, clock::Clock, config::JwtValidation, error::JwtError, header};
 
 impl JwtCodec {
     /// 使用编解码器绑定的 [`Clock`] 验证签名、校验标准声明并反序列化已认证 claims。
@@ -45,7 +45,7 @@ impl JwtCodec {
         clock: &C,
     ) -> Result<T, JwtError> {
         let started = maybe_start_timer!("axutils::jwt");
-        let result = self.decode_inner(token, || clock.now_seconds());
+        let result = self.decode_inner(token, &self.inner.validation, || clock.now_seconds());
         record_operation_event!("axutils::jwt", "decode", &result, started);
         result
     }
@@ -63,15 +63,73 @@ impl JwtCodec {
         now_seconds: u64,
     ) -> Result<T, JwtError> {
         let started = maybe_start_timer!("axutils::jwt");
-        let result = self.decode_inner(token, || Ok(now_seconds));
+        let result = self.decode_inner(token, &self.inner.validation, || Ok(now_seconds));
         record_operation_event!("axutils::jwt", "decode", &result, started);
         result
+    }
+
+    /// 复用当前编解码器密钥与公钥格式缓存，按本次自定义 `validation` 规则验签并解码 claims。
+    ///
+    /// 适用于多路由/多租户共用同一 [`JwtCodec`] 实例（如通过全局槽共享）但要求不同
+    /// `aud` / `iss` / `sub` / `leeway` 的场景，避免重复构建密钥。
+    ///
+    /// # Errors
+    ///
+    /// 错误分类与 [`Self::decode`] 完全一致。
+    pub fn decode_with_validation<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        validation: &JwtValidation,
+    ) -> Result<T, JwtError> {
+        let started = maybe_start_timer!("axutils::jwt");
+        let result = self.decode_inner(token, validation, || self.clock.now_seconds());
+        record_operation_event!("axutils::jwt", "decode", &result, started);
+        result
+    }
+
+    /// 使用确定性时间戳 `now_seconds` 与本次自定义 `validation` 规则验签并解码 claims。
+    ///
+    /// # Errors
+    ///
+    /// 错误分类与 [`Self::decode`] 完全一致。
+    pub fn decode_at_with_validation<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        now_seconds: u64,
+        validation: &JwtValidation,
+    ) -> Result<T, JwtError> {
+        let started = maybe_start_timer!("axutils::jwt");
+        let result = self.decode_inner(token, validation, || Ok(now_seconds));
+        record_operation_event!("axutils::jwt", "decode", &result, started);
+        result
+    }
+
+    /// 仅执行签名与标准声明校验，不为业务载荷分配目标结构体。
+    ///
+    /// 内部以 [`IgnoredAny`] 单遍扫描已认证载荷，仍完整执行总长度、Header、深度/成员/数组
+    /// 预算、重复键检测与标准声明校验，适合网关前置鉴权。
+    ///
+    /// # Errors
+    ///
+    /// 错误分类与 [`Self::decode`] 完全一致。
+    pub fn verify(&self, token: &str) -> Result<(), JwtError> {
+        self.decode::<IgnoredAny>(token).map(|_| ())
+    }
+
+    /// 使用确定性时间戳 `now_seconds` 仅执行签名与标准声明校验，不为业务载荷分配对象。
+    ///
+    /// # Errors
+    ///
+    /// 错误分类与 [`Self::decode`] 完全一致。
+    pub fn verify_at(&self, token: &str, now_seconds: u64) -> Result<(), JwtError> {
+        self.decode_at::<IgnoredAny>(token, now_seconds).map(|_| ())
     }
 
     /// 验签解码核心流程：严格保证在密码学验签通过前不触碰任何 payload 内容。
     fn decode_inner<T: DeserializeOwned, F>(
         &self,
         token: &str,
+        validation: &JwtValidation,
         resolve_now: F,
     ) -> Result<T, JwtError>
     where
@@ -134,11 +192,11 @@ impl JwtCodec {
 
         // 阶段 4：仅在验签通过后解码已认证 payload，并单遍执行预算校验、标准声明检查与业务解码。
         let decoded_payload = claims::decode_payload(payload_segment)?;
-        let now = if self.inner.validation.needs_clock() {
+        let now = if validation.needs_clock() {
             Some(resolve_now()?)
         } else {
             None
         };
-        claims::decode_and_validate_claims(&decoded_payload, &self.inner.validation, now)
+        claims::decode_and_validate_claims(&decoded_payload, validation, now)
     }
 }

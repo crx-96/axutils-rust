@@ -128,6 +128,52 @@ where
     }
 }
 
+/// 在纯词法层面将相对路径 `relative` 安全拼接到基准路径 `base` 之下，防止路径穿越逃逸。
+///
+/// - `relative` 若包含根路径、盘符前缀（如 `/etc/passwd`、`\foo`、`C:\foo`）或在折叠 `..` 时
+///   试图越出 `base` 边界，直接返回 `None`；
+/// - `relative` 为空或仅包含 `.`、合法抵消的 `a/..` 时，返回规范化后的 `base`；
+/// - 本函数仅执行纯词法校验，不访问文件系统，也不解析符号链接（物理防符号链接请配合
+///   `axutils-fs` 的 `*_no_symlink` 辅助函数）。
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use axutils_core::path;
+///
+/// assert_eq!(
+///     path::join_within("/srv/uploads", "2026/a/../photo.png"),
+///     Some(PathBuf::from("/srv/uploads").join("2026").join("photo.png"))
+/// );
+/// assert_eq!(path::join_within("/srv/uploads", "../etc/passwd"), None);
+/// assert_eq!(path::join_within("/srv/uploads", "/etc/passwd"), None);
+/// ```
+#[must_use]
+pub fn join_within<B, R>(base: B, relative: R) -> Option<PathBuf>
+where
+    B: AsRef<Path>,
+    R: AsRef<Path>,
+{
+    let mut segments = Vec::new();
+    for component in relative.as_ref().components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(segment) => segments.push(segment),
+            Component::ParentDir => {
+                segments.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+
+    let mut result = normalize(base);
+    for segment in segments {
+        result.push(segment);
+    }
+    Some(result)
+}
+
 /// 按组件栈状态折叠 `.` 与 `..` 并写入目标缓冲区。
 fn push_normalized_components<'a>(
     normalized: &mut PathBuf,

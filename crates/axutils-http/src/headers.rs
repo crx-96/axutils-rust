@@ -377,3 +377,14 @@ pub(crate) const fn is_token_byte(byte: u8) -> bool {
             | b'~'
     )
 }
+
+/// 校验非空且仅含可见 ASCII 字符（`0x21..=0x7E`）的 Bearer 令牌并拼接为 `Bearer <token>` 头值。
+pub(crate) fn format_bearer_header(token: &str) -> Result<String, HttpError> {
+    if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(HttpError::InvalidHeaderValue);
+    }
+    let mut value = String::with_capacity(token.len().saturating_add(7));
+    value.push_str("Bearer ");
+    value.push_str(token);
+    Ok(value)
+}

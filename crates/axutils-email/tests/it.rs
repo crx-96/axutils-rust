@@ -690,3 +690,88 @@ async fn live_mailpit_sync_and_async_delivery() {
         "Mailpit API missing async subject {async_subject}"
     );
 }
+
+#[test]
+fn v410_message_cc_many_bcc_many_and_reply_to_validation() {
+    let msg = EmailMessage::builder()
+        .to("a@example.com")
+        .cc_many(vec![
+            "c1@example.com".to_owned(),
+            "c2@example.com".to_owned(),
+        ])
+        .bcc_many(vec!["b1@example.com".to_owned()])
+        .reply_to("reply@example.com")
+        .subject("hello")
+        .text_body("body")
+        .build()
+        .unwrap();
+    let dbg = format!("{msg:?}");
+    assert!(dbg.contains("cc_count: 2"));
+    assert!(dbg.contains("bcc_count: 1"));
+    assert!(dbg.contains("has_reply_to: true"));
+    assert!(!dbg.contains("reply@example.com"));
+
+    // 非法 reply_to 含换行注入被拒绝。
+    let err = EmailMessage::builder()
+        .to("a@example.com")
+        .reply_to("bad@example.com\r\nBcc: evil@example.com")
+        .subject("s")
+        .text_body("b")
+        .build()
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        EmailError::InvalidMessage { field: "reply_to" }
+    ));
+}
+
+#[cfg(all(feature = "sync", feature = "async"))]
+#[tokio::test]
+async fn v410_sync_and_async_verify_connection_against_mock_smtp() {
+    use tokio::task::spawn_blocking;
+
+    let mock = SmtpMockServer::start(
+        SmtpMockConfig::default()
+            .security(SmtpSecurityMode::Plain)
+            .expected_auth("alice", "s3cr3t"),
+    );
+    let sync_client = EmailClient::new(mock_config(
+        mock.port(),
+        EmailSecurity::Plain,
+        "alice",
+        "s3cr3t",
+        2,
+    ))
+    .unwrap();
+    spawn_blocking(move || sync_client.verify_connection())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let async_client = AsyncEmailClient::new(mock_config(
+        mock.port(),
+        EmailSecurity::Plain,
+        "alice",
+        "s3cr3t",
+        2,
+    ))
+    .unwrap();
+    async_client.verify_connection().await.unwrap();
+    // 验证二次调用能复用已回收的空闲连接。
+    async_client.verify_connection().await.unwrap();
+    // 探活不应发送任何邮件正文。
+    assert!(mock.recorded_messages().is_empty());
+
+    // 额外验证 reply_to 真正进入发送后的 MIME 头部。
+    let msg = EmailMessage::builder()
+        .to("to@example.com")
+        .reply_to("reply@example.com")
+        .subject("ReplyTo Check")
+        .text_body("hello")
+        .build()
+        .unwrap();
+    async_client.send(msg).await.unwrap();
+    let recorded = mock.recorded_messages();
+    assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].data.contains("Reply-To: reply@example.com"));
+}

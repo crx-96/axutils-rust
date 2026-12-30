@@ -82,6 +82,63 @@ impl ImageFormat {
             Self::Ico => cfg!(feature = "ico"),
         }
     }
+
+    /// 返回当前图片格式对应的常用小写文件扩展名（不含前导 `.`）。
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+            Self::Webp => "webp",
+            Self::Gif => "gif",
+            Self::Bmp => "bmp",
+            Self::Tiff => "tif",
+            Self::Ico => "ico",
+        }
+    }
+
+    /// 根据文件扩展名（忽略 ASCII 大小写，允许可选前导 `.`）解析图片格式。
+    ///
+    /// 支持 `"jpg"`/`"jpeg"`、`"png"`、`"webp"`、`"gif"`、`"bmp"`、`"tif"`/`"tiff"`、`"ico"`；
+    /// 未知或空扩展名返回 `None`。
+    #[must_use]
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        let trimmed = ext.strip_prefix('.').unwrap_or(ext);
+        if trimmed.eq_ignore_ascii_case("jpg") || trimmed.eq_ignore_ascii_case("jpeg") {
+            Some(Self::Jpeg)
+        } else if trimmed.eq_ignore_ascii_case("png") {
+            Some(Self::Png)
+        } else if trimmed.eq_ignore_ascii_case("webp") {
+            Some(Self::Webp)
+        } else if trimmed.eq_ignore_ascii_case("gif") {
+            Some(Self::Gif)
+        } else if trimmed.eq_ignore_ascii_case("bmp") {
+            Some(Self::Bmp)
+        } else if trimmed.eq_ignore_ascii_case("tif") || trimmed.eq_ignore_ascii_case("tiff") {
+            Some(Self::Tiff)
+        } else if trimmed.eq_ignore_ascii_case("ico") {
+            Some(Self::Ico)
+        } else {
+            None
+        }
+    }
+
+    /// 返回当前编译配置下所有已启用对应解码 feature 的图片格式列表。
+    #[must_use]
+    pub fn enabled_formats() -> Vec<Self> {
+        [
+            Self::Jpeg,
+            Self::Png,
+            Self::Webp,
+            Self::Gif,
+            Self::Bmp,
+            Self::Tiff,
+            Self::Ico,
+        ]
+        .into_iter()
+        .filter(|format| format.is_enabled())
+        .collect()
+    }
 }
 
 /// 图片防炸弹校验的资源与结构预算配置。

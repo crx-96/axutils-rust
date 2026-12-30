@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::{self, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
 };
 
 #[cfg(any(feature = "jpeg", feature = "png", feature = "gif", feature = "bmp"))]
@@ -48,6 +48,52 @@ pub fn validate_image_file(
         .try_clone()
         .map_err(|error| ImageValidationError::io("file_clone", error.kind()))?;
     validate_image_reader(cloned, byte_size, allowed, limits)
+}
+
+/// 校验内存字节切片中的图片内容，不修改也不重编码原始字节。
+///
+/// 内部使用 [`Cursor`] 包装切片并委托 [`validate_image_reader`] 执行完整的魔数、尾标记与像素解码校验。
+///
+/// # Errors
+///
+/// 错误分类规则与 [`validate_image_file`] 一致。
+pub fn validate_image_bytes(
+    bytes: &[u8],
+    allowed: &[ImageFormat],
+    limits: &ImageLimits,
+) -> Result<ValidatedImageInfo, ImageValidationError> {
+    validate_image_reader(Cursor::new(bytes), bytes.len() as u64, allowed, limits)
+}
+
+/// 仅基于头部魔数（最多读取 12 字节）零解码嗅探图片格式，不触发任何像素分配或第三方解码器。
+///
+/// 适用于上传前置快速分流；注意魔数命中不代表容器或像素数据合法，入库前仍须调用
+/// [`validate_image_file`] / [`validate_image_bytes`] 执行完整校验。
+///
+/// # Errors
+///
+/// 读取长度为 `0` 返回 [`ImageValidationError::EmptyInput`]；魔数无法识别返回
+/// [`ImageValidationError::UnsupportedFormat`]；底层读取失败返回脱敏服务端 I/O 错误。
+pub fn detect_image_format<R: Read>(reader: &mut R) -> Result<ImageFormat, ImageValidationError> {
+    let mut header = [0_u8; 12];
+    let len = read_prefix(reader, &mut header)?;
+    if len == 0 {
+        return Err(ImageValidationError::EmptyInput);
+    }
+    detect_format_slice(&header[..len])
+}
+
+/// 仅基于头部魔数零解码嗅探内存字节切片的图片格式，零第三方依赖且无像素分配。
+///
+/// # Errors
+///
+/// 空切片返回 [`ImageValidationError::EmptyInput`]；魔数无法识别返回
+/// [`ImageValidationError::UnsupportedFormat`]。
+pub fn detect_image_format_bytes(bytes: &[u8]) -> Result<ImageFormat, ImageValidationError> {
+    if bytes.is_empty() {
+        return Err(ImageValidationError::EmptyInput);
+    }
+    detect_format_slice(bytes)
 }
 
 /// 校验任意可定位读取流中的图片内容，并按 `byte_size` 执行流式边界与尾标记预检。
@@ -103,8 +149,11 @@ pub fn validate_image_reader<R: Read + Seek>(
 fn detect_format<R: Read>(reader: &mut R) -> Result<ImageFormat, ImageValidationError> {
     let mut header = [0_u8; 12];
     let len = read_prefix(reader, &mut header)?;
-    let bytes = &header[..len];
+    detect_format_slice(&header[..len])
+}
 
+/// 从已读取的头部字节切片识别图片格式。
+fn detect_format_slice(bytes: &[u8]) -> Result<ImageFormat, ImageValidationError> {
     if bytes.len() >= 3 && bytes[..3] == [0xff, 0xd8, 0xff] {
         Ok(ImageFormat::Jpeg)
     } else if bytes.len() >= 8 && bytes[..8] == PNG_MAGIC {

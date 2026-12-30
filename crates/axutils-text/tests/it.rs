@@ -887,3 +887,59 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn format_truncate_chars_mask_keep_ends_and_cn_id_card() {
+    use std::borrow::Cow;
+
+    // truncate_chars：未超限零拷贝，超限按 Unicode 标量安全截断。
+    assert!(matches!(
+        format::truncate_chars("你好世界", 4, "..."),
+        Cow::Borrowed("你好世界")
+    ));
+    assert_eq!(format::truncate_chars("你好世界", 2, "..."), "你好...");
+    assert_eq!(format::truncate_chars("hello", 0, "…"), "…");
+    assert_eq!(format::truncate_chars("", 0, "..."), "");
+
+    // mask_keep_ends：防重叠、支持默认占位符与多字节中文。
+    assert_eq!(
+        mask::mask_keep_ends("13812345678", 3, 4, None),
+        Some("138****5678".to_owned())
+    );
+    assert_eq!(
+        mask::mask_keep_ends("张小三", 1, 1, Some("*")),
+        Some("张*三".to_owned())
+    );
+    assert_eq!(
+        mask::mask_keep_ends("张三", 1, 1, Some("*")),
+        Some("*".to_owned())
+    );
+    assert_eq!(
+        mask::mask_keep_ends("13812345678", 0, 4, Some("***")),
+        Some("***5678".to_owned())
+    );
+    assert_eq!(
+        mask::mask_keep_ends("13812345678", 3, 0, Some("***")),
+        Some("138***".to_owned())
+    );
+    assert_eq!(mask::mask_keep_ends("", 1, 1, None), Some(String::new()));
+
+    // is_id_card_cn：合法、大小写 X、闰年与常见非法输入。
+    assert!(validate::is_id_card_cn("11010519491231002X"));
+    assert!(validate::is_id_card_cn("11010519491231002x"));
+    assert!(validate::is_id_card_cn("110105200002290021"));
+    for invalid in [
+        "",
+        "11010519491231002",
+        "11010519491231002X0",
+        "01010519491231002X",
+        "110105194912310021",
+        "11010520230229002X",
+        "11010518991231002X",
+        "11010519491331002X",
+        "11010519491200002X",
+        "1101051949123100AX",
+    ] {
+        assert!(!validate::is_id_card_cn(invalid), "should reject {invalid}");
+    }
+}

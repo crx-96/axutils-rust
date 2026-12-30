@@ -4,6 +4,33 @@
 重大重构同时提供简短的结构与维护摘要；检查结果由实际验收交付说明，不将未执行的测试记为通过。
 未发布的变更记入 `[Unreleased]`，发布时按 `Cargo.toml` 的 `[package].version` 归档。
 
+## [4.1.0]
+
+### Added
+
+- **`axutils-image` RAII 所有权托管异步校验池与格式辅助（含上游问题 RS-1 修复）**：
+  - `ImageValidationPool::validate_with_owner`（`async` feature）：支持将调用方临时文件 RAII 句柄一并移入 `spawn_blocking`，无需额外 `try_clone` 文件句柄，且在外层 Future 取消时保证阻塞解码完成后先释放 `owner` 再归还并发许可，正常/校验失败路径返回 `Result<(ValidatedImageInfo, O), (ImageValidationError, Option<O>)>` 完整归还所有权；
+  - 新增内存字节校验 `validate_image_bytes`、`ImageValidationPool::validate_bytes`、零解码魔数格式嗅探 `detect_image_format` / `detect_image_format_bytes`，以及 `ImageFormat::{extension, from_extension, enabled_formats}`。
+- **L0–L1 基础子包零新增依赖高频能力增强**：
+  - `axutils-core`：新增 `GlobalCell::get_or_try_init`（基于 `Condvar` 协调同步/异步单飞）、`TreeNode::{into_preorder, try_visit_preorder}`（显式栈防爆栈遍历）与 `path::join_within`（词法防路径穿越拼接）；
+  - `axutils-codec`：新增 `hex::decode_fixed`（栈数组零堆分配）与 `CodecError::InvalidHexLength`、`base64::{encode_into, decode_into}`（复用缓冲且失败自动回滚）、`serde::decimal_i64::{serialize, serialize_option, serialize_vec}`；
+  - `axutils-text`：新增 `format::truncate_chars`（未超限零拷贝 Unicode 安全截断）、`mask::mask_keep_ends`（通用防重叠首尾保留脱敏）与 `validate::is_id_card_cn`（零依赖 18 位身份证日期与 ISO 7064 MOD 11-2 校验位校验）；
+  - `axutils-time`：新增零依赖 RFC 3339 严格解析 `parse_rfc3339_unix_seconds` / `parse_rfc3339_unix_millis` 与 `TimeError::InvalidRfc3339`、`TimeZoneOffset::from_hm`（支持非整点时区偏移并防符号冲突）、`UnixTimestamp::{checked_sub_seconds, elapsed_since}`；
+  - `axutils-crypto`：新增 AEAD 附加认证数据 `AesCipher::{encrypt_with_aad, decrypt_with_aad}` 与 `CryptoError::UnsupportedAad`（CBC 显式拒绝）、`hmac::{hmac_sha256_hex, verify_hmac_sha256_hex}`、以及 `random::{secure_random_bytes_into, secure_random_secret_bytes, secure_random_alphanumeric}`。
+- **L2 运行与配置子包高频能力增强**：
+  - `axutils-jwt`：新增零载荷分配纯验签 `JwtCodec::{verify, verify_at}`、按次自定义验证规则 `JwtCodec::{decode_with_validation, decode_at_with_validation}` 与能力查询 `can_sign` / `can_verify`；
+  - `axutils-fs`：新增有界偏移切片读取 `read_bytes_range{,_async}`、同目录流式原子复制 `copy_file_atomic{,_async}`、以及显式栈不跟随软链目录的有界目录树遍历 `FsWalkOptions` / `walk_dir{,_async}`；
+  - `axutils-config`：新增显式栈深度受限合并 `ConfigValue::merge`、`ConfigLoader::{deserialize_value, deserialize_path}` 与可选文件加载 `load_optional{,_async}` / `load_value_optional{,_async}`；
+  - `axutils-log`：新增控制台输出流选择 `LogStream::{Stdout, Stderr}`、`LogConfig::{with_stream, with_ansi, with_thread_ids, with_file_line, with_env_directives, run_scoped}` 及只读访问器；
+  - `axutils-rt`：补齐 `TaskGuard::{join, cancel_and_wait, into_inner}` 生命周期闭环，新增顶层 `join`、`bounded_broadcast` 及 `TaskGroup::{drain, spawn_on}`。
+- **L3 领域子包高频能力增强与文档补充（含上游问题 RS-2）**：
+  - `axutils-scheduler`：新增 `Scheduler::{active_task_count, is_shutdown, is_active, register_interval_with_initial_delay}` 与无需 runtime 的 `TaskSchedule::{validate, next_delay_from}`；
+  - `axutils-http`：新增 `HttpError::HttpStatus`、`HttpResponse::{is_redirection, is_client_error, is_server_error, header_str, error_for_status}`、`bearer_auth` / `with_bearer_auth` 认证头校验设置，以及 `SyncRequestBuilder::send_json` / `AsyncRequestBuilder::send_json`；
+  - `axutils-redis`：在 `eval` / `eval_ro` 同步与异步双端 rustdoc 显式写明四项输入/响应预算叠加口径（RS-2，保持现有安全预算不放宽）；新增 `RedisClient` / `AsyncRedisClient` 的 `hmget` / `hmget_bytes` 与 `RedisTransaction::{incr_by, decr_by, pexpire}`；
+  - `axutils-sql`：对称新增 `SqlClient` / `SqlTransaction` 的 `fetch_scalar_optional` / `fetch_all_scalar`，以及 `SqlClient::{ping, pool_size, num_idle, with_transaction}`；
+  - `axutils-email`：新增 `EmailMessageBuilder::{cc_many, bcc_many, reply_to}` 与双栈 SMTP 探活 `EmailClient::verify_connection` / `AsyncEmailClient::verify_connection`；
+  - `axutils-axum`：新增 `Pagination::limit_and_offset`、`Page::{total_pages, has_next, map}`、`AxumServerBuilder::into_router`、`AxumServer::router` 与 `middleware::request_id`（`tower-http`）。
+
 ## [4.0.3]
 
 ### Added

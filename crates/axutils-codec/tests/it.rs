@@ -689,4 +689,103 @@ fn serde_decimal_i64_and_patch_helpers() {
         }
     );
     assert!(serde_json::from_str::<PatchFieldsDto>(r#"{"title":null}"#).is_err());
+
+    #[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
+    struct RoundtripDto {
+        #[serde(with = "decimal_i64")]
+        id: i64,
+        #[serde(
+            serialize_with = "decimal_i64::serialize_option",
+            deserialize_with = "decimal_i64::deserialize_option"
+        )]
+        parent_id: Option<i64>,
+        #[serde(
+            serialize_with = "decimal_i64::serialize_vec",
+            deserialize_with = "decimal_i64::deserialize_vec"
+        )]
+        ids: Vec<i64>,
+    }
+
+    let dto = RoundtripDto {
+        id: 9_007_199_254_740_993,
+        parent_id: Some(42),
+        ids: vec![0, i64::MAX],
+    };
+    let encoded = serde_json::to_string(&dto).unwrap();
+    assert_eq!(
+        encoded,
+        r#"{"id":"9007199254740993","parent_id":"42","ids":["0","9223372036854775807"]}"#
+    );
+    assert_eq!(serde_json::from_str::<RoundtripDto>(&encoded).unwrap(), dto);
+
+    let none_dto = RoundtripDto {
+        id: 1,
+        parent_id: None,
+        ids: vec![],
+    };
+    let none_encoded = serde_json::to_string(&none_dto).unwrap();
+    assert_eq!(none_encoded, r#"{"id":"1","parent_id":null,"ids":[]}"#);
+    assert_eq!(
+        serde_json::from_str::<RoundtripDto>(&none_encoded).unwrap(),
+        none_dto
+    );
+}
+
+#[test]
+fn hex_decode_fixed_zero_alloc_and_errors() {
+    use axutils_codec::{CodecError, hex};
+    use axutils_core::error::{ErrorCategory, ErrorMeta};
+
+    let (decoded, allocs) = measure_allocs(|| hex::decode_fixed::<4>("deadBEEF").unwrap());
+    assert_eq!(decoded, [0xde, 0xad, 0xbe, 0xef]);
+    assert_eq!(allocs, 0);
+    assert_eq!(hex::decode_fixed::<0>("").unwrap(), [0u8; 0]);
+
+    let len_err = hex::decode_fixed::<4>("dead").unwrap_err();
+    assert_eq!(
+        len_err,
+        CodecError::InvalidHexLength {
+            expected: 8,
+            actual: 4
+        }
+    );
+    assert_eq!(len_err.category(), ErrorCategory::Codec);
+    assert_eq!(len_err.error_code(), "codec_invalid_hex_length");
+    assert!(len_err.to_string().contains("expected 8"));
+
+    let bad_hi = hex::decode_fixed::<2>("zz00").unwrap_err();
+    assert_eq!(bad_hi, CodecError::InvalidHex { position: 0 });
+    let bad_lo = hex::decode_fixed::<2>("000z").unwrap_err();
+    assert_eq!(bad_lo, CodecError::InvalidHex { position: 3 });
+}
+
+#[cfg(feature = "base64")]
+#[test]
+fn base64_encode_into_and_decode_into_reuse_buffers_and_rollback_on_error() {
+    use axutils_codec::{
+        CodecError,
+        base64::{self, Base64Options},
+    };
+
+    let mut enc = String::with_capacity(64);
+    enc.push_str("b64:");
+    let ((), enc_allocs) = measure_allocs(|| {
+        base64::encode_into(b"foobar", Base64Options::STANDARD, &mut enc).unwrap()
+    });
+    assert_eq!(enc_allocs, 0);
+    assert_eq!(enc, "b64:Zm9vYmFy");
+
+    let mut dec = Vec::with_capacity(64);
+    dec.extend_from_slice(b"raw:");
+    let (written, dec_allocs) = measure_allocs(|| {
+        base64::decode_into("Zm9vYmFy", Base64Options::STANDARD, &mut dec).unwrap()
+    });
+    assert_eq!(dec_allocs, 0);
+    assert_eq!(written, 6);
+    assert_eq!(dec, b"raw:foobar");
+
+    // 错误时不残留任何脏数据或零填充。
+    let err = base64::decode_into("!!!invalid!!!", Base64Options::STANDARD, &mut dec).unwrap_err();
+    assert!(matches!(err, CodecError::Base64Decode { .. }));
+    assert_eq!(dec, b"raw:foobar");
 }

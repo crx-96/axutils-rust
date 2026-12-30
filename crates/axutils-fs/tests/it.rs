@@ -123,3 +123,116 @@ pub(crate) fn symlink_permission_unavailable(error: &io::Error) -> bool {
         || error.kind() == io::ErrorKind::Unsupported
         || (cfg!(windows) && error.raw_os_error() == Some(1314))
 }
+
+mod v410_fs_extensions {
+    use axutils_fs::{
+        FsError, FsWalkOptions, copy_file_atomic, create_dir_all, read_bytes, read_bytes_range,
+        walk_dir, write,
+    };
+
+    #[test]
+    fn read_bytes_range_copy_atomic_and_walk_dir_sync() {
+        let dir = crate::TestDir::new();
+        let root = dir.path().to_path_buf();
+        create_dir_all(root.join("sub/nested")).unwrap();
+
+        let src = root.join("data.bin");
+        write(&src, b"0123456789abcdef").unwrap();
+
+        assert_eq!(read_bytes_range(&src, 4, 6).unwrap(), b"456789");
+        assert_eq!(read_bytes_range(&src, 12, 100).unwrap(), b"cdef");
+        assert_eq!(read_bytes_range(&src, 999, 10).unwrap(), b"");
+        assert_eq!(read_bytes_range(&src, 0, 0).unwrap(), b"");
+
+        let dst = root.join("copied.bin");
+        let copied = copy_file_atomic(&src, &dst).unwrap();
+        assert_eq!(copied, 16);
+        assert_eq!(read_bytes(&dst, 64).unwrap(), b"0123456789abcdef");
+
+        // 覆盖已有目标文件仍保持原子替换。
+        let src2 = root.join("data2.bin");
+        write(&src2, b"replaced").unwrap();
+        assert_eq!(copy_file_atomic(&src2, &dst).unwrap(), 8);
+        assert_eq!(read_bytes(&dst, 64).unwrap(), b"replaced");
+
+        // 目标父目录不存在时必须返回 PairIo 且 operation 为 "copy_file_atomic"。
+        let missing_parent_dst = root.join("no_such_dir/out.bin");
+        assert!(matches!(
+            copy_file_atomic(&src, &missing_parent_dst),
+            Err(FsError::PairIo {
+                operation: "copy_file_atomic",
+                kind: std::io::ErrorKind::NotFound,
+                ..
+            })
+        ));
+
+        // 同路径复制被拒绝，且操作名必须为 "copy_file_atomic"。
+        assert!(matches!(
+            copy_file_atomic(&src, &src),
+            Err(FsError::PairIo {
+                operation: "copy_file_atomic",
+                kind: std::io::ErrorKind::InvalidInput,
+                ..
+            })
+        ));
+
+        // 有界目录树遍历：深度、条目上限与 include_dirs。
+        write(root.join("sub/a.txt"), b"a").unwrap();
+        write(root.join("sub/nested/b.txt"), b"b").unwrap();
+
+        let all_files = walk_dir(&root, FsWalkOptions::new()).unwrap();
+        assert_eq!(all_files.len(), 5);
+
+        let depth1 = walk_dir(&root, FsWalkOptions::new().with_max_depth(1)).unwrap();
+        assert_eq!(depth1.len(), 3);
+
+        let with_dirs = walk_dir(&root, FsWalkOptions::new().with_include_dirs(true)).unwrap();
+        assert_eq!(with_dirs.len(), 7);
+
+        // 即使 include_dirs = false，海量空子目录也受 max_entries 预算约束防止 OOM。
+        let empty_dir_tree = root.join("empty_tree");
+        create_dir_all(empty_dir_tree.join("d1")).unwrap();
+        create_dir_all(empty_dir_tree.join("d2")).unwrap();
+        create_dir_all(empty_dir_tree.join("d3")).unwrap();
+        assert!(matches!(
+            walk_dir(&empty_dir_tree, FsWalkOptions::new().with_max_entries(2)),
+            Err(FsError::DirectoryEntriesTooMany { limit: 2, .. })
+        ));
+
+        assert!(matches!(
+            walk_dir(&root, FsWalkOptions::new().with_max_depth(0)),
+            Err(FsError::InvalidLimit { field: "max_depth" })
+        ));
+        assert!(matches!(
+            walk_dir(&root, FsWalkOptions::new().with_max_entries(2)),
+            Err(FsError::DirectoryEntriesTooMany { limit: 2, .. })
+        ));
+        assert!(matches!(
+            walk_dir(&src, FsWalkOptions::new()),
+            Err(FsError::UnsupportedEntry { .. })
+        ));
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn read_bytes_range_copy_atomic_and_walk_dir_async() {
+        use axutils_fs::{copy_file_atomic_async, read_bytes_range_async, walk_dir_async};
+        use tokio::runtime::Builder;
+
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let dir = crate::TestDir::new();
+            let root = dir.path().to_path_buf();
+            create_dir_all(root.join("dir")).unwrap();
+            let src = root.join("src.bin");
+            let dst = root.join("dst.bin");
+            write(&src, b"hello world!").unwrap();
+            write(root.join("dir/inner.txt"), b"x").unwrap();
+
+            assert_eq!(read_bytes_range_async(&src, 6, 5).await.unwrap(), b"world");
+            assert_eq!(copy_file_atomic_async(&src, &dst).await.unwrap(), 12);
+            let walked = walk_dir_async(&root, FsWalkOptions::new()).await.unwrap();
+            assert_eq!(walked.len(), 3);
+        });
+    }
+}

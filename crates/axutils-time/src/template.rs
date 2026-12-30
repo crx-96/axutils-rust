@@ -1,10 +1,13 @@
 //! 预编译日期时间模板与零分配常用标准模板常量。
 
-use std::{fmt::Write as _, str::FromStr};
+mod presets;
+mod render;
+
+use std::str::FromStr;
 
 use crate::{
     error::{TimeError, TimeFormatToken, TimeValueKind},
-    offset::{TimeZoneOffset, push_2digits},
+    offset::TimeZoneOffset,
 };
 
 /// 统一日期模板渲染所需的公历年月日字段。
@@ -44,7 +47,7 @@ pub(crate) enum RenderValue {
 
 impl RenderValue {
     /// 返回对外错误分类对应的日期值类别。
-    const fn kind(self) -> TimeValueKind {
+    pub(super) const fn kind(self) -> TimeValueKind {
         match self {
             Self::Date(_) => TimeValueKind::Date,
             Self::DateTime(_, _) => TimeValueKind::DateTime,
@@ -55,7 +58,7 @@ impl RenderValue {
 
 /// 内部已识别的合法模板 token，排除仅用于错误报告的 `UnknownAscii`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SupportedToken {
+pub(super) enum SupportedToken {
     /// `yyyy` 年份 token。
     Year,
     /// `MM` 月份 token。
@@ -76,7 +79,7 @@ enum SupportedToken {
 
 impl SupportedToken {
     /// 转换为对外错误诊断使用的 [`TimeFormatToken`]。
-    const fn into_public(self) -> TimeFormatToken {
+    pub(super) const fn into_public(self) -> TimeFormatToken {
         match self {
             Self::Year => TimeFormatToken::Year,
             Self::Month => TimeFormatToken::Month,
@@ -129,7 +132,7 @@ impl SupportedToken {
 
 /// 编译期静态模板片段，仅借用 `'static` 字符串以支持 `const` 定义且零堆分配。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StaticSegment {
+pub(super) enum StaticSegment {
     /// 原样输出的静态字面量。
     Literal(&'static str),
     /// 合法占位符 token 及其在原模板中的字节位置。
@@ -143,7 +146,7 @@ enum StaticSegment {
 
 /// 运行时动态编译得到的模板片段，持有合并后的字面量文本。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DynamicSegment {
+pub(super) enum DynamicSegment {
     /// 原样输出的合并字面量。
     Literal(String),
     /// 合法占位符 token 及其在原模板中的字节位置。
@@ -157,7 +160,7 @@ enum DynamicSegment {
 
 /// 模板内部存储形态：静态切片零分配，动态编译按需持有堆切片。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum TemplateRepr {
+pub(super) enum TemplateRepr {
     /// 编译期 `const` 静态模板切片。
     Static(&'static [StaticSegment]),
     /// 运行时解析生成的动态模板切片。
@@ -187,296 +190,7 @@ pub struct DateTimeTemplate {
     estimated_len: usize,
 }
 
-/// 静态 `yyyy-MM-dd` 片段表。
-const ISO_DATE_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Year,
-        position: 0,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Month,
-        position: 5,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Day,
-        position: 8,
-    },
-];
-
-/// 静态 `yyyy-MM-dd HH:mm:ss` 片段表。
-const ISO_DATETIME_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Year,
-        position: 0,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Month,
-        position: 5,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Day,
-        position: 8,
-    },
-    StaticSegment::Literal(" "),
-    StaticSegment::Token {
-        token: SupportedToken::Hour,
-        position: 11,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Minute,
-        position: 14,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Second,
-        position: 17,
-    },
-];
-
-/// 静态 `yyyy-MM-dd HH:mm:ss.SSS` 片段表。
-const ISO_DATETIME_MILLIS_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Year,
-        position: 0,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Month,
-        position: 5,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Day,
-        position: 8,
-    },
-    StaticSegment::Literal(" "),
-    StaticSegment::Token {
-        token: SupportedToken::Hour,
-        position: 11,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Minute,
-        position: 14,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Second,
-        position: 17,
-    },
-    StaticSegment::Literal("."),
-    StaticSegment::Token {
-        token: SupportedToken::Millisecond,
-        position: 20,
-    },
-];
-
-/// 静态 `yyyy-MM-dd'T'HH:mm:ssXXX` 片段表。
-const RFC3339_SECONDS_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Year,
-        position: 0,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Month,
-        position: 5,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Day,
-        position: 8,
-    },
-    StaticSegment::Literal("T"),
-    StaticSegment::Token {
-        token: SupportedToken::Hour,
-        position: 13,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Minute,
-        position: 16,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Second,
-        position: 19,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Offset,
-        position: 21,
-    },
-];
-
-/// 静态 `yyyy-MM-dd'T'HH:mm:ss.SSSXXX` 片段表。
-const RFC3339_MILLIS_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Year,
-        position: 0,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Month,
-        position: 5,
-    },
-    StaticSegment::Literal("-"),
-    StaticSegment::Token {
-        token: SupportedToken::Day,
-        position: 8,
-    },
-    StaticSegment::Literal("T"),
-    StaticSegment::Token {
-        token: SupportedToken::Hour,
-        position: 13,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Minute,
-        position: 16,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Second,
-        position: 19,
-    },
-    StaticSegment::Literal("."),
-    StaticSegment::Token {
-        token: SupportedToken::Millisecond,
-        position: 22,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Offset,
-        position: 25,
-    },
-];
-
-/// 静态 `yyyyMMdd` 片段表。
-const COMPACT_DATE_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Year,
-        position: 0,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Month,
-        position: 4,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Day,
-        position: 6,
-    },
-];
-
-/// 静态 `yyyyMMddHHmmss` 片段表。
-const COMPACT_DATETIME_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Year,
-        position: 0,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Month,
-        position: 4,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Day,
-        position: 6,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Hour,
-        position: 8,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Minute,
-        position: 10,
-    },
-    StaticSegment::Token {
-        token: SupportedToken::Second,
-        position: 12,
-    },
-];
-
-/// 静态 `HH:mm:ss` 片段表。
-const TIME_SECONDS_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Hour,
-        position: 0,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Minute,
-        position: 3,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Second,
-        position: 6,
-    },
-];
-
-/// 静态 `HH:mm:ss.SSS` 片段表。
-const TIME_MILLIS_SEGMENTS: &[StaticSegment] = &[
-    StaticSegment::Token {
-        token: SupportedToken::Hour,
-        position: 0,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Minute,
-        position: 3,
-    },
-    StaticSegment::Literal(":"),
-    StaticSegment::Token {
-        token: SupportedToken::Second,
-        position: 6,
-    },
-    StaticSegment::Literal("."),
-    StaticSegment::Token {
-        token: SupportedToken::Millisecond,
-        position: 9,
-    },
-];
-
-/// 静态 `XXX` 片段表。
-const OFFSET_ONLY_SEGMENTS: &[StaticSegment] = &[StaticSegment::Token {
-    token: SupportedToken::Offset,
-    position: 0,
-}];
-
 impl DateTimeTemplate {
-    /// 默认日期格式 `yyyy-MM-dd`（编译期常量，零堆分配）。
-    pub const ISO_DATE: Self = Self::from_static(ISO_DATE_SEGMENTS, 10);
-
-    /// 默认日期时间格式 `yyyy-MM-dd HH:mm:ss`（编译期常量，零堆分配）。
-    pub const ISO_DATETIME: Self = Self::from_static(ISO_DATETIME_SEGMENTS, 19);
-
-    /// 带毫秒日期时间格式 `yyyy-MM-dd HH:mm:ss.SSS`（编译期常量，零堆分配）。
-    pub const ISO_DATETIME_MILLIS: Self = Self::from_static(ISO_DATETIME_MILLIS_SEGMENTS, 23);
-
-    /// 秒级 RFC 3339 风格格式 `yyyy-MM-dd'T'HH:mm:ssXXX`（编译期常量，零堆分配）。
-    pub const RFC3339_SECONDS: Self = Self::from_static(RFC3339_SECONDS_SEGMENTS, 25);
-
-    /// 毫秒级 RFC 3339 风格格式 `yyyy-MM-dd'T'HH:mm:ss.SSSXXX`（编译期常量，零堆分配）。
-    pub const RFC3339_MILLIS: Self = Self::from_static(RFC3339_MILLIS_SEGMENTS, 29);
-
-    /// 紧凑日期格式 `yyyyMMdd`（编译期常量，零堆分配）。
-    pub const COMPACT_DATE: Self = Self::from_static(COMPACT_DATE_SEGMENTS, 8);
-
-    /// 紧凑日期时间格式 `yyyyMMddHHmmss`（编译期常量，零堆分配）。
-    pub const COMPACT_DATETIME: Self = Self::from_static(COMPACT_DATETIME_SEGMENTS, 14);
-
-    /// 秒级时间格式 `HH:mm:ss`（编译期常量，零堆分配）。
-    pub const TIME_SECONDS: Self = Self::from_static(TIME_SECONDS_SEGMENTS, 8);
-
-    /// 毫秒级时间格式 `HH:mm:ss.SSS`（编译期常量，零堆分配）。
-    pub const TIME_MILLIS: Self = Self::from_static(TIME_MILLIS_SEGMENTS, 12);
-
-    /// 仅输出固定偏移 `XXX`（编译期常量，零堆分配）。
-    pub const OFFSET_ONLY: Self = Self::from_static(OFFSET_ONLY_SEGMENTS, 6);
-
     /// 由编译期静态片段表构建零堆分配模板。
     const fn from_static(segments: &'static [StaticSegment], estimated_len: usize) -> Self {
         Self {
@@ -591,34 +305,6 @@ impl DateTimeTemplate {
         found
     }
 
-    /// 按已校验的值类别执行模板渲染。
-    pub(crate) fn render(&self, value: RenderValue) -> Result<String, TimeError> {
-        let mut output = String::with_capacity(self.estimated_len);
-        match &self.inner {
-            TemplateRepr::Static(segments) => {
-                for segment in *segments {
-                    match *segment {
-                        StaticSegment::Literal(text) => output.push_str(text),
-                        StaticSegment::Token { token, position } => {
-                            render_token(&mut output, token, value, position)?;
-                        }
-                    }
-                }
-            }
-            TemplateRepr::Dynamic(segments) => {
-                for segment in segments.iter() {
-                    match segment {
-                        DynamicSegment::Literal(text) => output.push_str(text),
-                        DynamicSegment::Token { token, position } => {
-                            render_token(&mut output, *token, value, *position)?;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(output)
-    }
-
     /// 遍历模板中的全部 token 片段，供校验与能力探测复用。
     fn for_each_token(
         &self,
@@ -674,89 +360,5 @@ fn token_at(input: &[u8]) -> Option<(SupportedToken, usize)> {
         b'm' if input.starts_with(b"mm") => Some((SupportedToken::Minute, 2)),
         b's' if input.starts_with(b"ss") => Some((SupportedToken::Second, 2)),
         _ => None,
-    }
-}
-
-/// 校验 token 与值类别的兼容性并将对应字段写入输出缓冲区。
-fn render_token(
-    output: &mut String,
-    token: SupportedToken,
-    value: RenderValue,
-    position: usize,
-) -> Result<(), TimeError> {
-    match (token, value) {
-        (
-            SupportedToken::Year,
-            RenderValue::Date(date)
-            | RenderValue::DateTime(date, _)
-            | RenderValue::DateTimeWithOffset(date, _, _),
-        ) => push_year(output, date.year),
-        (
-            SupportedToken::Month,
-            RenderValue::Date(date)
-            | RenderValue::DateTime(date, _)
-            | RenderValue::DateTimeWithOffset(date, _, _),
-        ) => push_2digits(output, date.month),
-        (
-            SupportedToken::Day,
-            RenderValue::Date(date)
-            | RenderValue::DateTime(date, _)
-            | RenderValue::DateTimeWithOffset(date, _, _),
-        ) => push_2digits(output, date.day),
-        (
-            SupportedToken::Hour,
-            RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
-        ) => push_2digits(output, time.hour),
-        (
-            SupportedToken::Minute,
-            RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
-        ) => push_2digits(output, time.minute),
-        (
-            SupportedToken::Second,
-            RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
-        ) => push_2digits(output, time.second),
-        (
-            SupportedToken::Millisecond,
-            RenderValue::DateTime(_, time) | RenderValue::DateTimeWithOffset(_, time, _),
-        ) => push_3digits(output, (time.nanosecond / 1_000_000) as u16),
-        (SupportedToken::Offset, RenderValue::DateTimeWithOffset(_, _, offset)) => {
-            offset.write_iso8601(output);
-        }
-        _ => {
-            return Err(TimeError::TokenNotSupportedForValue {
-                position,
-                token: token.into_public(),
-                value_kind: value.kind(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// 将三位无符号整数按十进制前导补零写入输出缓冲区。
-#[inline]
-fn push_3digits(output: &mut String, value: u16) {
-    debug_assert!(value < 1000);
-    output.push((b'0' + (value / 100) as u8) as char);
-    output.push((b'0' + ((value / 10) % 10) as u8) as char);
-    output.push((b'0' + (value % 10) as u8) as char);
-}
-
-/// 写入至少四位的带符号公历年份。
-fn push_year(output: &mut String, year: i32) {
-    let abs = if year < 0 {
-        output.push('-');
-        year.unsigned_abs()
-    } else {
-        year as u32
-    };
-    if abs < 10_000 {
-        output.push((b'0' + (abs / 1_000) as u8) as char);
-        output.push((b'0' + ((abs / 100) % 10) as u8) as char);
-        output.push((b'0' + ((abs / 10) % 10) as u8) as char);
-        output.push((b'0' + (abs % 10) as u8) as char);
-    } else {
-        // 超过四位数的远古/远未来年份回退到标准格式化，避免截断高位。
-        let _ = write!(output, "{abs:04}");
     }
 }

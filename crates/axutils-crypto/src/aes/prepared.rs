@@ -76,25 +76,26 @@ impl PreparedAes {
         }
     }
 
-    /// 在已预留好的主体缓冲区就地执行加密；GCM 写入尾部 16 字节标签，CBC 写入 PKCS#7 填充。
+    /// 在已预留好的主体缓冲区就地执行加密；GCM 写入尾部 16 字节标签（绑定 `aad`），CBC 写入 PKCS#7 填充。
     pub(super) fn encrypt_in_place(
         &self,
         body: &mut [u8],
         plaintext_len: usize,
         iv: &[u8],
+        aad: &[u8],
     ) -> Result<(), CryptoError> {
         match self {
             Self::Gcm128(cipher) => {
                 let nonce: &[u8; 12] = iv.try_into().expect("validated GCM nonce length is 12");
-                gcm_encrypt_in_place(cipher, body, plaintext_len, nonce)
+                gcm_encrypt_in_place(cipher, body, plaintext_len, nonce, aad)
             }
             Self::Gcm192(cipher) => {
                 let nonce: &[u8; 12] = iv.try_into().expect("validated GCM nonce length is 12");
-                gcm_encrypt_in_place(cipher, body, plaintext_len, nonce)
+                gcm_encrypt_in_place(cipher, body, plaintext_len, nonce, aad)
             }
             Self::Gcm256(cipher) => {
                 let nonce: &[u8; 12] = iv.try_into().expect("validated GCM nonce length is 12");
-                gcm_encrypt_in_place(cipher, body, plaintext_len, nonce)
+                gcm_encrypt_in_place(cipher, body, plaintext_len, nonce, aad)
             }
             Self::Cbc128(cipher) => {
                 let iv: &[u8; 16] = iv.try_into().expect("validated CBC IV length is 16");
@@ -111,21 +112,26 @@ impl PreparedAes {
         }
     }
 
-    /// 使用已校验长度的 IV/nonce 与密文主体执行解密，失败时擦除任何工作缓冲并统一返回
+    /// 使用已校验长度的 IV/nonce 与密文主体执行解密（GCM 同时认证 `aad`），失败时擦除任何工作缓冲并统一返回
     /// [`CryptoError::Decrypt`]。
-    pub(super) fn decrypt(&self, ciphertext: &[u8], iv: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    pub(super) fn decrypt(
+        &self,
+        ciphertext: &[u8],
+        iv: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
         match self {
             Self::Gcm128(cipher) => {
                 let nonce: &[u8; 12] = iv.try_into().expect("validated GCM nonce length is 12");
-                gcm_decrypt(cipher, ciphertext, nonce)
+                gcm_decrypt(cipher, ciphertext, nonce, aad)
             }
             Self::Gcm192(cipher) => {
                 let nonce: &[u8; 12] = iv.try_into().expect("validated GCM nonce length is 12");
-                gcm_decrypt(cipher, ciphertext, nonce)
+                gcm_decrypt(cipher, ciphertext, nonce, aad)
             }
             Self::Gcm256(cipher) => {
                 let nonce: &[u8; 12] = iv.try_into().expect("validated GCM nonce length is 12");
-                gcm_decrypt(cipher, ciphertext, nonce)
+                gcm_decrypt(cipher, ciphertext, nonce, aad)
             }
             Self::Cbc128(cipher) => {
                 let iv: &[u8; 16] = iv.try_into().expect("validated CBC IV length is 16");
@@ -143,29 +149,31 @@ impl PreparedAes {
     }
 }
 
-/// 复用预展开的 GCM 实例就地加密明文区域并写入尾部 16 字节认证标签（AAD 为空以兼容 3.x）。
+/// 复用预展开的 GCM 实例就地加密明文区域并写入尾部 16 字节认证标签。
 fn gcm_encrypt_in_place<C>(
     cipher: &AesGcm<C, U12>,
     body: &mut [u8],
     plaintext_len: usize,
     nonce: &[u8; 12],
+    aad: &[u8],
 ) -> Result<(), CryptoError>
 where
     AesGcm<C, U12>: AeadInOut<NonceSize = U12, TagSize = U16>,
 {
     let (message, tag_out) = body.split_at_mut(plaintext_len);
     let tag = cipher
-        .encrypt_inout_detached(nonce.into(), b"", message.into())
+        .encrypt_inout_detached(nonce.into(), aad, message.into())
         .map_err(|_| CryptoError::Encrypt)?;
     tag_out.copy_from_slice(&tag);
     Ok(())
 }
 
-/// 复用预展开的 GCM 实例校验尾部 16 字节标签并解密，校验失败时擦除工作缓冲区。
+/// 复用预展开的 GCM 实例校验尾部 16 字节标签与 `aad` 并解密，校验失败时擦除工作缓冲区。
 fn gcm_decrypt<C>(
     cipher: &AesGcm<C, U12>,
     ciphertext: &[u8],
     nonce: &[u8; 12],
+    aad: &[u8],
 ) -> Result<Vec<u8>, CryptoError>
 where
     AesGcm<C, U12>: AeadInOut<NonceSize = U12, TagSize = U16>,
@@ -181,7 +189,7 @@ where
     buf.extend_from_slice(body);
 
     if cipher
-        .decrypt_inout_detached(nonce.into(), b"", buf.as_mut_slice().into(), tag.into())
+        .decrypt_inout_detached(nonce.into(), aad, buf.as_mut_slice().into(), tag.into())
         .is_err()
     {
         buf.as_mut_slice().zeroize();

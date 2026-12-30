@@ -174,6 +174,59 @@ pub fn decode(input: &str) -> Result<Vec<u8>, CodecError> {
     Ok(out)
 }
 
+/// 将定长十六进制字符串零堆分配解码为固定长度字节数组 `[u8; N]`。
+///
+/// 适用于 16/32 字节摘要、密钥或固定长度令牌的栈上解码；长度不等于 `N * 2` 时直接返回
+/// [`CodecError::InvalidHexLength`]，包含非法字符时返回 [`CodecError::InvalidHex`]。
+///
+/// # Errors
+///
+/// - 输入长度不等于 `N * 2` 时返回 [`CodecError::InvalidHexLength`]；
+/// - 包含非 `0-9a-fA-F` 字符时返回 [`CodecError::InvalidHex`]。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_codec::hex;
+///
+/// let bytes: [u8; 4] = hex::decode_fixed("deadBEEF").unwrap();
+/// assert_eq!(bytes, [0xde, 0xad, 0xbe, 0xef]);
+/// assert!(hex::decode_fixed::<4>("dead").is_err());
+/// ```
+pub fn decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], CodecError> {
+    const {
+        assert!(
+            N <= (isize::MAX as usize) / 2,
+            "fixed hex output length overflows allocation limit"
+        );
+    }
+    let bytes = input.as_bytes();
+    let expected = N * 2;
+    if bytes.len() != expected {
+        return Err(CodecError::InvalidHexLength {
+            expected,
+            actual: bytes.len(),
+        });
+    }
+
+    let mut out = [0u8; N];
+    for (pair_index, (chunk, slot)) in bytes.as_chunks::<2>().0.iter().zip(&mut out).enumerate() {
+        let hi = HEX_DECODE_LUT[chunk[0] as usize];
+        let lo = HEX_DECODE_LUT[chunk[1] as usize];
+        if (hi | lo) & 0xF0 != 0 {
+            let position = if hi == INVALID_NIBBLE {
+                pair_index * 2
+            } else {
+                pair_index * 2 + 1
+            };
+            return Err(CodecError::InvalidHex { position });
+        }
+        *slot = (hi << 4) | lo;
+    }
+
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{HEX_DECODE_LUT, INVALID_NIBBLE, build_decode_lut};

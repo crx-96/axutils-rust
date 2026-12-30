@@ -194,6 +194,19 @@ impl AsyncEmailClient {
         record_operation_event!("axutils::email", "send_async", &result, started);
         result
     }
+
+    /// 在调用方当前 Tokio runtime 中异步探测 SMTP 连通性、TLS/STARTTLS 与认证凭据有效性。
+    ///
+    /// 复用有界并发许可、超时预算与空闲连接池（校验通过的连接会归还空闲池供后续复用）。
+    pub async fn verify_connection(&self) -> Result<(), EmailError> {
+        if Handle::try_current().is_err() {
+            return Err(EmailError::Transport(EmailTransportErrorKind::Client));
+        }
+        let started = maybe_start_timer!("axutils::email");
+        let result = self.inner.verify_connection().await;
+        record_operation_event!("axutils::email", "verify_async", &result, started);
+        result
+    }
 }
 
 impl Inner {
@@ -210,6 +223,27 @@ impl Inner {
             let mut conn = self.checkout().await?;
             let reply = conn
                 .send(message.envelope(), &raw)
+                .await
+                .map_err(|error| EmailError::from_smtp(&error))?;
+            require_completion(&reply)?;
+            self.recycle(conn);
+            Ok(())
+        })
+        .await
+        .map_err(|_| EmailError::Transport(EmailTransportErrorKind::Timeout))?
+    }
+
+    /// 在并发许可与超时预算内建立或复用连接并执行探活，成功后归还空闲池。
+    async fn verify_connection(&self) -> Result<(), EmailError> {
+        time::timeout(self.timeout, async {
+            let _permit = self
+                .permits
+                .acquire()
+                .await
+                .map_err(|_| EmailError::Transport(EmailTransportErrorKind::Shutdown))?;
+            let mut conn = self.checkout().await?;
+            let reply = conn
+                .command(Noop)
                 .await
                 .map_err(|error| EmailError::from_smtp(&error))?;
             require_completion(&reply)?;

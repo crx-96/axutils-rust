@@ -19,6 +19,13 @@ pub enum CodecError {
         /// 输入字符串的字节长度。
         length: usize,
     },
+    /// 定长十六进制输入字节长度与期望长度 `N * 2` 不符。
+    InvalidHexLength {
+        /// 期望的十六进制字符长度（`N * 2`）。
+        expected: usize,
+        /// 实际输入的字节长度。
+        actual: usize,
+    },
     /// 十六进制输入在指定字节位置包含非 `0-9a-fA-F` 字符。
     InvalidHex {
         /// 从 0 开始的首个非法字符字节偏移。
@@ -59,6 +66,9 @@ impl fmt::Display for CodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OddHexLength { length } => write!(f, "hex string has odd length {length}"),
+            Self::InvalidHexLength { expected, actual } => {
+                write!(f, "hex string has length {actual}, expected {expected}")
+            }
             Self::InvalidHex { position } => {
                 write!(f, "invalid hex character at byte position {position}")
             }
@@ -100,6 +110,7 @@ impl ErrorMeta for CodecError {
     fn error_code(&self) -> &'static str {
         match self {
             Self::OddHexLength { .. } => "codec_odd_hex_length",
+            Self::InvalidHexLength { .. } => "codec_invalid_hex_length",
             Self::InvalidHex { .. } => "codec_invalid_hex",
             Self::TextDecodeInvalid { .. } => "codec_text_decode_invalid",
             Self::OutputTooLarge { .. } => "codec_output_too_large",

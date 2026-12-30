@@ -31,9 +31,47 @@ pub mod decimal_i64 {
     use std::fmt;
 
     use serde::{
-        Deserialize, Deserializer,
+        Deserialize, Deserializer, Serializer,
         de::{self, Visitor},
+        ser::SerializeSeq,
     };
+
+    /// 将 `i64` 序列化为十进制字符串（避免前端 JSON `Number` 丢失 53 位以上精度）。
+    ///
+    /// 可与 [`deserialize`] 配合 `#[serde(with = "decimal_i64")]` 实现非负大整数的无损往返；
+    /// 负值会按标准十进制格式输出带 `-` 前缀的字符串。
+    pub fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+
+    /// 将 `Option<i64>` 序列化为可空十进制字符串（`None` 输出 `null`）。
+    pub fn serialize_option<S: Serializer>(
+        value: &Option<i64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(inner) => serializer.collect_str(inner),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    /// 将 `i64` 切片（含 `&Vec<i64>`）序列化为十进制字符串数组。
+    pub fn serialize_vec<S: Serializer>(values: &[i64], serializer: S) -> Result<S::Ok, S::Error> {
+        /// 零临时堆分配的字符串序列化包装器。
+        struct DisplayDecimal(i64);
+
+        impl serde::Serialize for DisplayDecimal {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(&self.0)
+            }
+        }
+
+        let mut seq = serializer.serialize_seq(Some(values.len()))?;
+        for &value in values {
+            seq.serialize_element(&DisplayDecimal(value))?;
+        }
+        seq.end()
+    }
 
     /// 将严格 ASCII 十进制字符串反序列化为 `i64`。
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {

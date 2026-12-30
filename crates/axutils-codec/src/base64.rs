@@ -146,18 +146,45 @@ impl Base64Options {
 /// assert_eq!(base64::encode("foobar", Base64Options::STANDARD).unwrap(), "Zm9vYmFy");
 /// ```
 pub fn encode(input: impl AsRef<[u8]>, options: Base64Options) -> Result<String, CodecError> {
+    let mut out = String::new();
+    encode_into(input, options, &mut out)?;
+    Ok(out)
+}
+
+/// 将原始字节按 `options` 编码并追加写入调用方已有字符串缓冲 `output`，复用缓冲区减少分配。
+///
+/// 写入前检查精确编码长度并调用 `try_reserve`；失败时不修改 `output`。
+///
+/// # Errors
+///
+/// 输出长度计算溢出或无法为 `output` 预留足够容量时返回 [`CodecError::OutputTooLarge`]。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_codec::base64::{self, Base64Options};
+///
+/// let mut buf = String::from("b64:");
+/// base64::encode_into(b"foobar", Base64Options::STANDARD, &mut buf).unwrap();
+/// assert_eq!(buf, "b64:Zm9vYmFy");
+/// ```
+pub fn encode_into(
+    input: impl AsRef<[u8]>,
+    options: Base64Options,
+    output: &mut String,
+) -> Result<(), CodecError> {
     let bytes = input.as_ref();
     let encoded_len =
         backend::encoded_len(bytes.len(), options.padding()).ok_or(CodecError::OutputTooLarge {
             operation: "base64_encode",
         })?;
-    let mut out = String::new();
-    out.try_reserve_exact(encoded_len)
+    output
+        .try_reserve(encoded_len)
         .map_err(|_| CodecError::OutputTooLarge {
             operation: "base64_encode",
         })?;
-    options.engine().encode_string(bytes, &mut out);
-    Ok(out)
+    options.engine().encode_string(bytes, output);
+    Ok(())
 }
 
 /// 先按 `encoding` 将 `text` 编码为字节，再按 `options` 编码为 Base64 字符串。
@@ -203,25 +230,66 @@ pub fn encode_text(
 /// assert!(base64::decode("Zm9vYg==", Base64Options::STANDARD_NO_PAD).is_err());
 /// ```
 pub fn decode(input: &str, options: Base64Options) -> Result<Vec<u8>, CodecError> {
-    let estimate = backend::decoded_len_estimate(input.len());
     let mut out = Vec::new();
-    out.try_reserve_exact(estimate)
+    decode_into(input, options, &mut out)?;
+    Ok(out)
+}
+
+/// 按 `options` 严格解码 Base64 字符串并追加写入调用方已有字节缓冲 `output`，返回本次写入字节数。
+///
+/// 若解码或容量预留失败，`output` 会回滚至调用前长度，绝不残留未完成或零填充字节。
+///
+/// # Errors
+///
+/// - 无法预留解码缓冲区时返回 [`CodecError::OutputTooLarge`]；
+/// - 输入不符合字母表、填充或尾随比特规则时返回 [`CodecError::Base64Decode`]。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_codec::base64::{self, Base64Options};
+///
+/// let mut buf = b"prefix:".to_vec();
+/// let written = base64::decode_into("Zm9vYmFy", Base64Options::STANDARD, &mut buf).unwrap();
+/// assert_eq!(written, 6);
+/// assert_eq!(buf, b"prefix:foobar");
+/// ```
+pub fn decode_into(
+    input: &str,
+    options: Base64Options,
+    output: &mut Vec<u8>,
+) -> Result<usize, CodecError> {
+    let estimate = backend::decoded_len_estimate(input.len());
+    let start = output.len();
+    output
+        .try_reserve(estimate)
         .map_err(|_| CodecError::OutputTooLarge {
             operation: "base64_decode",
         })?;
-    out.resize(estimate, 0);
-
-    match options.engine().decode_slice(input, &mut out) {
-        Ok(written) => {
-            out.truncate(written);
-            Ok(out)
-        }
-        Err(DecodeSliceError::OutputSliceTooSmall) => Err(CodecError::OutputTooLarge {
+    let end = start
+        .checked_add(estimate)
+        .ok_or(CodecError::OutputTooLarge {
             operation: "base64_decode",
-        }),
-        Err(DecodeSliceError::DecodeError(error)) => Err(CodecError::Base64Decode {
-            position: decode_error_position(&error),
-        }),
+        })?;
+    output.resize(end, 0);
+
+    match options.engine().decode_slice(input, &mut output[start..]) {
+        Ok(written) => {
+            output.truncate(start + written);
+            Ok(written)
+        }
+        Err(DecodeSliceError::OutputSliceTooSmall) => {
+            output.truncate(start);
+            Err(CodecError::OutputTooLarge {
+                operation: "base64_decode",
+            })
+        }
+        Err(DecodeSliceError::DecodeError(error)) => {
+            output.truncate(start);
+            Err(CodecError::Base64Decode {
+                position: decode_error_position(&error),
+            })
+        }
     }
 }
 

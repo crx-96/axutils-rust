@@ -72,4 +72,68 @@ impl<T> TreeNode<T> {
         // 输入恰好是一棵树，成功处理全部帧后必定只剩根节点的转换结果。
         Ok(built.pop().expect("单棵树的后序转换必定产生一个根结果"))
     }
+
+    /// 消费整棵树，使用显式栈按前序（父节点优先、子节点从左到右）扁平化为记录列表。
+    ///
+    /// 避免在深层树上因递归遍历导致调用栈溢出。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use axutils_core::tree::TreeNode;
+    ///
+    /// let root = TreeNode {
+    ///     item: 1,
+    ///     children: vec![
+    ///         TreeNode { item: 2, children: vec![TreeNode { item: 4, children: vec![] }] },
+    ///         TreeNode { item: 3, children: vec![] },
+    ///     ],
+    /// };
+    /// assert_eq!(root.into_preorder(), vec![1, 2, 4, 3]);
+    /// ```
+    #[must_use]
+    pub fn into_preorder(self) -> Vec<T> {
+        let mut stack = vec![self];
+        let mut items = Vec::new();
+        while let Some(TreeNode { item, children }) = stack.pop() {
+            items.push(item);
+            stack.extend(children.into_iter().rev());
+        }
+        items
+    }
+
+    /// 以只读借用方式，使用显式栈按前序遍历整棵树，向回调提供节点记录引用与 0 基深度。
+    ///
+    /// 回调首次返回 `Err(e)` 时立即短路并返回该错误，不再访问剩余节点。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use axutils_core::tree::TreeNode;
+    ///
+    /// let root = TreeNode {
+    ///     item: "a",
+    ///     children: vec![TreeNode { item: "b", children: vec![] }],
+    /// };
+    /// let mut visited = Vec::new();
+    /// root.try_visit_preorder(|item, depth| {
+    ///     visited.push((*item, depth));
+    ///     Ok::<_, ()>(())
+    /// }).unwrap();
+    /// assert_eq!(visited, vec![("a", 0), ("b", 1)]);
+    /// ```
+    pub fn try_visit_preorder<E>(
+        &self,
+        mut visit: impl FnMut(&T, usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut stack = vec![(self, 0usize)];
+        while let Some((node, depth)) = stack.pop() {
+            visit(&node.item, depth)?;
+            let next_depth = depth.saturating_add(1);
+            for child in node.children.iter().rev() {
+                stack.push((child, next_depth));
+            }
+        }
+        Ok(())
+    }
 }

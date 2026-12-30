@@ -1464,3 +1464,105 @@ mod public_sqlx_classification_tests {
         assert_eq!(SqlState::from_sqlx(&sqlx::Error::RowNotFound), None);
     }
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn v410_sqlite_scalar_helpers_ping_pool_stats_and_with_transaction() {
+    use axutils_sql::{SqlConfig, SqlError, SqliteClient};
+
+    let client = SqliteClient::connect(
+        SqlConfig::new("sqlite::memory:")
+            .unwrap()
+            .with_max_rows(2)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    // ping 与连接池水位观测。
+    client.ping().await.unwrap();
+    assert!(client.pool_size() >= 1);
+    assert!(client.num_idle() <= client.pool_size() as usize);
+
+    client
+        .execute(client.query("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"))
+        .await
+        .unwrap();
+
+    // with_transaction 成功自动提交。
+    let inserted: i64 = client
+        .with_transaction(async |tx| {
+            tx.execute(tx.query("INSERT INTO items (id, name) VALUES (1, 'a'), (2, 'b')"))
+                .await?;
+            let opt: Option<String> = tx
+                .fetch_scalar_optional(tx.query_scalar("SELECT name FROM items WHERE id = 1"))
+                .await?;
+            assert_eq!(opt.as_deref(), Some("a"));
+            assert_eq!(
+                tx.fetch_scalar_optional::<String>(
+                    tx.query_scalar("SELECT name FROM items WHERE id = 999")
+                )
+                .await?,
+                None
+            );
+            let names: Vec<String> = tx
+                .fetch_all_scalar(tx.query_scalar("SELECT name FROM items ORDER BY id"))
+                .await?;
+            assert_eq!(names, vec!["a".to_owned(), "b".to_owned()]);
+            Ok::<_, SqlError>(2)
+        })
+        .await
+        .unwrap();
+    assert_eq!(inserted, 2);
+
+    // with_transaction 返回 Err 时自动回滚。
+    #[derive(Debug, PartialEq)]
+    enum AppErr {
+        Sql(SqlError),
+        BusinessAbort,
+    }
+    impl From<SqlError> for AppErr {
+        fn from(e: SqlError) -> Self {
+            Self::Sql(e)
+        }
+    }
+    let aborted: Result<(), AppErr> = client
+        .with_transaction(async |tx| {
+            tx.execute(tx.query("INSERT INTO items (id, name) VALUES (3, 'rolled_back')"))
+                .await?;
+            Err(AppErr::BusinessAbort)
+        })
+        .await;
+    assert_eq!(aborted, Err(AppErr::BusinessAbort));
+    assert_eq!(
+        client
+            .fetch_scalar_optional::<String>(
+                client.query_scalar("SELECT name FROM items WHERE id = 3")
+            )
+            .await
+            .unwrap(),
+        None
+    );
+
+    // 客户端级 fetch_all_scalar 遵守 max_rows 上限。
+    assert_eq!(
+        client
+            .fetch_all_scalar::<i64>(client.query_scalar("SELECT id FROM items ORDER BY id"))
+            .await
+            .unwrap(),
+        vec![1, 2]
+    );
+    client
+        .execute(client.query("INSERT INTO items (id, name) VALUES (3, 'c')"))
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .fetch_all_scalar::<i64>(client.query_scalar("SELECT id FROM items ORDER BY id"))
+            .await
+            .unwrap_err(),
+        SqlError::RowLimitExceeded { limit: 2 }
+    );
+
+    client.close().await.unwrap();
+}

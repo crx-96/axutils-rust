@@ -2417,5 +2417,74 @@ mod pagination_tests {
         assert_eq!(page.total, 12);
         assert_eq!(page.pagination, pagination);
         assert_eq!(page.clone(), page);
+
+        // limit_and_offset & Page::{total_pages, has_next, map}
+        assert_eq!(Pagination::new(2, 20).limit_and_offset(100), Some((20, 20)));
+        assert_eq!(Pagination::new(2, 101).limit_and_offset(100), None);
+        assert_eq!(Pagination::new(1, 20).limit_and_offset(0), None);
+        assert_eq!(Pagination::new(0, 20).limit_and_offset(100), None);
+
+        let p1 = Page::new(vec![1_i32, 2], 25, Pagination::new(1, 10));
+        assert_eq!(p1.total_pages(), 3);
+        assert!(p1.has_next());
+        let p3 = Page::new(vec![5_i32], 25, Pagination::new(3, 10));
+        assert_eq!(p3.total_pages(), 3);
+        assert!(!p3.has_next());
+        let empty = Page::<i32>::new(vec![], 0, Pagination::new(1, 10));
+        assert_eq!(empty.total_pages(), 0);
+        assert!(!empty.has_next());
+        let mapped = p1.map(|x| x * 10);
+        assert_eq!(mapped.items, vec![10, 20]);
+        assert_eq!(mapped.total, 25);
     }
+}
+
+#[cfg(feature = "tower-http")]
+#[tokio::test]
+async fn v410_into_router_server_router_and_middleware_request_id() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::StatusCode,
+    };
+    use axutils_axum::middleware::request_id;
+    use tower::ServiceExt as _;
+
+    async fn echo_id(req: Request) -> String {
+        request_id(&req).unwrap_or("none").to_owned()
+    }
+
+    let router = AxumApp::new()
+        .route("/rid", get(echo_id))
+        .into_server_builder()
+        .unwrap()
+        .with_request_id()
+        .into_router();
+
+    let resp = router
+        .oneshot(Request::builder().uri("/rid").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let header_id = resp
+        .headers()
+        .get("x-request-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let body = to_bytes(resp.into_body(), 1024).await.unwrap();
+    assert_eq!(String::from_utf8(body.to_vec()).unwrap(), header_id);
+
+    let server = AxumApp::new()
+        .route("/ping", get(|| async { "pong" }))
+        .into_server_builder()
+        .unwrap()
+        .build()
+        .unwrap();
+    let pong_resp = server
+        .router()
+        .clone()
+        .oneshot(Request::builder().uri("/ping").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(pong_resp.status(), StatusCode::OK);
 }

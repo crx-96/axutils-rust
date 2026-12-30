@@ -1,4 +1,6 @@
-//! 默认可用的 HTML 字符转义与非递归字面标记替换，零第三方依赖。
+//! 默认可用的 HTML 字符转义、Unicode 安全截断与非递归字面标记替换，零第三方依赖。
+
+use std::borrow::Cow;
 
 /// 将 HTML 文本及引号包围属性值中的 5 类特殊字符转义为对应实体。
 ///
@@ -116,4 +118,31 @@ pub fn replace_placeholders(template: &str, replacements: &[(&str, &str)]) -> St
     }
     output.push_str(&template[copied..]);
     output
+}
+
+/// 按 Unicode 标量值（`char`）上限安全截断文本并在发生截断时附加省略号 `ellipsis`。
+///
+/// - 当原文字符数 `<= max_chars` 时零堆分配，直接返回 `Cow::Borrowed(value)`；
+/// - 当原文超出 `max_chars` 时，精确保留前 `max_chars` 个 Unicode 标量值并拼接 `ellipsis`
+///   （不会在多字节 UTF-8 字符中间切分，也不会对 `max_chars == 0` panic）。
+///
+/// # Examples
+///
+/// ```
+/// use std::borrow::Cow;
+/// use axutils_text::format;
+///
+/// assert_eq!(format::truncate_chars("你好世界", 4, "..."), Cow::Borrowed("你好世界"));
+/// assert_eq!(format::truncate_chars("你好世界", 2, "..."), Cow::<str>::Owned("你好...".into()));
+/// assert_eq!(format::truncate_chars("hello", 0, "…"), Cow::<str>::Owned("…".into()));
+/// ```
+#[must_use]
+pub fn truncate_chars<'a>(value: &'a str, max_chars: usize, ellipsis: &str) -> Cow<'a, str> {
+    let Some((cut_byte, _)) = value.char_indices().nth(max_chars) else {
+        return Cow::Borrowed(value);
+    };
+    let mut output = String::with_capacity(cut_byte.saturating_add(ellipsis.len()));
+    output.push_str(&value[..cut_byte]);
+    output.push_str(ellipsis);
+    Cow::Owned(output)
 }

@@ -1178,3 +1178,147 @@ fn extra_backend_edge_cases_cover_error_and_scalar_paths() {
         Err(ConfigError::Parse { format: "yaml", .. })
     ));
 }
+
+#[test]
+fn config_value_merge_deserialize_path_and_load_optional() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct DbCfg {
+        host: String,
+        port: u16,
+        pool: u32,
+    }
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct AppCfg {
+        name: String,
+        db: DbCfg,
+    }
+
+    let loader = ConfigLoader::new();
+    let mut base = loader
+        .parse_value(
+            r#"{"name":"app","db":{"host":"localhost","port":5432,"pool":8}}"#,
+            ConfigFormat::Json,
+        )
+        .unwrap();
+    let overlay = loader
+        .parse_value(r#"{"db":{"port":6432,"pool":16}}"#, ConfigFormat::Json)
+        .unwrap();
+    base.merge(overlay, 16).unwrap();
+
+    let app: AppCfg = loader.deserialize_value(&base).unwrap();
+    assert_eq!(
+        app,
+        AppCfg {
+            name: "app".to_owned(),
+            db: DbCfg {
+                host: "localhost".to_owned(),
+                port: 6432,
+                pool: 16,
+            },
+        }
+    );
+
+    let db: Option<DbCfg> = loader.deserialize_path(&base, "db").unwrap();
+    assert_eq!(db.unwrap().port, 6432);
+    assert_eq!(
+        loader.deserialize_path::<DbCfg>(&base, "missing").unwrap(),
+        None
+    );
+
+    // 深度上限校验（含原子性无脏写与校验 `self` 既有未覆盖深分支）。
+    let mut shallow = loader
+        .parse_value(r#"{"a":{"b":1},"keep":true}"#, ConfigFormat::Json)
+        .unwrap();
+    let before_err = shallow.clone();
+    let deeper = loader
+        .parse_value(r#"{"keep":false,"a":{"c":{"d":2}}}"#, ConfigFormat::Json)
+        .unwrap();
+    assert_eq!(
+        shallow.merge(deeper, 2),
+        Err(ConfigError::DepthLimitExceeded { limit: 2 })
+    );
+    assert_eq!(shallow, before_err, "深度超限时不应留下部分修改脏状态");
+
+    let mut untouched_deep = loader
+        .parse_value(r#"{"deep":{"l2":{"l3":1}},"x":1}"#, ConfigFormat::Json)
+        .unwrap();
+    let unrelated_overlay = loader
+        .parse_value(r#"{"x":2}"#, ConfigFormat::Json)
+        .unwrap();
+    assert_eq!(
+        untouched_deep.merge(unrelated_overlay, 2),
+        Err(ConfigError::DepthLimitExceeded { limit: 2 })
+    );
+    assert_eq!(
+        shallow.merge(ConfigValue::Null, 0),
+        Err(ConfigError::InvalidLimit)
+    );
+
+    // load_optional / load_value_optional：不存在返 Ok(None)，存在正常加载，非法扩展名报错。
+    let tmp_base = option_env!("CARGO_TARGET_TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let missing = tmp_base.join("axutils_config_definitely_missing_410.json");
+    assert_eq!(loader.load_value_optional(&missing).unwrap(), None);
+    assert_eq!(loader.load_optional::<AppCfg>(&missing).unwrap(), None);
+
+    let bad_ext = tmp_base.join("axutils_config_bad_ext_410.unknownext");
+    assert!(loader.load_value_optional(&bad_ext).is_err());
+
+    let existing = TempConfigFile::new("opt.json", r#"{"host":"127.0.0.1","port":3306,"pool":4}"#);
+    let loaded: Option<DbCfg> = loader.load_optional(existing.path()).unwrap();
+    assert_eq!(loaded.unwrap().port, 3306);
+    assert!(
+        loader
+            .load_value_optional(existing.path())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[cfg(feature = "async")]
+#[test]
+fn load_optional_async_works() {
+    use tokio::runtime::Builder;
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct Simple {
+        port: u16,
+    }
+
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let loader = ConfigLoader::new();
+        let tmp_base = option_env!("CARGO_TARGET_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let missing = tmp_base.join("axutils_config_missing_async_410.json");
+        assert_eq!(
+            loader.load_value_optional_async(&missing).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            loader
+                .load_optional_async::<Simple>(&missing)
+                .await
+                .unwrap(),
+            None
+        );
+
+        let existing = TempConfigFile::new("opt_async.json", r#"{"port":8080}"#);
+        assert_eq!(
+            loader
+                .load_optional_async::<Simple>(existing.path())
+                .await
+                .unwrap(),
+            Some(Simple { port: 8080 })
+        );
+        assert!(
+            loader
+                .load_value_optional_async(existing.path())
+                .await
+                .unwrap()
+                .is_some()
+        );
+    });
+}

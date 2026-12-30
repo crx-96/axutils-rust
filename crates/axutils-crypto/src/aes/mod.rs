@@ -157,6 +157,45 @@ impl AesCipher {
         result
     }
 
+    /// 使用系统随机 nonce 与附加认证数据（AAD）加密，仅支持认证加密模式（[`AesMode::Gcm`]）。
+    ///
+    /// `aad` 不写入输出容器，但在计算认证标签时参与完整性绑定（适用于绑定租户 ID、密钥版本、
+    /// 表名或协议头防跨上下文重放）。在非认证模式（[`AesMode::CbcPkcs7`]）上调用将直接返回
+    /// [`CryptoError::UnsupportedAad`]，绝不静默忽略 `aad`。
+    ///
+    /// # Errors
+    ///
+    /// 非认证模式返回 [`CryptoError::UnsupportedAad`]；其余错误语义与 [`Self::encrypt`] 一致。
+    pub fn encrypt_with_aad(
+        &self,
+        plaintext: impl AsRef<[u8]>,
+        aad: impl AsRef<[u8]>,
+    ) -> Result<Vec<u8>, CryptoError> {
+        let started = maybe_start_timer!("axutils::crypto");
+        let result = container::encrypt_with_aad(&self.prepared, plaintext.as_ref(), aad.as_ref());
+        record_operation_event!("axutils::crypto", "aes_encrypt_with_aad", &result, started);
+        result
+    }
+
+    /// 使用与加密一致的附加认证数据（AAD）解密 [`Self::encrypt_with_aad`] 生成的容器。
+    ///
+    /// 仅支持认证加密模式（[`AesMode::Gcm`]）；`aad` 不一致、标签被篡改或密文损坏统一返回
+    /// [`CryptoError::Decrypt`]。
+    ///
+    /// # Errors
+    ///
+    /// 非认证模式返回 [`CryptoError::UnsupportedAad`]；其余错误语义与 [`Self::decrypt`] 一致。
+    pub fn decrypt_with_aad(
+        &self,
+        input: impl AsRef<[u8]>,
+        aad: impl AsRef<[u8]>,
+    ) -> Result<Vec<u8>, CryptoError> {
+        let started = maybe_start_timer!("axutils::crypto");
+        let result = container::decrypt_with_aad(&self.prepared, input.as_ref(), aad.as_ref());
+        record_operation_event!("axutils::crypto", "aes_decrypt_with_aad", &result, started);
+        result
+    }
+
     /// 使用调用方显式提供的 IV/nonce 加密，仅返回不含 IV/nonce 前缀的密文主体。
     ///
     /// GCM 模式下调用方必须确保同一密钥下 `iv`/nonce 永不复用。

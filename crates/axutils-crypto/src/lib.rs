@@ -82,11 +82,17 @@ pub use sha256::{Sha256Hasher, sha256_bytes, sha256_hex};
 
 #[cfg(feature = "hmac")]
 #[cfg_attr(docsrs, doc(cfg(feature = "hmac")))]
-pub use hmac::{HmacSha256, HmacSha256Key, hmac_sha256, verify_hmac_sha256};
+pub use hmac::{
+    HmacSha256, HmacSha256Key, hmac_sha256, hmac_sha256_hex, verify_hmac_sha256,
+    verify_hmac_sha256_hex,
+};
 
 #[cfg(feature = "secure-random")]
 #[cfg_attr(docsrs, doc(cfg(feature = "secure-random")))]
-pub use random::{secure_random_bytes, secure_random_digits, secure_random_hex};
+pub use random::{
+    secure_random_alphanumeric, secure_random_bytes, secure_random_bytes_into,
+    secure_random_digits, secure_random_hex, secure_random_secret_bytes,
+};
 
 /// 以恒定时间比较两个字节切片是否完全相等，防止通过短路比较暴露时序侧信道。
 ///

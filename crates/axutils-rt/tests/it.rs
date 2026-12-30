@@ -440,3 +440,79 @@ fn task_group_reentrant_drop_on_shutdown_runtime_does_not_deadlock() {
         worker.join().unwrap();
     }
 }
+
+#[test]
+fn task_guard_join_cancel_into_inner_and_bounded_broadcast_work() {
+    use axutils_rt::{bounded_broadcast, join, spawn, spawn_with_guard};
+
+    // bounded_broadcast 边界校验。
+    assert_eq!(
+        bounded_broadcast::<u32>(0).unwrap_err(),
+        RtError::InvalidConfig {
+            field: "channel_capacity"
+        }
+    );
+    assert_eq!(
+        bounded_broadcast::<u32>(1_000_001).unwrap_err(),
+        RtError::InvalidConfig {
+            field: "channel_capacity"
+        }
+    );
+    let tx = bounded_broadcast::<u32>(4).unwrap();
+    let mut rx1 = tx.subscribe();
+    let mut rx2 = tx.subscribe();
+    tx.send(7).unwrap();
+    assert_eq!(rx1.try_recv().unwrap(), 7);
+    assert_eq!(rx2.try_recv().unwrap(), 7);
+
+    let rt = build_runtime(&RtConfig::new().with_flavor(RuntimeFlavor::CurrentThread)).unwrap();
+    rt.block_on(async {
+        let g1 = spawn_with_guard(async { 42u32 }).unwrap();
+        assert_eq!(g1.join().await.unwrap(), 42);
+
+        let g2 = spawn_with_guard(async { std::future::pending::<u32>().await }).unwrap();
+        assert_eq!(g2.cancel_and_wait().await.unwrap(), None);
+
+        let g3 = spawn_with_guard(async { 99u32 }).unwrap();
+        let raw = g3.into_inner();
+        assert_eq!(join(raw).await.unwrap(), 99);
+
+        let panicking = spawn(async { panic!("boom") }).unwrap();
+        assert!(matches!(
+            join(panicking).await,
+            Err(RtError::Join { panic: true, .. })
+        ));
+    });
+}
+
+#[cfg(feature = "task-group")]
+#[test]
+fn task_group_drain_and_spawn_on_work() {
+    use axutils_rt::TaskGroup;
+    use tokio::time::sleep;
+
+    let rt = build_runtime(&RtConfig::new().with_flavor(RuntimeFlavor::CurrentThread)).unwrap();
+    let handle = rt.handle().clone();
+    let group = TaskGroup::new();
+
+    // 非 runtime 线程通过 spawn_on 提交任务。
+    let task_handle = group
+        .spawn_on(&handle, async {
+            sleep(Duration::from_millis(15)).await;
+            77u32
+        })
+        .unwrap();
+
+    rt.block_on(async {
+        // drain 只关闭入口、不触发 cancel，等待任务自然完成。
+        let token = group.cancellation_token();
+        group.drain(Duration::from_secs(2)).await.unwrap();
+        assert!(group.is_closed());
+        assert!(!token.is_cancelled());
+        assert_eq!(task_handle.await.unwrap(), 77);
+        assert_eq!(
+            group.spawn_on(&handle, async {}).unwrap_err(),
+            RtError::TaskGroupClosed
+        );
+    });
+}

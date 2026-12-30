@@ -6,7 +6,7 @@ use std::{any::Any as PanicPayload, time::Duration};
 use axum::extract::MatchedPath;
 use axum::{
     extract::Request,
-    http::{HeaderName, StatusCode},
+    http::{HeaderName, Request as HttpRequest, StatusCode},
     middleware::{Next, from_fn},
     response::{IntoResponse, Response},
 };
@@ -15,7 +15,7 @@ use axutils_core::telemetry::{elapsed_ms, maybe_start_timer};
 use tower_http::{
     catch_panic::CatchPanicLayer,
     limit::RequestBodyLimitLayer,
-    request_id::{MakeRequestId, MakeRequestUuid},
+    request_id::{MakeRequestId, MakeRequestUuid, RequestId},
     timeout::TimeoutLayer,
 };
 #[cfg(feature = "tracing")]
@@ -139,6 +139,18 @@ fn panic_response(_: Box<dyn PanicPayload + Send>) -> Response {
         "service panicked"
     );
     (StatusCode::INTERNAL_SERVER_ERROR, "Service panicked").into_response()
+}
+
+/// 从请求扩展中读取由 [`AxumServerBuilder::with_request_id`] 注入的当前请求关联 ID。
+///
+/// 使业务 handler 与错误转换层无需直接引入 `tower-http` 即可安全获取当前请求 ID；
+/// 若未挂载 RequestId 层或头值非合法 ASCII/UTF-8，则返回 `None`。
+#[must_use]
+pub fn request_id<B>(request: &HttpRequest<B>) -> Option<&str> {
+    request
+        .extensions()
+        .get::<RequestId>()
+        .and_then(|id| id.header_value().to_str().ok())
 }
 
 /// 生成内部 UUID 请求 ID，移除所有入站伪造值并在响应返回时强制写入同一值；

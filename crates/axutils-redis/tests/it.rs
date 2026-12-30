@@ -241,6 +241,22 @@ mod mock_helpers {
                         None => b"$-1\r\n".to_vec(),
                     }
                 }
+                "HMGET" => {
+                    let fields = &args[2..];
+                    let mut out = format!("*{}\r\n", fields.len()).into_bytes();
+                    for field in fields {
+                        let found = self
+                            .hashes
+                            .get(&args[1])
+                            .and_then(|list| list.iter().find(|(f, _)| f == field))
+                            .map(|(_, v)| v.as_slice());
+                        match found {
+                            Some(v) => out.extend_from_slice(&encode_bulk(v)),
+                            None => out.extend_from_slice(b"$-1\r\n"),
+                        }
+                    }
+                    out
+                }
                 "HGETALL" => {
                     let list = self.hashes.get(&args[1]).cloned().unwrap_or_default();
                     let mut out = format!("*{}\r\n", list.len() * 2).into_bytes();
@@ -2135,4 +2151,99 @@ mod invalidation_observer_tests {
         );
         assert!(recorded.contains(&RedisInvalidationEvent::RetryExhausted { count: 1 }));
     }
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn v410_sync_hmget_and_transaction_counter_pexpire() {
+    use axutils_redis::RedisClient;
+
+    let (server, _state) = mock_helpers::start_stateful_server();
+    let client = RedisClient::new(
+        RedisConfig::single(server.url())
+            .unwrap()
+            .with_max_batch_items(2)
+            .unwrap(),
+    )
+    .unwrap();
+
+    client
+        .hset_many("h:v410", [("f1", 10_u32), ("f2", 20_u32)])
+        .unwrap();
+    assert_eq!(
+        client
+            .hmget::<_, _, _, u32>("h:v410", ["f2", "missing"])
+            .unwrap(),
+        vec![Some(20), None]
+    );
+    assert_eq!(
+        client
+            .hmget::<_, _, &str, u32>("h:v410", std::iter::empty())
+            .unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        client.hmget::<_, _, _, u32>("h:v410", ["a", "b", "c"]),
+        Err(RedisError::ValueTooLarge { limit: 2 })
+    );
+    assert_eq!(
+        client
+            .hmget_bytes("h:v410", std::iter::empty::<&str>())
+            .unwrap(),
+        Vec::new()
+    );
+    client
+        .hset_many_bytes("h:raw410", [("x", b"1".as_slice()), ("y", b"2".as_slice())])
+        .unwrap();
+    assert_eq!(
+        client.hmget_bytes("h:raw410", ["x", "z"]).unwrap(),
+        vec![Some(b"1".to_vec()), None]
+    );
+
+    client
+        .transaction(|tx| {
+            tx.incr_by("tx:cnt", 5)?;
+            tx.decr_by("tx:cnt", 2)?;
+            tx.pexpire("tx:cnt", Duration::from_millis(1500))
+        })
+        .unwrap();
+    assert_eq!(client.incr_by("tx:cnt", 0).unwrap(), 3);
+    assert_eq!(client.pttl("tx:cnt").unwrap(), 1500);
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn v410_async_hmget_and_transaction_counter_pexpire() {
+    use axutils_redis::AsyncRedisClient;
+
+    let (server, _state) = mock_helpers::start_stateful_server();
+    let client = AsyncRedisClient::new(RedisConfig::single(server.url()).unwrap()).unwrap();
+
+    client
+        .hset_many("h:async410", [("k1", "v1"), ("k2", "v2")])
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .hmget::<_, _, _, String>("h:async410", ["k1", "none", "k2"])
+            .await
+            .unwrap(),
+        vec![Some("v1".to_owned()), None, Some("v2".to_owned())]
+    );
+    client.hset_bytes("h:raw_a", "a", b"bytes").await.unwrap();
+    assert_eq!(
+        client.hmget_bytes("h:raw_a", ["a", "b"]).await.unwrap(),
+        vec![Some(b"bytes".to_vec()), None]
+    );
+
+    client
+        .transaction(|tx| {
+            tx.incr_by("tx:acnt", 10)?;
+            tx.decr_by("tx:acnt", 4)?;
+            tx.pexpire("tx:acnt", Duration::from_millis(2500))
+        })
+        .await
+        .unwrap();
+    assert_eq!(client.incr_by("tx:acnt", 0).await.unwrap(), 6);
+    assert_eq!(client.pttl("tx:acnt").await.unwrap(), 2500);
 }

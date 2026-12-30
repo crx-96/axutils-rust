@@ -1,10 +1,11 @@
 //! 有界任务登记、取消、`runtime::Id` 探测缓存与优雅停机等待。
 
-#[cfg(panic = "unwind")]
-use std::panic::catch_unwind;
+mod runtime_probe;
+
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::HashMap,
     future::Future,
+    mem,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -13,22 +14,18 @@ use std::{
 };
 
 use axutils_rt::{try_current_handle, with_timeout};
-#[cfg(panic = "unwind")]
-use tokio::time;
 use tokio::{
-    runtime::{Handle, Id, Runtime},
+    runtime::{Handle, Runtime},
     sync::Notify,
     task::AbortHandle,
 };
 
+use self::runtime_probe::{RuntimeTimeCache, TimeRegistration, probe_time_driver};
 use crate::{
     config::{SchedulerConfig, TaskSchedule},
     error::SchedulerError,
     schedule,
 };
-
-/// 缓存探测成功的外部 Tokio `runtime::Id` 数量上限，防止短期 runtime 持续创建导致内存增长。
-const MAX_CACHED_PROBED_RUNTIMES: usize = 16;
 
 /// 每个调度器实例领取唯一非零标识，耗尽后 `0` 表示不可再分配。
 static NEXT_SCHEDULER_ID: AtomicU64 = AtomicU64::new(1);
@@ -87,10 +84,8 @@ struct State {
     next_task_id: u64,
     /// `None` 为锁外 spawn 期间的占位，`Some` 为已发布取消句柄。
     tasks: HashMap<TaskId, Option<AbortHandle>>,
-    /// 仍由 `with_time_runtime` 借用作用域持有的 runtime 集合。
-    timed_runtimes: HashSet<Id>,
-    /// 已通过 `probe_time_driver` 确认启用了 time driver 的外部 runtime 有界 FIFO 缓存。
-    probed_runtimes: VecDeque<Id>,
+    /// 显式启用或已探测具备 time driver 的 runtime 缓存。
+    runtime_times: RuntimeTimeCache,
 }
 
 impl Shared {
@@ -106,8 +101,7 @@ impl Shared {
                 max_tasks: config.max_tasks(),
                 next_task_id: 1,
                 tasks: HashMap::new(),
-                timed_runtimes: HashSet::new(),
-                probed_runtimes: VecDeque::new(),
+                runtime_times: RuntimeTimeCache::new(),
             }),
         }
     }
@@ -125,7 +119,38 @@ impl Shared {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(SchedulerError::Shutdown);
         }
-        let schedule = schedule::validate(schedule)?;
+        let validated = schedule::validate(schedule)?;
+        self.register_validated(validated, callback)
+    }
+
+    /// 注册带独立首次延迟的固定周期任务。
+    pub(crate) fn register_interval_with_initial_delay<F, Fut>(
+        self: &Arc<Self>,
+        initial_delay: Duration,
+        period: Duration,
+        callback: F,
+    ) -> Result<TaskId, SchedulerError>
+    where
+        F: Fn() -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if self.shutdown.load(Ordering::Acquire) {
+            return Err(SchedulerError::Shutdown);
+        }
+        let validated = schedule::validate_interval_with_initial_delay(initial_delay, period)?;
+        self.register_validated(validated, callback)
+    }
+
+    /// 在已通过调度参数校验的前提下检查 runtime、预留容量并在锁外 spawn 任务。
+    fn register_validated<F, Fut>(
+        self: &Arc<Self>,
+        validated: schedule::ValidatedSchedule,
+        callback: F,
+    ) -> Result<TaskId, SchedulerError>
+    where
+        F: Fn() -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
         let handle = try_current_handle().map_err(|_| SchedulerError::RuntimeRequired)?;
         let task_id = self.reserve_on_runtime(&handle)?;
 
@@ -137,11 +162,26 @@ impl Shared {
 
         let task = handle.spawn(async move {
             let _cleanup = cleanup;
-            schedule::run(schedule, callback).await;
+            schedule::run(validated, callback).await;
         });
         self.publish(task_id, task.abort_handle());
         drop(task);
         Ok(task_id)
+    }
+
+    /// 返回当前尚未完成清理的活动任务数快照。
+    pub(crate) fn active_task_count(&self) -> usize {
+        self.active_tasks.load(Ordering::Acquire)
+    }
+
+    /// 返回调度器是否已进入永久关闭状态。
+    pub(crate) fn is_shutdown(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire)
+    }
+
+    /// 判断给定 `task_id` 是否仍在当前调度器的活动登记表中。
+    pub(crate) fn is_active(&self, task_id: TaskId) -> bool {
+        self.lock().tasks.contains_key(&task_id)
     }
 
     /// 仅在单元测试验证锁外抢占或并发状态迁移时使用。
@@ -204,7 +244,7 @@ impl Shared {
             let mut state = self.lock();
             state.shutdown = true;
             self.shutdown.store(true, Ordering::Release);
-            std::mem::take(&mut state.tasks)
+            mem::take(&mut state.tasks)
         };
         for abort in tasks.into_values().flatten() {
             abort.abort();
@@ -241,15 +281,8 @@ impl Shared {
         run: impl FnOnce(&Runtime) -> T,
     ) -> T {
         let id = runtime.handle().id();
-        let inserted = {
-            let mut state = self.lock();
-            state.timed_runtimes.insert(id)
-        };
-        let _registration = TimeRegistration {
-            shared: self,
-            id,
-            inserted,
-        };
+        let inserted = self.lock().runtime_times.insert_timed(id);
+        let _registration = TimeRegistration::new(self, id, inserted);
         run(runtime)
     }
 
@@ -261,9 +294,7 @@ impl Shared {
             if state.shutdown {
                 return Err(SchedulerError::Shutdown);
             }
-            if state.timed_runtimes.contains(&runtime_id)
-                || state.probed_runtimes.contains(&runtime_id)
-            {
+            if state.runtime_times.is_known(&runtime_id) {
                 return self.reserve_locked(&mut state);
             }
         }
@@ -277,12 +308,7 @@ impl Shared {
         if state.shutdown {
             return Err(SchedulerError::Shutdown);
         }
-        if !state.probed_runtimes.contains(&runtime_id) {
-            if state.probed_runtimes.len() >= MAX_CACHED_PROBED_RUNTIMES {
-                state.probed_runtimes.pop_front();
-            }
-            state.probed_runtimes.push_back(runtime_id);
-        }
+        state.runtime_times.cache_probed(runtime_id);
         self.reserve_locked(&mut state)
     }
 
@@ -313,41 +339,9 @@ impl Drop for TaskCleanup {
     }
 }
 
-/// 探测当前外部 Tokio runtime 是否启用了 time driver。
-fn probe_time_driver() -> bool {
-    #[cfg(panic = "unwind")]
-    {
-        catch_unwind(|| time::sleep(Duration::ZERO)).is_ok()
-    }
-    #[cfg(not(panic = "unwind"))]
-    {
-        false
-    }
-}
-
-/// 显式 `with_time_runtime` 作用域守卫，保证离开作用域时先移除 `Id` 登记再释放 runtime。
-struct TimeRegistration<'a> {
-    /// 目标共享状态。
-    shared: &'a Shared,
-    /// 当前作用域借用的 runtime 标识。
-    id: Id,
-    /// 是否由本次进入新增（防嵌套重入提前删除）。
-    inserted: bool,
-}
-
-impl Drop for TimeRegistration<'_> {
-    /// 退出作用域时撤销本次登记。
-    fn drop(&mut self) {
-        if self.inserted {
-            let mut state = self.shared.lock();
-            state.timed_runtimes.remove(&self.id);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{future, sync::mpsc, thread, time::Duration};
 
     use tokio::runtime::Builder as RuntimeBuilder;
 
@@ -382,7 +376,7 @@ mod tests {
                 }
             }
             let runtime = RuntimeBuilder::new_current_thread().build().unwrap();
-            let task = runtime.spawn(std::future::pending::<()>());
+            let task = runtime.spawn(future::pending::<()>());
             shared.publish(task_id, task.abort_handle());
             assert!(shared.lock().tasks.is_empty());
             assert!(runtime.block_on(task).unwrap_err().is_cancelled());
@@ -401,8 +395,8 @@ mod tests {
             }
         }
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
             let shared = Arc::new(Shared::new(SchedulerConfig::new(1).unwrap()));
             let id = shared.reserve().unwrap();
             let runtime = RuntimeBuilder::new_current_thread().build().unwrap();
@@ -416,7 +410,7 @@ mod tests {
             let task = handle.spawn(async move {
                 let _reenter = reenter;
                 let _cleanup = cleanup;
-                std::future::pending::<()>().await;
+                future::pending::<()>().await;
             });
             shared.publish(id, task.abort_handle());
             assert!(shared.lock().tasks.is_empty());

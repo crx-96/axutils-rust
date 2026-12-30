@@ -125,6 +125,148 @@ pub fn is_valid_iso_date(value: &str) -> bool {
     day <= days_in_month(year, month)
 }
 
+/// 零第三方依赖严格解析 RFC 3339 日期时间字符串为 Unix 秒时间戳（舍弃 `[0, 1)` 秒内非负亚秒
+/// 偏移，对纪元前负时间戳即向负无穷向下取整 `floor`，与 [`format_unix_seconds`] 欧几里得语义一致）。
+///
+/// 接受格式 `YYYY-MM-DD(T|t)HH:MM:SS(.f{1,9})?(Z|z|±HH:MM)`，拒绝前后空白、非公历合法日期、
+/// 闰秒（`60`）以及缺失时区偏移的本地时间字符串。
+///
+/// # Errors
+///
+/// 输入不符合 RFC 3339 格式或公历日期非法时返回 [`TimeError::InvalidRfc3339`]。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_time::parse_rfc3339_unix_seconds;
+///
+/// assert_eq!(parse_rfc3339_unix_seconds("1970-01-01T00:00:00Z").unwrap(), 0);
+/// assert_eq!(parse_rfc3339_unix_seconds("1970-01-01T08:00:00+08:00").unwrap(), 0);
+/// assert_eq!(parse_rfc3339_unix_seconds("1969-12-31T23:59:59Z").unwrap(), -1);
+/// assert!(parse_rfc3339_unix_seconds("2023-02-29T00:00:00Z").is_err());
+/// ```
+pub fn parse_rfc3339_unix_seconds(input: &str) -> Result<i64, TimeError> {
+    let (secs, _sub_millis) = parse_rfc3339_parts(input)?;
+    i64::try_from(secs).map_err(|_| TimeError::TimestampOutOfRange)
+}
+
+/// 零第三方依赖严格解析 RFC 3339 日期时间字符串为 Unix 毫秒时间戳。
+///
+/// 若包含小数秒（1–9 位数字），取前 3 位毫秒精度并舍弃更细微秒/纳秒位；与
+/// [`format_unix_millis`] 在纪元前后（含负时间戳）均可精确往返。
+///
+/// # Errors
+///
+/// 输入不符合 RFC 3339 格式或公历日期非法时返回 [`TimeError::InvalidRfc3339`]；
+/// 换算为 `i64` 毫秒溢出时返回 [`TimeError::TimestampOutOfRange`]。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_time::parse_rfc3339_unix_millis;
+///
+/// assert_eq!(parse_rfc3339_unix_millis("1970-01-01T00:00:00.25Z").unwrap(), 250);
+/// assert_eq!(parse_rfc3339_unix_millis("1969-12-31T23:59:59.999Z").unwrap(), -1);
+/// ```
+pub fn parse_rfc3339_unix_millis(input: &str) -> Result<i64, TimeError> {
+    let (secs, sub_millis) = parse_rfc3339_parts(input)?;
+    let millis = secs
+        .checked_mul(1_000)
+        .and_then(|base| base.checked_add(i128::from(sub_millis)))
+        .ok_or(TimeError::TimestampOutOfRange)?;
+    i64::try_from(millis).map_err(|_| TimeError::TimestampOutOfRange)
+}
+
+/// 解析 RFC 3339 字节流并返回 `(unix_seconds, subsec_millis)`；`subsec_millis` 恒在 `0..1000`。
+fn parse_rfc3339_parts(input: &str) -> Result<(i128, u32), TimeError> {
+    let bytes = input.as_bytes();
+    // 最小合法 RFC 3339 串形如 "1970-01-01T00:00:00Z"（20 字节）。
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return Err(TimeError::InvalidRfc3339);
+    }
+
+    let year = parse_ascii_digits(&bytes[0..4]).ok_or(TimeError::InvalidRfc3339)?;
+    let month = parse_ascii_digits(&bytes[5..7]).ok_or(TimeError::InvalidRfc3339)?;
+    let day = parse_ascii_digits(&bytes[8..10]).ok_or(TimeError::InvalidRfc3339)?;
+    let hour = parse_ascii_digits(&bytes[11..13]).ok_or(TimeError::InvalidRfc3339)?;
+    let minute = parse_ascii_digits(&bytes[14..16]).ok_or(TimeError::InvalidRfc3339)?;
+    let second = parse_ascii_digits(&bytes[17..19]).ok_or(TimeError::InvalidRfc3339)?;
+
+    if !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return Err(TimeError::InvalidRfc3339);
+    }
+
+    let mut pos = 19;
+    let mut sub_millis = 0u32;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let frac_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            let idx = pos - frac_start;
+            if idx >= 9 {
+                return Err(TimeError::InvalidRfc3339);
+            }
+            if idx < 3 {
+                let weight = match idx {
+                    0 => 100,
+                    1 => 10,
+                    _ => 1,
+                };
+                sub_millis += u32::from(bytes[pos] - b'0') * weight;
+            }
+            pos += 1;
+        }
+        if pos == frac_start {
+            return Err(TimeError::InvalidRfc3339);
+        }
+    }
+
+    let tz = &bytes[pos..];
+    let offset_seconds: i128 = match tz {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
+            let off_h = parse_ascii_digits(&[*h1, *h2]).ok_or(TimeError::InvalidRfc3339)?;
+            let off_m = parse_ascii_digits(&[*m1, *m2]).ok_or(TimeError::InvalidRfc3339)?;
+            if off_h > 23 || off_m > 59 {
+                return Err(TimeError::InvalidRfc3339);
+            }
+            let total = i128::from(off_h) * 3_600 + i128::from(off_m) * 60;
+            if *sign == b'-' { -total } else { total }
+        }
+        _ => return Err(TimeError::InvalidRfc3339),
+    };
+
+    let days = days_from_civil(year, month, day);
+    let local_seconds = days * SECONDS_PER_DAY
+        + i128::from(hour) * 3_600
+        + i128::from(minute) * 60
+        + i128::from(second);
+    Ok((local_seconds - offset_seconds, sub_millis))
+}
+
+/// Howard Hinnant 纯整数 `days_from_civil` 算法：将公历 `(y, m, d)` 转为自 1970-01-01 起的天数。
+const fn days_from_civil(year: u32, month: u32, day: u32) -> i128 {
+    let y = (year as i128) - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = month as i128;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as i128) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 /// 将拆解后的 Unix 秒与秒内纳秒偏移换算为公历日期时间并通过模板渲染。
 fn format_unix_parts(
     unix_seconds: i128,

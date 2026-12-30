@@ -3,46 +3,33 @@
 //! 本模块仅在启用 `sync` feature 时编译，不依赖 `reqwest`；当同时启用 `async` feature 时，
 //! 仍会拦截在 Tokio 运行时线程内的误用阻塞调用并返回 [`HttpError::BlockingInAsyncRuntime`]。
 
+mod builder;
+mod transport;
+
 use std::{
     fmt,
-    io::{Error, ErrorKind, Read},
     sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
-use bytes::Bytes;
-#[cfg(feature = "json")]
-use serde::Serialize;
 #[cfg(feature = "async")]
 use tokio::runtime::Handle;
-use ureq::{
-    Agent as SyncAgent, Body as SyncBody, Error as SyncError, RequestExt,
-    http::{
-        HeaderName as SyncHeaderName, HeaderValue as SyncHeaderValue, Method as SyncMethod,
-        Request as SyncRequest, Response as SyncResponse,
-    },
-    tls::{
-        Certificate as UreqCertificate, RootCerts as UreqRootCerts, TlsConfig as UreqTlsConfig,
-        TlsProvider as UreqTlsProvider,
-    },
-};
+use ureq::{Agent as SyncAgent, Body as SyncBody, http::Response as SyncResponse};
 
 use crate::{
     coalesce::{DispatchRole, FlightOutcome, ShardedCoalesceState, SyncFlight, SyncLeaderGuard},
     config::HttpConfig,
-    deduplication::DeduplicationPolicy,
     error::{HttpError, HttpTransportErrorKind},
-    headers::HttpHeaders,
     method::HttpMethod,
-    options::HttpRequestOptions,
     planner::{AttemptAndCoalescePlanner, FollowerCancelDecision, RetryDecision},
-    prepared::{self, AttemptError, HopRequest, PreparedRequest},
-    request::{HttpRequest, RequestDraft},
+    prepared::{self, AttemptError, PreparedRequest},
+    request::HttpRequest,
     response::HttpResponse,
-    retry::RetryPolicy,
     telemetry,
 };
+
+pub use builder::SyncRequestBuilder;
 
 /// [`HttpClient`] 内部通过 `Arc` 共享的不可变客户端状态。
 struct SyncClientInner {
@@ -81,35 +68,7 @@ impl HttpClient {
     ///
     /// 自定义根 CA PEM 无法被 `rustls`/`ureq` 解析时返回 [`HttpError::ClientBuild`]。
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
-        let mut builder = SyncAgent::config_builder()
-            .http_status_as_error(false)
-            .proxy(None)
-            .max_redirects(0)
-            .allow_non_standard_methods(true)
-            .max_idle_connections_per_host(config.max_idle_connections_per_host())
-            .max_idle_connections(config.max_idle_connections_per_host().saturating_mul(4))
-            .max_idle_age(config.idle_connection_timeout())
-            .timeout_global(Some(config.request_timeout()))
-            .timeout_connect(Some(config.connect_timeout()))
-            .accept_encoding("")
-            .user_agent("");
-
-        if !config.custom_root_cas().is_empty() {
-            let mut certs = Vec::with_capacity(config.custom_root_cas().len());
-            for pem in config.custom_root_cas() {
-                let cert = UreqCertificate::from_pem(pem).map_err(|_| HttpError::ClientBuild)?;
-                certs.push(cert);
-            }
-            let roots = UreqRootCerts::new_with_certs(&certs);
-            builder = builder.tls_config(
-                UreqTlsConfig::builder()
-                    .provider(UreqTlsProvider::Rustls)
-                    .root_certs(roots)
-                    .build(),
-            );
-        }
-
-        let agent = builder.build().new_agent();
+        let agent = transport::build_sync_agent(&config)?;
         Ok(Self {
             inner: Arc::new(SyncClientInner {
                 config,
@@ -128,10 +87,7 @@ impl HttpClient {
     /// 开始构造一条指定方法与目标 URL 的同步链式请求。
     #[must_use]
     pub fn request(&self, method: HttpMethod, url: impl AsRef<str>) -> SyncRequestBuilder<'_> {
-        SyncRequestBuilder {
-            client: self,
-            draft: RequestDraft::new(method, url.as_ref()),
-        }
+        SyncRequestBuilder::new(self, method, url.as_ref())
     }
 
     /// 开始构造一条同步 `GET` 链式请求。
@@ -299,7 +255,7 @@ impl HttpClient {
             }
 
             // 读取有界响应体；本地限额失败直接返回，正文传输中断按策略决定是否重试。
-            match read_sync_response(
+            match transport::read_sync_response(
                 response,
                 self.inner.config.max_response_body_bytes(),
                 attempts,
@@ -326,7 +282,12 @@ impl HttpClient {
         let mut hop_remaining = initial_remaining;
 
         loop {
-            let response = self.run_sync_attempt(&current_hop, hop_remaining)?;
+            let response = transport::run_sync_attempt(
+                &self.inner.agent,
+                &self.inner.config,
+                &current_hop,
+                hop_remaining,
+            )?;
             let status = response.status().as_u16();
             let location = response
                 .headers()
@@ -399,35 +360,6 @@ impl HttpClient {
         telemetry::record_retry("sync", retry_number, attempts, delay, "scheduled");
         Ok(())
     }
-
-    /// 发起单次 `ureq` 网络请求，单次超时严格受限于总预算剩余值。
-    fn run_sync_attempt(
-        &self,
-        hop: &HopRequest,
-        remaining: Duration,
-    ) -> Result<SyncResponse<SyncBody>, AttemptError> {
-        let connect_timeout = remaining.min(self.inner.config.connect_timeout());
-        if let Some(body) = &hop.body {
-            let request =
-                build_ureq_request(&hop.method, hop.url.as_str(), &hop.headers, body.as_ref())?;
-            request
-                .with_agent(&self.inner.agent)
-                .configure()
-                .timeout_global(Some(remaining))
-                .timeout_connect(Some(connect_timeout))
-                .run()
-                .map_err(|error| AttemptError::Transport(map_ureq_error(&error)))
-        } else {
-            let request = build_ureq_request(&hop.method, hop.url.as_str(), &hop.headers, ())?;
-            request
-                .with_agent(&self.inner.agent)
-                .configure()
-                .timeout_global(Some(remaining))
-                .timeout_connect(Some(connect_timeout))
-                .run()
-                .map_err(|error| AttemptError::Transport(map_ureq_error(&error)))
-        }
-    }
 }
 
 impl fmt::Debug for HttpClient {
@@ -437,273 +369,5 @@ impl fmt::Debug for HttpClient {
             .debug_struct("HttpClient")
             .field("config", &self.inner.config)
             .finish()
-    }
-}
-
-/// 同步 [`HttpClient`] 专用的链式请求构造器。
-///
-/// 所有配置方法均支持无缝链式调用，并在最终 [`Self::send`] 或 [`Self::build`] 时返回首个错误。
-#[derive(Debug)]
-pub struct SyncRequestBuilder<'a> {
-    /// 借用的同步客户端实例。
-    client: &'a HttpClient,
-    /// 共享链式请求草稿。
-    draft: RequestDraft,
-}
-
-impl SyncRequestBuilder<'_> {
-    /// 设置单条请求头（替换同名旧项）。
-    #[must_use]
-    pub fn header(mut self, name: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Self {
-        self.draft.header(name, value);
-        self
-    }
-
-    /// 追加单条请求头（非敏感头保留重复顺序）。
-    #[must_use]
-    pub fn append_header(mut self, name: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Self {
-        self.draft.append_header(name, value);
-        self
-    }
-
-    /// 批量追加请求头集合。
-    #[must_use]
-    pub fn headers(mut self, headers: HttpHeaders) -> Self {
-        self.draft.headers(headers);
-        self
-    }
-
-    /// 设置零拷贝原始请求体（支持 `Bytes`、`Vec<u8>`、`&'static [u8]`、`String` 等）。
-    #[must_use]
-    pub fn body(mut self, body: impl Into<Bytes>) -> Self {
-        self.draft.body(body);
-        self
-    }
-
-    /// 序列化并追加 URL 查询参数（需要启用 `json` feature）。
-    #[cfg(feature = "json")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "json")))]
-    #[must_use]
-    pub fn query<Q: Serialize + ?Sized>(mut self, query: &Q) -> Self {
-        self.draft.query(query);
-        self
-    }
-
-    /// 序列化 JSON 请求体并在缺失时补充 `Content-Type: application/json`（需要启用 `json` feature）。
-    #[cfg(feature = "json")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "json")))]
-    #[must_use]
-    pub fn json<B: Serialize + ?Sized>(mut self, body: &B) -> Self {
-        self.draft.json(body);
-        self
-    }
-
-    /// 序列化 URL 编码表单并在缺失时补充 `Content-Type: application/x-www-form-urlencoded`（需要启用 `json` feature）。
-    #[cfg(feature = "json")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "json")))]
-    #[must_use]
-    pub fn form<F: Serialize + ?Sized>(mut self, form: &F) -> Self {
-        self.draft.form(form);
-        self
-    }
-
-    /// 覆盖本次请求总时间预算。
-    #[must_use]
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.draft.timeout(timeout);
-        self
-    }
-
-    /// 覆盖本次请求重试策略。
-    #[must_use]
-    pub fn retry_policy(mut self, policy: RetryPolicy) -> Self {
-        self.draft.retry_policy(policy);
-        self
-    }
-
-    /// 覆盖本次请求合并与完成缓存策略。
-    #[must_use]
-    pub fn deduplication_policy(mut self, policy: DeduplicationPolicy) -> Self {
-        self.draft.deduplication_policy(policy);
-        self
-    }
-
-    /// 批量应用 [`HttpRequestOptions`]。
-    #[must_use]
-    pub fn options(mut self, options: HttpRequestOptions) -> Self {
-        self.draft.options(options);
-        self
-    }
-
-    /// 仅构造并返回 [`HttpRequest`]，不立即发送。
-    ///
-    /// # Errors
-    ///
-    /// 链式配置中出现任意校验或序列化失败时返回首个 [`HttpError`]。
-    pub fn build(self) -> Result<HttpRequest, HttpError> {
-        self.draft.build()
-    }
-
-    /// 构造并同步发送请求。
-    ///
-    /// # Errors
-    ///
-    /// 请求校验、序列化、网络传输或预算超限时返回脱敏 [`HttpError`]。
-    pub fn send(self) -> Result<HttpResponse, HttpError> {
-        match self.draft.build() {
-            Ok(request) => self.client.execute(request),
-            Err(error) => {
-                let result = Err(error);
-                telemetry::record_completion("sync", &result, None);
-                result
-            }
-        }
-    }
-}
-
-/// 将内部跳步请求转换为 `ureq::http::Request`，所有底层解析错误均脱敏收敛。
-fn build_ureq_request<S: ureq::AsSendBody>(
-    method: &HttpMethod,
-    url: &str,
-    headers: &HttpHeaders,
-    body: S,
-) -> Result<SyncRequest<S>, AttemptError> {
-    let method = SyncMethod::from_bytes(method.as_str().as_bytes())
-        .map_err(|_| AttemptError::Local(HttpError::InvalidRequest { field: "method" }))?;
-    let mut builder = SyncRequest::builder().method(method).uri(url);
-    for entry in headers.entries() {
-        let name = SyncHeaderName::from_bytes(entry.name.as_bytes())
-            .map_err(|_| AttemptError::Local(HttpError::InvalidHeaderName))?;
-        let value = SyncHeaderValue::from_bytes(&entry.value)
-            .map_err(|_| AttemptError::Local(HttpError::InvalidHeaderValue))?;
-        builder = builder.header(name, value);
-    }
-    builder
-        .body(body)
-        .map_err(|_| AttemptError::Local(HttpError::InvalidRequest { field: "request" }))
-}
-
-/// 读取受 Header 与响应体预算严格限制的同步响应，并以 [`Bytes`] 封装返回。
-fn read_sync_response(
-    response: SyncResponse<SyncBody>,
-    limit: usize,
-    attempts: u32,
-) -> Result<HttpResponse, AttemptError> {
-    let status = response.status().as_u16();
-    let mut headers = HttpHeaders::new();
-    for (name, value) in response.headers() {
-        headers
-            .append_internal(name.as_str(), value.as_bytes())
-            .map_err(AttemptError::Local)?;
-    }
-    let content_length = response.body().content_length();
-    if content_length.is_some_and(|length| length > limit as u64) {
-        return Err(AttemptError::Local(HttpError::ResponseTooLarge { limit }));
-    }
-
-    let mut reader = response
-        .into_body()
-        .into_reader()
-        .take(limit.saturating_add(1) as u64);
-    const MAX_INITIAL_BODY_PREALLOC: usize = 1024 * 1024;
-    let initial_capacity = content_length
-        .and_then(|length| usize::try_from(length).ok())
-        .map_or_else(
-            || limit.min(8192),
-            |length| length.min(limit).min(MAX_INITIAL_BODY_PREALLOC),
-        );
-    let mut body = Vec::with_capacity(initial_capacity);
-    let mut buffer = [0u8; 8192];
-    loop {
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|error| AttemptError::Transport(map_sync_body_error(&error)))?;
-        if read == 0 {
-            break;
-        }
-        if read > limit.saturating_sub(body.len()) {
-            return Err(AttemptError::Local(HttpError::ResponseTooLarge { limit }));
-        }
-        body.extend_from_slice(&buffer[..read]);
-    }
-    Ok(HttpResponse::new(
-        status,
-        headers,
-        Bytes::from(body),
-        attempts,
-    ))
-}
-
-/// 将 `ureq` 错误稳定归类为脱敏 [`HttpTransportErrorKind`]。
-fn map_ureq_error(error: &SyncError) -> HttpTransportErrorKind {
-    match error {
-        SyncError::Timeout(_) => HttpTransportErrorKind::Timeout,
-        SyncError::Tls(_) | SyncError::Rustls(_) => HttpTransportErrorKind::Tls,
-        SyncError::Protocol(_) => HttpTransportErrorKind::Protocol,
-        SyncError::Io(io_err) if io_err.kind() == ErrorKind::InvalidData => {
-            HttpTransportErrorKind::Tls
-        }
-        SyncError::Io(_)
-        | SyncError::HostNotFound
-        | SyncError::ConnectionFailed
-        | SyncError::ConnectProxyFailed(_) => HttpTransportErrorKind::Connection,
-        _ => HttpTransportErrorKind::Other,
-    }
-}
-
-/// 分类同步正文读取阶段遇到的 I/O 或内嵌 `ureq` 错误。
-fn map_sync_body_error(error: &Error) -> HttpTransportErrorKind {
-    if let Some(inner) = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<SyncError>())
-    {
-        return map_ureq_error(inner);
-    }
-    match error.kind() {
-        ErrorKind::TimedOut | ErrorKind::WouldBlock => HttpTransportErrorKind::Timeout,
-        ErrorKind::UnexpectedEof
-        | ErrorKind::ConnectionAborted
-        | ErrorKind::ConnectionRefused
-        | ErrorKind::ConnectionReset
-        | ErrorKind::BrokenPipe
-        | ErrorKind::NotConnected => HttpTransportErrorKind::Connection,
-        _ => HttpTransportErrorKind::Other,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::{Error, ErrorKind};
-
-    use ureq::{Error as SyncError, Timeout};
-
-    use super::map_sync_body_error;
-    use crate::error::HttpTransportErrorKind;
-
-    #[test]
-    fn sync_body_error_mapper_classifies_io_and_wrapped_ureq_errors() {
-        assert_eq!(
-            map_sync_body_error(&Error::from(ErrorKind::TimedOut)),
-            HttpTransportErrorKind::Timeout
-        );
-        assert_eq!(
-            map_sync_body_error(&Error::from(ErrorKind::ConnectionReset)),
-            HttpTransportErrorKind::Connection
-        );
-        assert_eq!(
-            map_sync_body_error(&Error::from(ErrorKind::InvalidData)),
-            HttpTransportErrorKind::Other
-        );
-        assert_eq!(
-            map_sync_body_error(&SyncError::Timeout(Timeout::RecvBody).into_io()),
-            HttpTransportErrorKind::Timeout
-        );
-        assert_eq!(
-            map_sync_body_error(&Error::new(
-                ErrorKind::UnexpectedEof,
-                SyncError::Tls("redacted")
-            )),
-            HttpTransportErrorKind::Tls
-        );
     }
 }

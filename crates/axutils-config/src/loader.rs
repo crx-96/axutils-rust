@@ -133,8 +133,69 @@ impl ConfigLoader {
         self.parse(text, format)
     }
 
+    /// 从磁盘同步加载可选配置文件为 [`ConfigValue`]；仅当文件不存在时返回 `Ok(None)`。
+    ///
+    /// 扩展名不支持、权限拒绝、超字节上限或解析错误仍正常返回 `Err`。
+    pub fn load_value_optional(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<Option<ConfigValue>, ConfigError> {
+        let path = path.as_ref();
+        let format = self.resolve_format(path)?;
+        let raw = match self.read_bounded_sync(path) {
+            Ok(raw) => raw,
+            Err(ConfigError::Io {
+                kind: io::ErrorKind::NotFound,
+                ..
+            }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let text = strip_utf8_bom(&raw);
+        self.parse_value(text, format).map(Some)
+    }
+
+    /// 从磁盘同步加载可选配置文件并反序列化为目标类型 `T`；仅当文件不存在时返回 `Ok(None)`。
+    pub fn load_optional<T: DeserializeOwned>(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<Option<T>, ConfigError> {
+        let path = path.as_ref();
+        let format = self.resolve_format(path)?;
+        let raw = match self.read_bounded_sync(path) {
+            Ok(raw) => raw,
+            Err(ConfigError::Io {
+                kind: io::ErrorKind::NotFound,
+                ..
+            }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let text = strip_utf8_bom(&raw);
+        self.parse(text, format).map(Some)
+    }
+
+    /// 将已解析或已合并的 [`ConfigValue`] 在 `max_depth` 保护下反序列化为强类型 `T`。
+    pub fn deserialize_value<T: DeserializeOwned>(
+        &self,
+        value: &ConfigValue,
+    ) -> Result<T, ConfigError> {
+        de::deserialize(value, self.max_depth)
+    }
+
+    /// 按点号路径提取 [`ConfigValue`] 子节点并反序列化为强类型 `T`；路径不存在时返回 `Ok(None)`。
+    pub fn deserialize_path<T: DeserializeOwned>(
+        &self,
+        value: &ConfigValue,
+        path: &str,
+    ) -> Result<Option<T>, ConfigError> {
+        match value.get(path) {
+            Some(sub) => self.deserialize_value(sub).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// 在调用方 Tokio 运行时中异步有界读取配置文件并解析为无类型 [`ConfigValue`]。
     #[cfg(feature = "async")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
     pub async fn load_value_async(
         &self,
         path: impl AsRef<Path>,
@@ -148,6 +209,7 @@ impl ConfigLoader {
 
     /// 在调用方 Tokio 运行时中异步有界读取配置文件并反序列化为目标类型 `T`。
     #[cfg(feature = "async")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
     pub async fn load_async<T: DeserializeOwned>(
         &self,
         path: impl AsRef<Path>,
@@ -157,6 +219,48 @@ impl ConfigLoader {
         let raw = self.read_bounded_async(path).await?;
         let text = strip_utf8_bom(&raw);
         self.parse(text, format)
+    }
+
+    /// 在 Tokio 运行时中异步加载可选配置文件为 [`ConfigValue`]；仅当文件不存在时返回 `Ok(None)`。
+    #[cfg(feature = "async")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
+    pub async fn load_value_optional_async(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<Option<ConfigValue>, ConfigError> {
+        let path = path.as_ref();
+        let format = self.resolve_format(path)?;
+        let raw = match self.read_bounded_async(path).await {
+            Ok(raw) => raw,
+            Err(ConfigError::Io {
+                kind: io::ErrorKind::NotFound,
+                ..
+            }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let text = strip_utf8_bom(&raw);
+        self.parse_value(text, format).map(Some)
+    }
+
+    /// 在 Tokio 运行时中异步加载可选配置文件并反序列化为目标类型 `T`；仅当文件不存在时返回 `Ok(None)`。
+    #[cfg(feature = "async")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
+    pub async fn load_optional_async<T: DeserializeOwned>(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<Option<T>, ConfigError> {
+        let path = path.as_ref();
+        let format = self.resolve_format(path)?;
+        let raw = match self.read_bounded_async(path).await {
+            Ok(raw) => raw,
+            Err(ConfigError::Io {
+                kind: io::ErrorKind::NotFound,
+                ..
+            }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let text = strip_utf8_bom(&raw);
+        self.parse(text, format).map(Some)
     }
 
     /// 将内存中的配置文本按指定格式解析为无类型 [`ConfigValue`]。

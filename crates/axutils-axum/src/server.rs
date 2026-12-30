@@ -155,14 +155,16 @@ impl AxumServerBuilder {
         self
     }
 
-    /// 完成所有安全限额与可选中间件的有序组装，构建单次运行 [`AxumServer`]。
+    /// 组装所有安全限额与可选中间件，并直接返回可供内存 `oneshot` 测试或嵌套复用的 [`Router`]。
     ///
-    /// 组装顺序（请求从外到内）：
-    /// `request_id -> http_trace -> concurrency_limit -> timeout -> catch_panic -> body_limit -> router`。
-    /// 此操作纯内存执行，不绑定端口也不访问网络。
-    pub fn build(self) -> Result<AxumServer, AxumError> {
-        let started = maybe_start_timer!("axutils::axum");
+    /// 中间件挂载顺序与 [`Self::build`] 完全一致；注意不启动 `AxumServer` 停机协调器或
+    /// Governor 后台清理任务（如需定期清理请使用 [`Self::build`] 或手动持有清理句柄）。
+    pub fn into_router(self) -> Router {
+        self.assemble().router
+    }
 
+    /// 内部按固定安全顺序完成全部中间件组装。
+    fn assemble(self) -> Self {
         #[cfg(feature = "tower-http")]
         let builder = self.finalize_inner_tower_http();
         #[cfg(not(feature = "tower-http"))]
@@ -173,6 +175,18 @@ impl AxumServerBuilder {
 
         #[cfg(feature = "tower-http")]
         let builder = builder.finalize_outer_tower_http();
+
+        builder
+    }
+
+    /// 完成所有安全限额与可选中间件的有序组装，构建单次运行 [`AxumServer`]。
+    ///
+    /// 组装顺序（请求从外到内）：
+    /// `request_id -> http_trace -> concurrency_limit -> timeout -> catch_panic -> body_limit -> router`。
+    /// 此操作纯内存执行，不绑定端口也不访问网络。
+    pub fn build(self) -> Result<AxumServer, AxumError> {
+        let started = maybe_start_timer!("axutils::axum");
+        let builder = self.assemble();
 
         let result: Result<AxumServer, AxumError> = Ok(AxumServer {
             router: builder.router,
@@ -228,6 +242,14 @@ impl AxumServer {
     #[must_use]
     pub const fn config(&self) -> &AxumConfig {
         &self.config
+    }
+
+    /// 返回已完成全套安全限额与中间件挂载的内部 [`Router`] 只读引用。
+    ///
+    /// 便于在无需绑定本地端口的集成测试中通过 `server.router().clone()` 直接执行内存 `oneshot` 请求。
+    #[must_use]
+    pub fn router(&self) -> &Router {
+        &self.router
     }
 
     /// 返回与当前服务共享生命周期状态的程序化关闭句柄 [`ShutdownHandle`]。

@@ -29,6 +29,43 @@ impl TimeZoneOffset {
         Ok(Self(hours * 3_600))
     }
 
+    /// 从小时与分钟构造固定 UTC 偏移（适用于 `+05:30`、`-03:30`、`+05:45` 等非整点时区）。
+    ///
+    /// - `hours` 合法范围为 `-23..=23`，`minutes` 合法范围为 `-59..=59`；
+    /// - 当 `hours` 与 `minutes` 均非零时，两者符号必须一致（如 `-03:30` 应写作 `from_hm(-3, -30)`），
+    ///   防止符号歧义；
+    /// - 越界或符号冲突时返回 [`TimeError::OffsetHoursOutOfRange`] 或
+    ///   [`TimeError::OffsetSecondsOutOfRange`]。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use axutils_time::TimeZoneOffset;
+    ///
+    /// let ist = TimeZoneOffset::from_hm(5, 30).unwrap();
+    /// assert_eq!(ist.to_string(), "+05:30");
+    /// let nst = TimeZoneOffset::from_hm(-3, -30).unwrap();
+    /// assert_eq!(nst.to_string(), "-03:30");
+    /// assert!(TimeZoneOffset::from_hm(-3, 30).is_err());
+    /// ```
+    pub const fn from_hm(hours: i8, minutes: i8) -> Result<Self, TimeError> {
+        let hours_i32 = hours as i32;
+        if hours_i32 < -23 || hours_i32 > 23 {
+            return Err(TimeError::OffsetHoursOutOfRange { hours: hours_i32 });
+        }
+        let minutes_i32 = minutes as i32;
+        if minutes_i32 < -59
+            || minutes_i32 > 59
+            || (hours_i32 > 0 && minutes_i32 < 0)
+            || (hours_i32 < 0 && minutes_i32 > 0)
+        {
+            return Err(TimeError::OffsetSecondsOutOfRange {
+                seconds: hours_i32 * 3_600 + minutes_i32 * 60,
+            });
+        }
+        Self::from_seconds(hours_i32 * 3_600 + minutes_i32 * 60)
+    }
+
     /// 从秒级偏移构造固定 UTC 偏移。
     ///
     /// 合法范围是 `-86_399..=86_399`；越界时返回 [`TimeError::OffsetSecondsOutOfRange`]。

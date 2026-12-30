@@ -1,8 +1,8 @@
 //! 调度器配置与任务触发规则。
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use crate::error::SchedulerError;
+use crate::{error::SchedulerError, schedule};
 
 /// 默认最大活动任务数。
 pub(crate) const DEFAULT_MAX_TASKS: usize = 256;
@@ -108,5 +108,31 @@ impl TaskSchedule {
             expression: expression.into(),
             timezone: timezone.into(),
         }
+    }
+
+    /// 在不注册任务也不要求 Tokio runtime 的前提下，纯本地校验当前调度规则合法性。
+    ///
+    /// - `Once` 校验延迟加当前时间不溢出；
+    /// - `Interval` 拒绝零间隔与溢出；
+    /// - `Cron` 校验 6 段表达式、IANA 时区合法性并确认存在未来触发时刻。
+    ///
+    /// # Errors
+    ///
+    /// 规则非法时返回 [`SchedulerError::InvalidSchedule`]、[`SchedulerError::InvalidCron`] 或
+    /// [`SchedulerError::InvalidTimezone`]。
+    pub fn validate(&self) -> Result<(), SchedulerError> {
+        schedule::validate_ref(self)
+    }
+
+    /// 计算相对于给定墙钟基准时刻 `now` 的下一次触发延迟（无需 Tokio runtime）。
+    ///
+    /// `Once(delay)` 与 `Interval(period)` 经合法性检查后直接返回对应时长；`Cron` 返回自
+    /// `now` 起到下次触发点的精确延迟。
+    ///
+    /// # Errors
+    ///
+    /// 规则非法或无未来触发时刻时返回对应 [`SchedulerError`]。
+    pub fn next_delay_from(&self, now: SystemTime) -> Result<Duration, SchedulerError> {
+        schedule::next_delay_from(self, now)
     }
 }

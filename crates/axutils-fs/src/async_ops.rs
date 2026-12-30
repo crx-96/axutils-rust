@@ -25,6 +25,7 @@ use crate::{
         OP_WRITE, OP_WRITE_ATOMIC, io_error, read_budget, validate_copy_paths,
         validate_max_entries,
     },
+    walk::{self, FsWalkOptions, OP_COPY_FILE_ATOMIC, OP_READ_BYTES_RANGE, OP_WALK_DIR},
 };
 
 /// `read_dir_async` 默认单批读取条目上限。
@@ -182,7 +183,7 @@ pub fn copy_file_async<P: AsRef<Path>, Q: AsRef<Path>>(
     let source = source.as_ref().to_path_buf();
     let destination = destination.as_ref().to_path_buf();
     async move {
-        validate_copy_paths(&source, &destination)?;
+        validate_copy_paths(OP_COPY_FILE, &source, &destination)?;
         run_blocking(OP_COPY_FILE, move || {
             sync_ops::copy_file(source, destination)
         })
@@ -252,6 +253,51 @@ pub fn append_async<P: AsRef<Path>, C: Into<Vec<u8>>>(
     let path = path.as_ref().to_path_buf();
     let contents = contents.into();
     async move { run_blocking(OP_APPEND, move || sync_ops::append(path, contents)).await }
+}
+
+/// 异步从指定字节偏移 `offset` 起最多读取 `max_bytes` 字节。
+pub fn read_bytes_range_async<P: AsRef<Path>>(
+    path: P,
+    offset: u64,
+    max_bytes: usize,
+) -> impl Future<Output = Result<Vec<u8>, FsError>> + Send + 'static {
+    let path = path.as_ref().to_path_buf();
+    async move {
+        let _ =
+            u64::try_from(max_bytes).map_err(|_| FsError::InvalidLimit { field: "max_bytes" })?;
+        run_blocking(OP_READ_BYTES_RANGE, move || {
+            walk::read_bytes_range(path, offset, max_bytes)
+        })
+        .await
+    }
+}
+
+/// 异步执行流式原子文件复制（单次 `spawn_blocking` 完成 `copy_temp + sync_all + rename`）。
+pub fn copy_file_atomic_async<P: AsRef<Path>, Q: AsRef<Path>>(
+    source: P,
+    destination: Q,
+) -> impl Future<Output = Result<u64, FsError>> + Send + 'static {
+    let source = source.as_ref().to_path_buf();
+    let destination = destination.as_ref().to_path_buf();
+    async move {
+        validate_copy_paths(OP_COPY_FILE_ATOMIC, &source, &destination)?;
+        run_blocking(OP_COPY_FILE_ATOMIC, move || {
+            walk::copy_file_atomic(source, destination)
+        })
+        .await
+    }
+}
+
+/// 异步有界遍历目录树（不跟随符号链接目录）；参数校验先于运行时检查执行。
+pub fn walk_dir_async<P: AsRef<Path>>(
+    root: P,
+    options: FsWalkOptions,
+) -> impl Future<Output = Result<Vec<PathBuf>, FsError>> + Send + 'static {
+    let root = root.as_ref().to_path_buf();
+    async move {
+        options.validate()?;
+        run_blocking(OP_WALK_DIR, move || walk::walk_dir(root, options)).await
+    }
 }
 
 /// 基于 `std::fs::ReadDir` 与 `tokio::task::spawn_blocking` 的有界分批流式异步目录读取器。

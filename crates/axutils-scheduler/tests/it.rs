@@ -567,3 +567,113 @@ fn tracing_emits_redacted_scheduler_events() {
     );
     assert!(!logs.contains("SECRET/Tz"), "logs={logs:?}");
 }
+
+#[test]
+fn schedule_local_validation_next_delay_introspection_and_initial_delay_interval() {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::SystemTime,
+    };
+    use tokio::time::sleep;
+
+    // 1. 无需 runtime 即可纯本地校验与计算下次触发延迟。
+    assert!(
+        TaskSchedule::once(Duration::from_secs(1))
+            .validate()
+            .is_ok()
+    );
+    assert_eq!(
+        TaskSchedule::once(Duration::from_secs(5))
+            .next_delay_from(SystemTime::UNIX_EPOCH)
+            .unwrap(),
+        Duration::from_secs(5)
+    );
+    assert_eq!(
+        TaskSchedule::interval(Duration::ZERO).validate(),
+        Err(SchedulerError::InvalidSchedule)
+    );
+    assert_eq!(
+        TaskSchedule::cron("0 0 * * * *", "UTC")
+            .next_delay_from(SystemTime::UNIX_EPOCH)
+            .unwrap(),
+        Duration::from_secs(3600)
+    );
+    assert_eq!(
+        TaskSchedule::cron("bad", "UTC").validate(),
+        Err(SchedulerError::InvalidCron)
+    );
+    assert_eq!(
+        TaskSchedule::cron("0 0 * * * *", "Invalid/Zone").validate(),
+        Err(SchedulerError::InvalidTimezone)
+    );
+
+    // 2. 状态自省与带首次零延迟的固定周期任务。
+    let runtime = RuntimeBuilder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let scheduler = Scheduler::new(SchedulerConfig::default()).unwrap();
+        assert!(!scheduler.is_shutdown());
+        assert_eq!(scheduler.active_task_count(), 0);
+
+        assert_eq!(
+            scheduler.register_interval_with_initial_delay(
+                Duration::ZERO,
+                Duration::ZERO,
+                || async {}
+            ),
+            Err(SchedulerError::InvalidSchedule)
+        );
+        assert_eq!(
+            scheduler.register_interval_with_initial_delay(
+                Duration::MAX,
+                Duration::from_secs(1),
+                || async {}
+            ),
+            Err(SchedulerError::InvalidSchedule)
+        );
+        assert_eq!(
+            scheduler.register_interval_with_initial_delay(
+                Duration::ZERO,
+                Duration::MAX,
+                || async {}
+            ),
+            Err(SchedulerError::InvalidSchedule)
+        );
+        assert_eq!(
+            scheduler.register_interval_with_initial_delay(
+                Duration::from_secs(u64::MAX / 2),
+                Duration::from_secs(u64::MAX / 2 + 1),
+                || async {}
+            ),
+            Err(SchedulerError::InvalidSchedule)
+        );
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let id = scheduler
+            .register_interval_with_initial_delay(
+                Duration::ZERO,
+                Duration::from_millis(25),
+                move || {
+                    let hits = Arc::clone(&hits_clone);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                    }
+                },
+            )
+            .unwrap();
+        assert!(scheduler.is_active(id));
+        assert_eq!(scheduler.active_task_count(), 1);
+
+        sleep(Duration::from_millis(70)).await;
+        assert!(hits.load(Ordering::SeqCst) >= 2);
+
+        assert!(scheduler.cancel(id));
+        assert!(!scheduler.is_active(id));
+        assert!(scheduler.shutdown_graceful(Duration::from_secs(1)).await);
+        assert!(scheduler.is_shutdown());
+        assert_eq!(scheduler.active_task_count(), 0);
+    });
+}

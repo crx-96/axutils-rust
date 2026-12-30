@@ -12,7 +12,7 @@ use tracing_subscriber::{
     },
 };
 
-use crate::{LogConfig, LogError, LogGuard};
+use crate::{LogConfig, LogError, LogGuard, LogStream};
 
 /// 根据日志配置构建局部作用域 [`Dispatch`] 及其异步写盘守卫 [`LogGuard`]。
 ///
@@ -36,25 +36,38 @@ pub fn build_dispatch(config: &LogConfig) -> Result<(Dispatch, LogGuard), LogErr
         None => None,
     };
 
-    let writer = match (config.stdout, file_writer) {
-        (true, Some(file_writer)) => {
-            let (stdout_writer, guard) = non_blocking(io::stdout());
+    let writer = match (config.stdout, config.stream, file_writer) {
+        (true, LogStream::Stdout, Some(file_writer)) => {
+            let (console_writer, guard) = non_blocking(io::stdout());
             workers.push(guard);
-            BoxMakeWriter::new(stdout_writer.and(file_writer))
+            BoxMakeWriter::new(console_writer.and(file_writer))
         }
-        (true, None) => {
-            let (stdout_writer, guard) = non_blocking(io::stdout());
+        (true, LogStream::Stderr, Some(file_writer)) => {
+            let (console_writer, guard) = non_blocking(io::stderr());
             workers.push(guard);
-            BoxMakeWriter::new(stdout_writer)
+            BoxMakeWriter::new(console_writer.and(file_writer))
         }
-        (false, Some(file_writer)) => BoxMakeWriter::new(file_writer),
-        (false, None) => return Err(LogError::InvalidConfig { field: "output" }),
+        (true, LogStream::Stdout, None) => {
+            let (console_writer, guard) = non_blocking(io::stdout());
+            workers.push(guard);
+            BoxMakeWriter::new(console_writer)
+        }
+        (true, LogStream::Stderr, None) => {
+            let (console_writer, guard) = non_blocking(io::stderr());
+            workers.push(guard);
+            BoxMakeWriter::new(console_writer)
+        }
+        (false, _, Some(file_writer)) => BoxMakeWriter::new(file_writer),
+        (false, _, None) => return Err(LogError::InvalidConfig { field: "output" }),
     };
 
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_ansi(false)
+        .with_ansi(config.ansi)
         .with_target(true)
+        .with_thread_ids(config.thread_ids)
+        .with_file(config.file_line)
+        .with_line_number(config.file_line)
         .with_writer(writer)
         .finish();
 
@@ -74,8 +87,11 @@ where
     let filter = build_filter(config)?;
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_ansi(false)
+        .with_ansi(config.ansi)
         .with_target(true)
+        .with_thread_ids(config.thread_ids)
+        .with_file(config.file_line)
+        .with_line_number(config.file_line)
         .with_writer(writer)
         .finish();
     Ok(Dispatch::new(subscriber))

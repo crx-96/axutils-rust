@@ -47,6 +47,58 @@ pub(crate) fn validate(schedule: TaskSchedule) -> Result<ValidatedSchedule, Sche
     }
 }
 
+/// 校验带首次延迟的固定周期调度（允许 `initial_delay == Duration::ZERO` 立即首次触发）。
+pub(crate) fn validate_interval_with_initial_delay(
+    initial_delay: Duration,
+    period: Duration,
+) -> Result<ValidatedSchedule, SchedulerError> {
+    if period.is_zero() {
+        return Err(SchedulerError::InvalidSchedule);
+    }
+    let start = Instant::now()
+        .checked_add(initial_delay)
+        .ok_or(SchedulerError::InvalidSchedule)?;
+    // 同时校验首次触发点加上首个周期不溢出，防止后台 tick 推进时 panic。
+    start
+        .checked_add(period)
+        .ok_or(SchedulerError::InvalidSchedule)?;
+    Ok(ValidatedSchedule::Interval { start, period })
+}
+
+/// 纯本地校验调度规则合法性（不消耗所有权、不依赖 Tokio runtime）。
+pub(crate) fn validate_ref(schedule: &TaskSchedule) -> Result<(), SchedulerError> {
+    next_delay_from(schedule, SystemTime::now()).map(|_| ())
+}
+
+/// 纯本地计算给定基准墙钟 `now` 下的下一次触发延迟。
+pub(crate) fn next_delay_from(
+    schedule: &TaskSchedule,
+    now: SystemTime,
+) -> Result<Duration, SchedulerError> {
+    match schedule {
+        TaskSchedule::Once(delay) => {
+            Instant::now()
+                .checked_add(*delay)
+                .ok_or(SchedulerError::InvalidSchedule)?;
+            Ok(*delay)
+        }
+        TaskSchedule::Interval(period) if period.is_zero() => Err(SchedulerError::InvalidSchedule),
+        TaskSchedule::Interval(period) => {
+            Instant::now()
+                .checked_add(*period)
+                .ok_or(SchedulerError::InvalidSchedule)?;
+            Ok(*period)
+        }
+        TaskSchedule::Cron {
+            expression,
+            timezone,
+        } => {
+            let compiled = CronSchedule::parse(expression, timezone)?;
+            compiled.delay_from(now)
+        }
+    }
+}
+
 /// 采样当前墙钟与 monotonic 起点，避免计算耗时延长或提前触发。
 fn cron_deadline(schedule: &CronSchedule) -> Result<Instant, SchedulerError> {
     let wall_now = SystemTime::now();

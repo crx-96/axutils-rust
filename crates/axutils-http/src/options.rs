@@ -3,7 +3,10 @@
 use std::{fmt, time::Duration};
 
 use crate::{
-    deduplication::DeduplicationPolicy, error::HttpError, headers::HttpHeaders, retry::RetryPolicy,
+    deduplication::DeduplicationPolicy,
+    error::HttpError,
+    headers::{HttpHeaders, format_bearer_header},
+    retry::RetryPolicy,
 };
 
 /// 单次 HTTP 请求可复用的可选参数覆盖集。
@@ -53,6 +56,19 @@ impl HttpRequestOptions {
         value: impl AsRef<[u8]>,
     ) -> Result<Self, HttpError> {
         self.headers.append(name, value)?;
+        Ok(self)
+    }
+
+    /// 设置单次调用的 `Authorization: Bearer <token>` 认证头（替换已有同名头）。
+    ///
+    /// 拒绝空令牌或包含空白/控制字符的令牌，跨源请求时仍受客户端敏感头剥离规则保护。
+    ///
+    /// # Errors
+    ///
+    /// 令牌非法或超出 Header 预算时返回对应 [`HttpError`]。
+    pub fn with_bearer_auth(mut self, token: impl AsRef<str>) -> Result<Self, HttpError> {
+        let value = format_bearer_header(token.as_ref())?;
+        self.headers.set("authorization", value.as_bytes())?;
         Ok(self)
     }
 

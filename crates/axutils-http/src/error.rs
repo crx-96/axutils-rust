@@ -111,6 +111,12 @@ pub enum HttpError {
     CoalescedWaitTimeout,
     /// 底层 HTTP 客户端或 TLS 配置构建失败。
     ClientBuild,
+    /// 调用方显式通过 [`crate::HttpResponse::error_for_status`] 或 `send_json` 要求 2xx 时，
+    /// 服务端返回了非 2xx HTTP 状态码（仅保留数字状态码，不回显响应体）。
+    HttpStatus {
+        /// 服务端返回的非 2xx HTTP 状态码。
+        status: u16,
+    },
 }
 
 impl fmt::Display for HttpError {
@@ -163,6 +169,7 @@ impl fmt::Display for HttpError {
                 formatter.write_str("coalesced HTTP request wait timed out")
             }
             Self::ClientBuild => formatter.write_str("failed to build HTTP client"),
+            Self::HttpStatus { status } => write!(formatter, "unexpected HTTP status {status}"),
         }
     }
 }
@@ -201,6 +208,14 @@ impl ErrorMeta for HttpError {
                 ..
             } => ErrorCategory::Auth,
             Self::Transport { .. } | Self::CoalescedRequestCancelled => ErrorCategory::Unavailable,
+            Self::HttpStatus { status } => match *status {
+                401 | 403 => ErrorCategory::Auth,
+                408 | 504 => ErrorCategory::Timeout,
+                409 => ErrorCategory::Conflict,
+                429 => ErrorCategory::RateLimited,
+                500..=599 => ErrorCategory::Unavailable,
+                _ => ErrorCategory::InvalidInput,
+            },
         }
     }
 
@@ -234,6 +249,7 @@ impl ErrorMeta for HttpError {
             Self::CoalescedRequestCancelled => "http_coalesced_request_cancelled",
             Self::CoalescedWaitTimeout => "http_coalesced_wait_timeout",
             Self::ClientBuild => "http_client_build",
+            Self::HttpStatus { .. } => "http_status_error",
         }
     }
 
@@ -246,6 +262,9 @@ impl ErrorMeta for HttpError {
                 ..
             } | Self::CoalescedRequestCancelled
                 | Self::CoalescedWaitTimeout
+                | Self::HttpStatus {
+                    status: 408 | 429 | 500 | 502 | 503 | 504,
+                }
         )
     }
 }

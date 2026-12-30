@@ -64,4 +64,7 @@ pub use error::ImageValidationError;
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 pub use pool::ImageValidationPool;
 pub use types::{ImageFormat, ImageLimits, ValidatedImageInfo};
-pub use validator::{validate_image_file, validate_image_reader};
+pub use validator::{
+    detect_image_format, detect_image_format_bytes, validate_image_bytes, validate_image_file,
+    validate_image_reader,
+};

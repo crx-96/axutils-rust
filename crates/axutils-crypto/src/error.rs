@@ -58,6 +58,10 @@ pub enum CryptoError {
     #[cfg(feature = "aes")]
     #[cfg_attr(docsrs, doc(cfg(feature = "aes")))]
     Encrypt,
+    /// 当前 AES 模式不支持附加认证数据（仅 AEAD 模式如 GCM 支持 AAD）。
+    #[cfg(feature = "aes")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "aes")))]
+    UnsupportedAad,
     /// 操作系统密码学安全随机源不可用。
     #[cfg(any(feature = "aes", feature = "secure-random"))]
     #[cfg_attr(docsrs, doc(cfg(any(feature = "aes", feature = "secure-random"))))]
@@ -112,6 +116,10 @@ impl fmt::Display for CryptoError {
             Self::Decrypt => f.write_str("decryption failed"),
             #[cfg(feature = "aes")]
             Self::Encrypt => f.write_str("encryption failed"),
+            #[cfg(feature = "aes")]
+            Self::UnsupportedAad => {
+                f.write_str("associated data (AAD) is only supported in authenticated AES modes")
+            }
             #[cfg(any(feature = "aes", feature = "secure-random"))]
             Self::RandomSource => f.write_str("operating system random source unavailable"),
             #[cfg(feature = "hmac")]
@@ -136,7 +144,8 @@ impl ErrorMeta for CryptoError {
             #[cfg(feature = "aes")]
             Self::InvalidKeyLength { .. }
             | Self::InvalidIvLength { .. }
-            | Self::CiphertextTooShort { .. } => ErrorCategory::InvalidInput,
+            | Self::CiphertextTooShort { .. }
+            | Self::UnsupportedAad => ErrorCategory::InvalidInput,
             #[cfg(feature = "aes")]
             Self::Decrypt => ErrorCategory::Auth,
             #[cfg(feature = "aes")]
@@ -163,6 +172,8 @@ impl ErrorMeta for CryptoError {
             Self::Decrypt => "crypto_decrypt_failed",
             #[cfg(feature = "aes")]
             Self::Encrypt => "crypto_encrypt_failed",
+            #[cfg(feature = "aes")]
+            Self::UnsupportedAad => "crypto_unsupported_aad",
             #[cfg(any(feature = "aes", feature = "secure-random"))]
             Self::RandomSource => "crypto_random_source_unavailable",
             #[cfg(feature = "hmac")]

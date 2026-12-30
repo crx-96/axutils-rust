@@ -82,6 +82,8 @@ pub enum TimeError {
     UnsupportedLeapSecond,
     /// Unix 时间戳加偏移换算后超出公历受支持年份范围（`0000..=9999`）或整数溢出。
     TimestampOutOfRange,
+    /// 输入字符串不符合严格的 RFC 3339 日期时间格式或包含非法公历日期/偏移。
+    InvalidRfc3339,
 }
 
 impl fmt::Display for TimeError {
@@ -110,6 +112,7 @@ impl fmt::Display for TimeError {
             Self::TimestampOutOfRange => {
                 formatter.write_str("Unix timestamp is out of supported range")
             }
+            Self::InvalidRfc3339 => formatter.write_str("invalid RFC 3339 date-time string"),
         }
     }
 }
@@ -127,7 +130,8 @@ impl ErrorMeta for TimeError {
             | Self::UnsupportedToken { .. }
             | Self::TokenNotSupportedForValue { .. }
             | Self::UnsupportedLeapSecond
-            | Self::TimestampOutOfRange => ErrorCategory::InvalidInput,
+            | Self::TimestampOutOfRange
+            | Self::InvalidRfc3339 => ErrorCategory::InvalidInput,
         }
     }
 
@@ -142,6 +146,7 @@ impl ErrorMeta for TimeError {
             Self::TokenNotSupportedForValue { .. } => "time_token_not_supported",
             Self::UnsupportedLeapSecond => "time_unsupported_leap_second",
             Self::TimestampOutOfRange => "time_timestamp_out_of_range",
+            Self::InvalidRfc3339 => "time_invalid_rfc3339",
         }
     }
 }

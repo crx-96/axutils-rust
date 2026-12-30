@@ -11,7 +11,7 @@ use lettre::{
 
 use crate::{
     EmailError,
-    address::{contains_control, parse_mailbox_list},
+    address::{contains_control, parse_mailbox, parse_mailbox_list},
 };
 
 /// 单封邮件允许的最大总收件人数（`to + cc + bcc`）。
@@ -121,6 +121,9 @@ pub struct EmailMessage {
     cc: Vec<Mailbox>,
     /// 密送收件人列表。
     bcc: Vec<Mailbox>,
+    /// 可选回复地址（`Reply-To`）。
+    #[cfg_attr(not(any(feature = "sync", feature = "async")), allow(dead_code))]
+    reply_to: Option<Mailbox>,
     /// 已校验的无控制字符主题。
     #[cfg_attr(not(any(feature = "sync", feature = "async")), allow(dead_code))]
     subject: String,
@@ -138,6 +141,7 @@ impl fmt::Debug for EmailMessage {
             .field("to_count", &self.to.len())
             .field("cc_count", &self.cc.len())
             .field("bcc_count", &self.bcc.len())
+            .field("has_reply_to", &self.reply_to.is_some())
             .field("body", &self.body)
             .field("attachment_count", &self.attachments.len())
             .finish_non_exhaustive()
@@ -193,6 +197,9 @@ impl EmailMessage {
         for recipient in self.bcc {
             builder = builder.bcc(recipient);
         }
+        if let Some(reply_to) = self.reply_to {
+            builder = builder.reply_to(reply_to);
+        }
 
         if self.attachments.is_empty() {
             match self.body {
@@ -236,6 +243,8 @@ pub struct EmailMessageBuilder {
     cc: Vec<String>,
     /// 密送收件人原始字符串列表。
     bcc: Vec<String>,
+    /// 可选 `Reply-To` 原始地址字符串。
+    reply_to: Option<String>,
     /// 邮件主题。
     subject: String,
     /// 正文内容。
@@ -252,6 +261,7 @@ impl fmt::Debug for EmailMessageBuilder {
             .field("to_count", &self.to.len())
             .field("cc_count", &self.cc.len())
             .field("bcc_count", &self.bcc.len())
+            .field("has_reply_to", &self.reply_to.is_some())
             .field("has_body", &self.body.is_some())
             .field("attachment_count", &self.attachments.len())
             .finish_non_exhaustive()
@@ -280,10 +290,31 @@ impl EmailMessageBuilder {
         self
     }
 
+    /// 批量追加抄送（CC）收件人。
+    #[must_use]
+    pub fn cc_many(mut self, recipients: impl IntoIterator<Item = String>) -> Self {
+        self.cc.extend(recipients);
+        self
+    }
+
     /// 追加一个密送（BCC）收件人。
     #[must_use]
     pub fn bcc(mut self, recipient: impl Into<String>) -> Self {
         self.bcc.push(recipient.into());
+        self
+    }
+
+    /// 批量追加密送（BCC）收件人。
+    #[must_use]
+    pub fn bcc_many(mut self, recipients: impl IntoIterator<Item = String>) -> Self {
+        self.bcc.extend(recipients);
+        self
+    }
+
+    /// 设置可选的 `Reply-To` 回复地址（构建时执行与收件人一致的地址与防头部注入校验）。
+    #[must_use]
+    pub fn reply_to(mut self, address: impl Into<String>) -> Self {
+        self.reply_to = Some(address.into());
         self
     }
 
@@ -348,11 +379,18 @@ impl EmailMessageBuilder {
         let to = parse_mailbox_list(self.to)?;
         let cc = parse_mailbox_list(self.cc)?;
         let bcc = parse_mailbox_list(self.bcc)?;
+        let reply_to = match self.reply_to {
+            Some(raw) => {
+                Some(parse_mailbox(&raw, 0).map_err(|_| EmailError::invalid_message("reply_to"))?)
+            }
+            None => None,
+        };
 
         Ok(EmailMessage {
             to,
             cc,
             bcc,
+            reply_to,
             subject: self.subject,
             body,
             attachments: self.attachments,

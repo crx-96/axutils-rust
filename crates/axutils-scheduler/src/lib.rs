@@ -141,6 +141,52 @@ impl Scheduler {
         result
     }
 
+    /// 注册带独立首次延迟的固定周期任务（`initial_delay` 可为 `Duration::ZERO` 立即执行首次）。
+    ///
+    /// 与 [`TaskSchedule::Interval`] 相比允许首轮立即或延后执行，后续仍按 `period` 固定周期串行
+    /// 触发并跳过错过 tick；`period` 为零或时间溢出时返回 [`SchedulerError::InvalidSchedule`]。
+    ///
+    /// # Errors
+    ///
+    /// 错误分类与 [`Self::register`] 完全一致。
+    pub fn register_interval_with_initial_delay<F, Fut>(
+        &self,
+        initial_delay: Duration,
+        period: Duration,
+        callback: F,
+    ) -> Result<TaskId, SchedulerError>
+    where
+        F: Fn() -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        #[cfg(feature = "tracing")]
+        let started = maybe_start_timer!("axutils::scheduler");
+        let result =
+            self.shared
+                .register_interval_with_initial_delay(initial_delay, period, callback);
+        #[cfg(feature = "tracing")]
+        record_operation_event!("axutils::scheduler", "scheduler_register", &result, started);
+        result
+    }
+
+    /// 返回当前尚未完成清理的活动任务数量快照。
+    #[must_use]
+    pub fn active_task_count(&self) -> usize {
+        self.shared.active_task_count()
+    }
+
+    /// 返回调度器是否已进入永久关闭状态。
+    #[must_use]
+    pub fn is_shutdown(&self) -> bool {
+        self.shared.is_shutdown()
+    }
+
+    /// 判断指定 `task_id` 当前是否仍处于活动登记状态。
+    #[must_use]
+    pub fn is_active(&self, task_id: TaskId) -> bool {
+        self.shared.is_active(task_id)
+    }
+
     /// 移除活动任务并发出非阻塞取消请求。
     ///
     /// 其他实例签发的标识、未知、已取消或已完成任务均诚实返回 `false`。

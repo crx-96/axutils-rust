@@ -12,16 +12,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "async")]
-use std::future::Future;
-
 use axutils_core::secret::REDACTED_PLACEHOLDER;
 use tempfile::{Builder as TempBuilder, NamedTempFile, TempDir};
 
 use crate::error::FsError;
 
 #[cfg(feature = "async")]
-use crate::async_ops::run_blocking;
+mod async_temp;
+
+#[cfg(feature = "async")]
+pub use async_temp::{
+    FsAsyncTempDir, FsAsyncTempFile, create_temp_dir_async, create_temp_file_async,
+};
 
 /// 创建同步临时文件操作标识。
 const OP_CREATE_TEMP_FILE: &str = "create_temp_file";
@@ -31,19 +33,6 @@ const OP_CREATE_TEMP_DIR: &str = "create_temp_dir";
 const OP_CLOSE_TEMP_FILE: &str = "close_temp_file";
 /// 关闭同步临时目录操作标识。
 const OP_CLOSE_TEMP_DIR: &str = "close_temp_dir";
-
-#[cfg(feature = "async")]
-/// 创建异步临时文件操作标识。
-const OP_CREATE_TEMP_FILE_ASYNC: &str = "create_temp_file_async";
-#[cfg(feature = "async")]
-/// 创建异步临时目录操作标识。
-const OP_CREATE_TEMP_DIR_ASYNC: &str = "create_temp_dir_async";
-#[cfg(feature = "async")]
-/// 关闭异步临时文件操作标识。
-const OP_CLOSE_TEMP_FILE_ASYNC: &str = "close_temp_file_async";
-#[cfg(feature = "async")]
-/// 关闭异步临时目录操作标识。
-const OP_CLOSE_TEMP_DIR_ASYNC: &str = "close_temp_dir_async";
 
 /// 临时文件与临时目录创建策略配置（私有字段防绕过校验）。
 ///
@@ -131,44 +120,6 @@ impl FsTempConfig {
     /// 按当前配置创建一个同步受控命名临时目录。
     pub fn create_dir(&self) -> Result<FsTempDir, FsError> {
         create_named_temp_dir(self, OP_CREATE_TEMP_DIR).map(|inner| FsTempDir { inner })
-    }
-
-    /// 在调用方 Tokio 运行时中按当前配置创建一个异步受控命名临时文件。
-    #[cfg(feature = "async")]
-    pub fn create_file_async(
-        &self,
-    ) -> impl Future<Output = Result<FsAsyncTempFile, FsError>> + Send + 'static + use<> {
-        let config = self.clone();
-        async move {
-            let inner = run_blocking(OP_CREATE_TEMP_FILE_ASYNC, move || {
-                create_named_temp_file(&config, OP_CREATE_TEMP_FILE_ASYNC)
-            })
-            .await?;
-            let path = inner.path().to_path_buf();
-            Ok(FsAsyncTempFile {
-                inner: Some(inner),
-                path,
-            })
-        }
-    }
-
-    /// 在调用方 Tokio 运行时中按当前配置创建一个异步受控命名临时目录。
-    #[cfg(feature = "async")]
-    pub fn create_dir_async(
-        &self,
-    ) -> impl Future<Output = Result<FsAsyncTempDir, FsError>> + Send + 'static + use<> {
-        let config = self.clone();
-        async move {
-            let inner = run_blocking(OP_CREATE_TEMP_DIR_ASYNC, move || {
-                create_named_temp_dir(&config, OP_CREATE_TEMP_DIR_ASYNC)
-            })
-            .await?;
-            let path = inner.path().to_path_buf();
-            Ok(FsAsyncTempDir {
-                inner: Some(inner),
-                path,
-            })
-        }
     }
 
     /// 解析用于错误记录的父目录路径（仅在创建失败时调用）。
@@ -276,134 +227,6 @@ impl FsTempDir {
     }
 }
 
-/// 异步受控命名临时文件包装（统一基于 `tempfile` + `spawn_blocking`，零 `async-tempfile`）。
-///
-/// - 异步上下文优先调用 [`Self::close_async`] 获取可观察的清理结果；
-/// - 若对象直接被同步 `Drop` 或 `close_async` future 被取消，底层 `NamedTempFile` 的 `Drop`
-///   会自动兜底删除临时文件，防止磁盘泄漏。
-#[cfg(feature = "async")]
-pub struct FsAsyncTempFile {
-    /// 底层 `tempfile` 句柄；仅在显式关闭时取出。
-    inner: Option<NamedTempFile>,
-    /// 缓存的临时文件路径。
-    path: PathBuf,
-}
-
-#[cfg(feature = "async")]
-impl fmt::Debug for FsAsyncTempFile {
-    /// 调试输出隐藏真实临时文件路径。
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FsAsyncTempFile")
-            .field("path", &REDACTED_PLACEHOLDER)
-            .finish()
-    }
-}
-
-#[cfg(feature = "async")]
-impl FsAsyncTempFile {
-    /// 返回当前临时文件路径。
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        self.path.as_path()
-    }
-
-    /// 同步关闭并删除临时文件，向调用方返回可观察的删除错误。
-    pub fn close(mut self) -> Result<(), FsError> {
-        let Some(inner) = self.inner.take() else {
-            return Ok(());
-        };
-        let path = self.path;
-        inner.close().map_err(|error| FsError::Io {
-            operation: OP_CLOSE_TEMP_FILE_ASYNC,
-            path,
-            kind: error.kind(),
-        })
-    }
-
-    /// 在调用方 Tokio 运行时中通过 `spawn_blocking` 异步关闭并删除临时文件。
-    ///
-    /// 若当前不在 Tokio 运行时中，返回 [`FsError::RuntimeRequired`]（对象析构仍会自动清理）。
-    pub fn close_async(mut self) -> impl Future<Output = Result<(), FsError>> + Send + 'static {
-        let inner = self.inner.take();
-        let path = self.path;
-        async move {
-            let Some(inner) = inner else {
-                return Ok(());
-            };
-            run_blocking(OP_CLOSE_TEMP_FILE_ASYNC, move || {
-                inner.close().map_err(|error| FsError::Io {
-                    operation: OP_CLOSE_TEMP_FILE_ASYNC,
-                    path,
-                    kind: error.kind(),
-                })
-            })
-            .await
-        }
-    }
-}
-
-/// 异步受控命名临时目录包装（统一基于 `tempfile` + `spawn_blocking`，零 `async-tempfile`）。
-#[cfg(feature = "async")]
-pub struct FsAsyncTempDir {
-    /// 底层 `tempfile` 目录句柄；仅在显式关闭时取出。
-    inner: Option<TempDir>,
-    /// 缓存的临时目录路径。
-    path: PathBuf,
-}
-
-#[cfg(feature = "async")]
-impl fmt::Debug for FsAsyncTempDir {
-    /// 调试输出隐藏真实临时目录路径。
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FsAsyncTempDir")
-            .field("path", &REDACTED_PLACEHOLDER)
-            .finish()
-    }
-}
-
-#[cfg(feature = "async")]
-impl FsAsyncTempDir {
-    /// 返回当前临时目录路径。
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        self.path.as_path()
-    }
-
-    /// 同步关闭并递归删除临时目录，向调用方返回可观察的删除错误。
-    pub fn close(mut self) -> Result<(), FsError> {
-        let Some(inner) = self.inner.take() else {
-            return Ok(());
-        };
-        let path = self.path;
-        inner.close().map_err(|error| FsError::Io {
-            operation: OP_CLOSE_TEMP_DIR_ASYNC,
-            path,
-            kind: error.kind(),
-        })
-    }
-
-    /// 在调用方 Tokio 运行时中通过 `spawn_blocking` 异步关闭并递归删除临时目录。
-    pub fn close_async(mut self) -> impl Future<Output = Result<(), FsError>> + Send + 'static {
-        let inner = self.inner.take();
-        let path = self.path;
-        async move {
-            let Some(inner) = inner else {
-                return Ok(());
-            };
-            run_blocking(OP_CLOSE_TEMP_DIR_ASYNC, move || {
-                inner.close().map_err(|error| FsError::Io {
-                    operation: OP_CLOSE_TEMP_DIR_ASYNC,
-                    path,
-                    kind: error.kind(),
-                })
-            })
-            .await
-        }
-    }
-}
-
 /// 使用默认配置创建一个同步受控命名临时文件。
 pub fn create_temp_file() -> Result<FsTempFile, FsError> {
     FsTempConfig::new().create_file()
@@ -412,20 +235,6 @@ pub fn create_temp_file() -> Result<FsTempFile, FsError> {
 /// 使用默认配置创建一个同步受控命名临时目录。
 pub fn create_temp_dir() -> Result<FsTempDir, FsError> {
     FsTempConfig::new().create_dir()
-}
-
-/// 使用默认配置在调用方 Tokio 运行时中创建一个异步受控命名临时文件。
-#[cfg(feature = "async")]
-pub fn create_temp_file_async()
--> impl Future<Output = Result<FsAsyncTempFile, FsError>> + Send + 'static {
-    FsTempConfig::new().create_file_async()
-}
-
-/// 使用默认配置在调用方 Tokio 运行时中创建一个异步受控命名临时目录。
-#[cfg(feature = "async")]
-pub fn create_temp_dir_async()
--> impl Future<Output = Result<FsAsyncTempDir, FsError>> + Send + 'static {
-    FsTempConfig::new().create_dir_async()
 }
 
 /// 校验临时对象名称前后缀不含路径分隔符或 NUL 字符。

@@ -10,8 +10,8 @@ use lettre::{
 };
 
 use crate::{
-    EmailConfig, EmailError, EmailMessage, EmailSecurity, config::EmailConfigParts,
-    require_completion,
+    EmailConfig, EmailError, EmailMessage, EmailSecurity, EmailTransportErrorKind,
+    config::EmailConfigParts, require_completion,
 };
 
 /// 同步 SMTP 邮件客户端内部共享状态。
@@ -110,6 +110,20 @@ impl EmailClient {
             require_completion(&reply)
         });
         record_operation_event!("axutils::email", "send_sync", &result, started);
+        result
+    }
+
+    /// 同步探测 SMTP 连通性与凭据有效性（无需发送真实测试邮件）。
+    ///
+    /// 适用于配置保存校验与启动期健康检查。
+    pub fn verify_connection(&self) -> Result<(), EmailError> {
+        let started = maybe_start_timer!("axutils::email");
+        let result = match self.inner.transport.test_connection() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(EmailError::Transport(EmailTransportErrorKind::SmtpResponse)),
+            Err(error) => Err(EmailError::from_sync_smtp(&error)),
+        };
+        record_operation_event!("axutils::email", "verify_sync", &result, started);
         result
     }
 }

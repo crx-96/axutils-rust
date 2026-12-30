@@ -850,3 +850,96 @@ mod constant_time_tests {
         assert!(!constant_time_eq(b"", b"a"));
     }
 }
+
+#[cfg(feature = "aes")]
+mod aes_aad_tests {
+    use axutils_core::error::{ErrorCategory, ErrorMeta};
+    use axutils_crypto::{AesCipher, AesMode, CryptoError};
+
+    #[test]
+    fn gcm_aad_roundtrip_and_mismatch_rejection() {
+        for key_len in [16usize, 24, 32] {
+            let key = vec![0x42u8; key_len];
+            let cipher = AesCipher::from_key_bytes(&key, AesMode::Gcm).unwrap();
+            let ct = cipher
+                .encrypt_with_aad(b"secret-payload", b"tenant:42")
+                .unwrap();
+            assert_eq!(
+                cipher.decrypt_with_aad(&ct, b"tenant:42").unwrap(),
+                b"secret-payload"
+            );
+            // AAD 不匹配必须拒绝解密且不泄露明文。
+            assert_eq!(
+                cipher.decrypt_with_aad(&ct, b"tenant:43").unwrap_err(),
+                CryptoError::Decrypt
+            );
+            assert_eq!(cipher.decrypt(&ct).unwrap_err(), CryptoError::Decrypt);
+        }
+    }
+
+    #[test]
+    fn cbc_mode_explicitly_rejects_aad() {
+        let cipher = AesCipher::from_key_bytes([0x11u8; 16], AesMode::CbcPkcs7).unwrap();
+        let err = cipher.encrypt_with_aad(b"data", b"aad").unwrap_err();
+        assert_eq!(err, CryptoError::UnsupportedAad);
+        assert_eq!(err.category(), ErrorCategory::InvalidInput);
+        assert_eq!(err.error_code(), "crypto_unsupported_aad");
+        assert!(!err.is_retryable());
+        assert_eq!(
+            cipher.decrypt_with_aad([0u8; 32], b"").unwrap_err(),
+            CryptoError::UnsupportedAad
+        );
+    }
+}
+
+#[cfg(feature = "hmac")]
+mod hmac_hex_tests {
+    use axutils_crypto::{HmacSha256Key, hmac_sha256_hex, verify_hmac_sha256_hex};
+
+    #[test]
+    fn hmac_hex_roundtrip_case_insensitive_and_invalid_hex() {
+        let key = HmacSha256Key::from_bytes(b"webhook-secret").unwrap();
+        let hex_sig = hmac_sha256_hex(&key, b"event-body");
+        assert_eq!(hex_sig.len(), 64);
+        assert!(verify_hmac_sha256_hex(&key, b"event-body", &hex_sig).unwrap());
+        assert!(verify_hmac_sha256_hex(&key, b"event-body", &hex_sig.to_uppercase()).unwrap());
+        assert!(!verify_hmac_sha256_hex(&key, b"tampered", &hex_sig).unwrap());
+        assert!(verify_hmac_sha256_hex(&key, b"event-body", "deadbeef").is_err());
+        assert!(verify_hmac_sha256_hex(&key, b"event-body", &"z".repeat(64)).is_err());
+    }
+}
+
+#[cfg(feature = "secure-random")]
+mod random_ext_tests {
+    use axutils_crypto::{
+        CryptoError, secure_random_alphanumeric, secure_random_bytes_into,
+        secure_random_secret_bytes,
+    };
+
+    #[test]
+    fn bytes_into_secret_bytes_and_alphanumeric_work() {
+        let mut empty = [];
+        secure_random_bytes_into(&mut empty).unwrap();
+
+        let mut buf = [0u8; 32];
+        secure_random_bytes_into(&mut buf).unwrap();
+        assert_eq!(buf.len(), 32);
+
+        let secret = secure_random_secret_bytes(24).unwrap();
+        assert_eq!(secret.len(), 24);
+        assert_eq!(format!("{secret:?}"), "[REDACTED]");
+
+        for len in [0usize, 1, 16, 65, 200] {
+            let token = secure_random_alphanumeric(len).unwrap();
+            assert_eq!(token.len(), len);
+            assert!(token.bytes().all(|b| b.is_ascii_alphanumeric()));
+        }
+
+        assert_eq!(
+            secure_random_alphanumeric(usize::MAX).unwrap_err(),
+            CryptoError::OutputTooLarge {
+                operation: "secure_random_alphanumeric"
+            }
+        );
+    }
+}

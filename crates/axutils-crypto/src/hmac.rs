@@ -5,6 +5,7 @@
 
 use std::fmt;
 
+use axutils_codec::hex;
 use axutils_core::secret::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::CryptoError;
@@ -155,4 +156,36 @@ pub fn verify_hmac_sha256(
     let mut mac = HmacSha256::new(key);
     mac.update(data);
     mac.verify_slice(expected_tag)
+}
+
+/// 一次性计算单段数据的 HMAC-SHA256 小写十六进制认证标签（64 字节 ASCII）。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_crypto::hmac::{HmacSha256Key, hmac_sha256_hex, verify_hmac_sha256_hex};
+///
+/// let key = HmacSha256Key::from_bytes(b"webhook-secret").unwrap();
+/// let sig = hmac_sha256_hex(&key, b"payload");
+/// assert_eq!(sig.len(), 64);
+/// assert!(verify_hmac_sha256_hex(&key, b"payload", &sig).unwrap());
+/// ```
+#[must_use]
+pub fn hmac_sha256_hex(key: &HmacSha256Key, data: impl AsRef<[u8]>) -> String {
+    let tag = Zeroizing::new(hmac_sha256(key, data));
+    hex::encode_lower_fixed(&tag)
+}
+
+/// 解析 64 字节十六进制 HMAC-SHA256 标签并以恒定时间校验（零堆分配，支持大小写十六进制）。
+///
+/// # Errors
+///
+/// 当 `expected_hex` 长度不为 64 字节或包含非十六进制字符时返回 [`CryptoError::Codec`]。
+pub fn verify_hmac_sha256_hex(
+    key: &HmacSha256Key,
+    data: impl AsRef<[u8]>,
+    expected_hex: &str,
+) -> Result<bool, CryptoError> {
+    let expected = Zeroizing::new(hex::decode_fixed::<32>(expected_hex)?);
+    Ok(verify_hmac_sha256(key, data, expected.as_slice()))
 }

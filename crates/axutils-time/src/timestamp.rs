@@ -130,6 +130,48 @@ impl UnixTimestamp {
         )))
     }
 
+    /// 安全减去指定秒数并保留亚秒精度；结果早于 Unix 纪元时返回 `None`。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use axutils_time::UnixTimestamp;
+    ///
+    /// let ts = UnixTimestamp::from_duration(Duration::new(100, 250_000_000));
+    /// let earlier = ts.checked_sub_seconds(40).unwrap();
+    /// assert_eq!(earlier.seconds(), 60);
+    /// assert_eq!(earlier.milliseconds(), 60_250);
+    /// assert_eq!(ts.checked_sub_seconds(101), None);
+    /// ```
+    pub const fn checked_sub_seconds(self, seconds: u64) -> Option<Self> {
+        let Some(total_seconds) = self.seconds.checked_sub(seconds) else {
+            return None;
+        };
+        let subsec_nanos = (self.nanoseconds % 1_000_000_000) as u32;
+        Some(Self::from_duration(Duration::new(
+            total_seconds,
+            subsec_nanos,
+        )))
+    }
+
+    /// 计算当前时间戳相对更早时间戳 `earlier` 经过的时长；若 `self < earlier` 返回 `None`。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use axutils_time::UnixTimestamp;
+    ///
+    /// let start = UnixTimestamp::from_duration(Duration::from_millis(1_200));
+    /// let end = UnixTimestamp::from_duration(Duration::from_millis(3_700));
+    /// assert_eq!(end.elapsed_since(start), Some(Duration::from_millis(2_500)));
+    /// assert_eq!(start.elapsed_since(end), None);
+    /// ```
+    pub const fn elapsed_since(self, earlier: Self) -> Option<Duration> {
+        self.as_duration().checked_sub(earlier.as_duration())
+    }
+
     /// 以 `u64` 毫秒数返回当前时间戳；若超出 `u64::MAX` 则返回 `None`。
     ///
     /// # Examples

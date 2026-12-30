@@ -7,53 +7,20 @@
 //! - 基于 `thread_local!` 覆盖栈的同步 [`GlobalCell::with_scoped`] 与异步
 //!   [`GlobalCell::with_scoped_async`] 隔离作用域，让测试和局部上下文无需竞争进程级单例。
 
+mod scoped;
+mod singleflight;
+
 use std::{
-    any::Any,
-    cell::RefCell,
     error::Error,
     fmt,
-    future::Future,
-    pin::Pin,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    task::{Context, Poll, Waker},
 };
 
 use crate::error::{ErrorCategory, ErrorMeta};
-
-/// 为每个启用过作用域覆盖的 [`GlobalCell`] 分配进程内唯一非零标识。
-static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
-
-/// 为每次作用域覆盖压栈分配唯一令牌，支持嵌套及异常交错释放时精准移除。
-static NEXT_SCOPE_TOKEN: AtomicU64 = AtomicU64::new(1);
-
-/// 线程局部作用域覆盖栈中的单条记录。
-struct ScopedEntry {
-    /// 目标 [`GlobalCell`] 的唯一标识。
-    cell_id: u64,
-    /// 本次覆盖压栈的唯一令牌。
-    token: u64,
-    /// 类型擦除后的共享覆盖值，读取时按具体 `T` 向下转型。
-    value: Arc<dyn Any + Send + Sync>,
-}
-
-thread_local! {
-    /// 当前线程活跃的作用域覆盖栈；栈顶优先，支持同槽嵌套与多槽共存。
-    static SCOPED_OVERRIDES: RefCell<Vec<ScopedEntry>> = const { RefCell::new(Vec::new()) };
-}
-
-/// 异步惰性单飞初始化门闩的内部状态机。
-enum InitState {
-    /// 当前没有进行中的异步初始化任务。
-    Idle,
-    /// 已有单个领导者正在执行异步初始化；竞争者在 `waiters` 中登记等待唤醒。
-    Initializing {
-        /// 等待领导者结束或取消的异步任务唤醒器列表。
-        waiters: Vec<Waker>,
-    },
-}
+use singleflight::InitState;
 
 /// [`GlobalCell`] 访问或初始化失败的独立状态错误。
 ///
@@ -110,8 +77,10 @@ impl ErrorMeta for GlobalError {
 pub struct GlobalCell<T> {
     /// 进程级全局共享值槽位。
     slot: RwLock<Option<Arc<T>>>,
-    /// 异步单飞初始化门闩，仅协调并发初始化竞争，不跨越 `.await` 持锁。
+    /// 单飞初始化门闩，仅协调并发初始化竞争，不跨越 `.await` 或初始化回调持锁。
     init_gate: Mutex<InitState>,
+    /// 同步单飞初始化等待条件变量，与 `init_gate` 配合实现零 Tokio 线程阻塞唤醒。
+    init_condvar: Condvar,
     /// 惰性分配的槽位唯一标识；`0` 表示从未参与局部作用域覆盖。
     scope_id: AtomicU64,
     /// 当前进程中针对本槽位处于活跃状态的作用域覆盖数量。
@@ -146,6 +115,7 @@ impl<T> GlobalCell<T> {
         Self {
             slot: RwLock::new(None),
             init_gate: Mutex::new(InitState::Idle),
+            init_condvar: Condvar::new(),
             scope_id: AtomicU64::new(0),
             scoped_active: AtomicUsize::new(0),
         }
@@ -207,242 +177,14 @@ impl<T: Send + Sync + 'static> GlobalCell<T> {
         let mut guard = write_unpoisoned(&self.slot);
         guard.take()
     }
-
-    /// 异步惰性单飞初始化并获取共享实例。
-    ///
-    /// - 若当前已存在局部作用域覆盖或全局槽已初始化，直接返回现有实例，不调用 `init`；
-    /// - 多个并发任务同时发现未初始化时，仅有一个领导者任务执行 `init()`，其余任务通过纯标准库
-    ///   [`Waker`] 队列挂起等待（全程不持锁跨越 `.await`，也不依赖任何特定异步运行时）；
-    /// - 若领导者返回 `Err(e)`、发生 panic 或其 Future 被外部取消丢弃，RAII 守卫会立即复位状态
-    ///   并唤醒等待者，使后续任务能够无缝接棒重试，绝不死锁。
-    pub async fn get_or_try_init_async<F, Fut, E>(&self, init: F) -> Result<Arc<T>, E>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<T, E>>,
-    {
-        let mut init = Some(init);
-
-        loop {
-            // 先走快路径：命中局部覆盖或已有全局值时直接返回。
-            if let Ok(existing) = self.get() {
-                return Ok(existing);
-            }
-
-            // 进入单飞门闩争抢领导权，临界区内只检查状态与切换枚举，不执行异步逻辑。
-            let became_leader = {
-                let mut gate = lock_unpoisoned(&self.init_gate);
-                if let Some(existing) = read_unpoisoned(&self.slot).as_ref().map(Arc::clone) {
-                    return Ok(existing);
-                }
-                match &*gate {
-                    InitState::Idle => {
-                        *gate = InitState::Initializing {
-                            waiters: Vec::new(),
-                        };
-                        true
-                    }
-                    InitState::Initializing { .. } => false,
-                }
-            };
-
-            if became_leader {
-                // 守卫确保无论成功、失败、panic 还是 Future 被取消，都能复位门闩并唤醒等待者。
-                let leader_guard = InitLeaderGuard { cell: self };
-                let factory = init.take().expect("每个调用最多成为一次异步初始化领导者");
-                let value = factory().await?;
-
-                // 先落盘全局槽，再释放守卫唤醒等待者，保证被唤醒任务立即可见新值。
-                let shared = {
-                    let mut slot = write_unpoisoned(&self.slot);
-                    Arc::clone(slot.get_or_insert_with(|| Arc::new(value)))
-                };
-                drop(leader_guard);
-                return Ok(shared);
-            }
-
-            // 未抢到领导权时等待当前领导者结束，然后重新进入循环检查结果或接棒。
-            WaitInitFuture { cell: self }.await;
-        }
-    }
-
-    /// 在当前线程同步闭包作用域内临时覆盖本槽位的返回值，不影响其他线程与全局槽。
-    ///
-    /// 支持嵌套调用（内层覆盖外层）；闭包正常返回或 panic unwind 时均由 RAII 守卫自动恢复。
-    pub fn with_scoped<R>(&self, temp: T, f: impl FnOnce() -> R) -> R {
-        let _guard = self.enter_scoped(Arc::new(temp));
-        f()
-    }
-
-    /// 在异步 Future 执行期间以局部作用域临时覆盖本槽位的返回值，且与其他并发任务完全隔离。
-    ///
-    /// 每次 `Future::poll` 进入前压入当前线程局部覆盖栈，poll 返回或 unwind 时立即弹出，
-    /// 因此跨线程迁移或同线程多任务交替轮询均不会串味。
-    pub async fn with_scoped_async<F>(&self, temp: T, fut: F) -> F::Output
-    where
-        F: Future,
-    {
-        ScopedFuture {
-            cell: self,
-            scoped: Arc::new(temp),
-            future: Box::pin(fut),
-        }
-        .await
-    }
-
-    /// 惰性获取或分配本槽位的唯一非零作用域标识。
-    fn ensure_scope_id(&self) -> u64 {
-        let current = self.scope_id.load(Ordering::Relaxed);
-        if current != 0 {
-            return current;
-        }
-        let candidate = NEXT_SCOPE_ID.fetch_add(1, Ordering::Relaxed);
-        match self
-            .scope_id
-            .compare_exchange(0, candidate, Ordering::AcqRel, Ordering::Acquire)
-        {
-            Ok(_) => candidate,
-            Err(existing) => existing,
-        }
-    }
-
-    /// 在当前线程局部覆盖栈中自顶向下查找本槽位的最新覆盖值。
-    fn lookup_scoped(&self) -> Option<Arc<T>> {
-        let cell_id = self.scope_id.load(Ordering::Acquire);
-        if cell_id == 0 {
-            return None;
-        }
-        SCOPED_OVERRIDES.with(|stack| {
-            let stack = stack.borrow();
-            stack
-                .iter()
-                .rev()
-                .find(|entry| entry.cell_id == cell_id)
-                .and_then(|entry| Arc::clone(&entry.value).downcast::<T>().ok())
-        })
-    }
-
-    /// 将覆盖值压入当前线程局部覆盖栈并返回负责弹出恢复的 RAII 守卫。
-    fn enter_scoped(&self, value: Arc<T>) -> ScopedTlsGuard<'_> {
-        let cell_id = self.ensure_scope_id();
-        let token = NEXT_SCOPE_TOKEN.fetch_add(1, Ordering::Relaxed);
-        // 先完成当前线程 TLS 压栈，再递增活跃计数并立即构造 RAII 守卫，
-        // 避免线程析构期访问 TLS 触发 panic 时造成 `scoped_active` 计数永久泄漏。
-        SCOPED_OVERRIDES.with(|stack| {
-            stack.borrow_mut().push(ScopedEntry {
-                cell_id,
-                token,
-                value,
-            });
-        });
-        self.scoped_active.fetch_add(1, Ordering::Release);
-        ScopedTlsGuard {
-            active_counter: &self.scoped_active,
-            token,
-        }
-    }
-}
-
-/// 局部作用域覆盖的 RAII 恢复守卫；销毁时移除对应线程局部条目并递减活跃计数。
-struct ScopedTlsGuard<'a> {
-    /// 对应 [`GlobalCell`] 的活跃覆盖计数器。
-    active_counter: &'a AtomicUsize,
-    /// 本次压栈的唯一令牌，用于精准移除。
-    token: u64,
-}
-
-impl Drop for ScopedTlsGuard<'_> {
-    /// 即使在 panic unwind 路径下也可靠移除覆盖条目并归还活跃计数。
-    fn drop(&mut self) {
-        let _ = SCOPED_OVERRIDES.try_with(|stack| {
-            let mut stack = stack.borrow_mut();
-            if let Some(pos) = stack.iter().rposition(|entry| entry.token == self.token) {
-                stack.remove(pos);
-            }
-        });
-        self.active_counter.fetch_sub(1, Ordering::Release);
-    }
-}
-
-/// 每次 `poll` 进出时自动切换线程局部覆盖栈的纯标准库异步包装器。
-struct ScopedFuture<'a, T: Send + Sync + 'static, F> {
-    /// 目标全局槽引用。
-    cell: &'a GlobalCell<T>,
-    /// 本异步任务独享的临时覆盖值。
-    scoped: Arc<T>,
-    /// 堆固定后的内部 Future，使外层结构无需 `unsafe` 即可满足 `Unpin` 轮询。
-    future: Pin<Box<F>>,
-}
-
-impl<T: Send + Sync + 'static, F: Future> Future for ScopedFuture<'_, T, F> {
-    type Output = F::Output;
-
-    /// 进入轮询前压入当前线程覆盖，返回（含 `Pending` / `Ready` / unwind）时立即弹出。
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let _guard = self.cell.enter_scoped(Arc::clone(&self.scoped));
-        self.future.as_mut().poll(cx)
-    }
-}
-
-/// 异步单飞初始化领导者的 RAII 清理守卫。
-struct InitLeaderGuard<'a, T> {
-    /// 所属全局槽引用。
-    cell: &'a GlobalCell<T>,
-}
-
-impl<T> Drop for InitLeaderGuard<'_, T> {
-    /// 将门闩复位为 [`InitState::Idle`] 并在锁外批量唤醒所有等待者。
-    fn drop(&mut self) {
-        let waiters = {
-            let mut gate = lock_unpoisoned(&self.cell.init_gate);
-            match std::mem::replace(&mut *gate, InitState::Idle) {
-                InitState::Idle => Vec::new(),
-                InitState::Initializing { waiters } => waiters,
-            }
-        };
-        for waker in waiters {
-            waker.wake();
-        }
-    }
-}
-
-/// 等待当前异步初始化领导者结束的纯标准库 Future。
-struct WaitInitFuture<'a, T> {
-    /// 所属全局槽引用。
-    cell: &'a GlobalCell<T>,
-}
-
-impl<T> Future for WaitInitFuture<'_, T> {
-    type Output = ();
-
-    /// 检查门闩状态：已复位则立即就绪，否则登记去重后的 `Waker` 挂起。
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut gate = lock_unpoisoned(&self.cell.init_gate);
-        match &mut *gate {
-            InitState::Idle => Poll::Ready(()),
-            InitState::Initializing { waiters } => {
-                if !waiters
-                    .iter()
-                    .any(|existing| existing.will_wake(cx.waker()))
-                {
-                    waiters.push(cx.waker().clone());
-                }
-                Poll::Pending
-            }
-        }
-    }
-}
-
-/// 获取互斥锁并在发生锁中毒时恢复内部状态。
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 获取读写锁读守卫并在发生锁中毒时恢复内部状态。
-fn read_unpoisoned<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+pub(super) fn read_unpoisoned<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 获取读写锁写守卫并在发生锁中毒时恢复内部状态。
-fn write_unpoisoned<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+pub(super) fn write_unpoisoned<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(PoisonError::into_inner)
 }

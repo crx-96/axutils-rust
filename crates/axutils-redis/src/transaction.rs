@@ -187,6 +187,35 @@ impl RedisTransaction {
         self.push(command)
     }
 
+    /// 排队以毫秒为单位的 `PEXPIRE`。
+    pub fn pexpire<K: AsRef<[u8]>>(
+        &mut self,
+        key_value: K,
+        ttl: Duration,
+    ) -> Result<(), RedisError> {
+        let millis = duration_millis(ttl)?;
+        let key_value = self.key(&key_value)?;
+        let mut command = redis_cmd("PEXPIRE");
+        command.arg(key_value).arg(millis);
+        self.push(command)
+    }
+
+    /// 排队 `INCRBY`。
+    pub fn incr_by<K: AsRef<[u8]>>(&mut self, key_value: K, delta: i64) -> Result<(), RedisError> {
+        let key_value = self.key(&key_value)?;
+        let mut command = redis_cmd("INCRBY");
+        command.arg(key_value).arg(delta);
+        self.push(command)
+    }
+
+    /// 排队 `DECRBY`。
+    pub fn decr_by<K: AsRef<[u8]>>(&mut self, key_value: K, delta: i64) -> Result<(), RedisError> {
+        let key_value = self.key(&key_value)?;
+        let mut command = redis_cmd("DECRBY");
+        command.arg(key_value).arg(delta);
+        self.push(command)
+    }
+
     /// 排队 `PERSIST`。
     pub fn persist<K: AsRef<[u8]>>(&mut self, key_value: K) -> Result<(), RedisError> {
         let key_value = self.key(&key_value)?;

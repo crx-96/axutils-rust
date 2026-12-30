@@ -122,10 +122,14 @@ pub(crate) fn ensure_regular_file(
 }
 
 /// 在任何复制副作用前拒绝词法相同的源与目标路径；不检测硬链接或规范化别名。
-pub(crate) fn validate_copy_paths(source: &Path, destination: &Path) -> Result<(), FsError> {
+pub(crate) fn validate_copy_paths(
+    operation: &'static str,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), FsError> {
     if source == destination {
         return Err(FsError::PairIo {
-            operation: OP_COPY_FILE,
+            operation,
             source: source.to_path_buf(),
             destination: destination.to_path_buf(),
             kind: io::ErrorKind::InvalidInput,
@@ -255,7 +259,7 @@ pub fn copy_file<P: AsRef<Path>, Q: AsRef<Path>>(
 ) -> Result<u64, FsError> {
     let source = source.as_ref();
     let destination = destination.as_ref();
-    validate_copy_paths(source, destination)?;
+    validate_copy_paths(OP_COPY_FILE, source, destination)?;
 
     ensure_regular_file(
         OP_COPY_FILE,
@@ -347,7 +351,8 @@ pub fn write_atomic<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> Res
         .unwrap_or("target");
 
     // 1. 在同目录以 create_new 创建唯一临时文件，保证同文件系统原子 rename。
-    let (tmp_path, mut tmp_file) = create_atomic_temp_file(parent, file_name, path)?;
+    let (tmp_path, mut tmp_file) = create_atomic_temp_file(parent, file_name)
+        .map_err(|error| io_error(OP_WRITE_ATOMIC, path, &error))?;
 
     // 2. 写入全量数据并刷盘后关闭文件句柄（Windows 上 rename 前必须先关闭写入句柄）。
     let write_result = tmp_file
@@ -370,11 +375,10 @@ pub fn write_atomic<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> Res
 }
 
 /// 在 `parent` 目录中独占创建原子写使用的临时文件，自动重试避开偶发重名。
-fn create_atomic_temp_file(
+pub(crate) fn create_atomic_temp_file(
     parent: &Path,
     file_name: &str,
-    target_path: &Path,
-) -> Result<(PathBuf, File), FsError> {
+) -> io::Result<(PathBuf, File)> {
     let pid = process::id();
     for _ in 0..ATOMIC_TMP_MAX_ATTEMPTS {
         let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -386,14 +390,10 @@ fn create_atomic_temp_file(
         {
             Ok(file) => return Ok((candidate, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(io_error(OP_WRITE_ATOMIC, target_path, &error)),
+            Err(error) => return Err(error),
         }
     }
-    Err(FsError::Io {
-        operation: OP_WRITE_ATOMIC,
-        path: target_path.to_path_buf(),
-        kind: io::ErrorKind::AlreadyExists,
-    })
+    Err(io::Error::from(io::ErrorKind::AlreadyExists))
 }
 
 /// 以内核追加模式打开（不存在则创建）并写入全部字节。

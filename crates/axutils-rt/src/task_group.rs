@@ -120,6 +120,28 @@ impl TaskGroup {
         Ok(handle.spawn(tracked))
     }
 
+    /// 在线性化门闩保护下向显式 [`Handle`] 登记受跟踪异步任务。
+    ///
+    /// 适合在非 Tokio 线程中向指定 runtime 提交受任务组管理的后台任务；任务组已关闭时返回
+    /// [`RtError::TaskGroupClosed`]。
+    pub fn spawn_on<F>(&self, handle: &Handle, future: F) -> Result<JoinHandle<F::Output>, RtError>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let gate = self
+            .inner
+            .gate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *gate {
+            return Err(RtError::TaskGroupClosed);
+        }
+        let tracked = self.inner.tracker.track_future(future);
+        drop(gate);
+        Ok(handle.spawn(tracked))
+    }
+
     /// 在线性化门闩保护下登记阻塞闭包任务。
     ///
     /// 任务组已关闭时返回 [`RtError::TaskGroupClosed`]；缺少 runtime 时返回
@@ -163,6 +185,26 @@ impl TaskGroup {
     /// 广播协作式取消通知，不关闭登记门闩也不 abort 任务。
     pub fn cancel(&self) {
         self.inner.cancel.cancel();
+    }
+
+    /// 仅关闭任务组登记门闩（不广播取消令牌），并等待全部在途任务在 `grace` 内自然退出。
+    ///
+    /// 适用于停机排空或灰度下线阶段，先让已有任务自然收尾而非立即中断；参数与 runtime 校验
+    /// 语义与 [`Self::shutdown`] 完全一致。
+    pub async fn drain(&self, grace: Duration) -> Result<(), RtError> {
+        if grace > MAX_TASK_GROUP_GRACE {
+            return Err(RtError::InvalidConfig {
+                field: "task_group_grace",
+            });
+        }
+        try_current_handle()?;
+        self.close();
+        match timeout(grace, self.inner.tracker.wait()).await {
+            Ok(()) => Ok(()),
+            Err(_) => Err(RtError::TaskGroupShutdownTimeout {
+                remaining_tasks: self.remaining_tasks(),
+            }),
+        }
     }
 
     /// 执行 `close`、`cancel` 并使用纯 `tokio::time::timeout` 等待全部任务退出。

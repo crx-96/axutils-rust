@@ -1,12 +1,13 @@
 //! 日志级别、输出目标、滚动策略与过滤配置。
 
 use std::{
+    env,
     error::Error as StdError,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
 
-use tracing::Dispatch;
+use tracing::{Dispatch, dispatcher};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -39,6 +40,16 @@ impl LogLevel {
             Self::Error => "error",
         }
     }
+}
+
+/// 控制台日志输出目标流。
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum LogStream {
+    /// 输出到进程标准输出（默认）。
+    #[default]
+    Stdout,
+    /// 输出到进程标准错误流，适合 CLI 工具避免污染管道数据。
+    Stderr,
 }
 
 /// 日志文件的切分策略。
@@ -149,8 +160,16 @@ impl LogFileConfig {
 /// [`LogGuard`] 保证退出前刷盘。本配置不会读取 `RUST_LOG` 环境变量。
 #[derive(Clone)]
 pub struct LogConfig {
-    /// 是否输出到标准输出。
+    /// 是否启用控制台输出（具体输出到 stdout 还是 stderr 由 `stream` 决定）。
     pub(crate) stdout: bool,
+    /// 控制台日志输出目标流（默认 [`LogStream::Stdout`]）。
+    pub(crate) stream: LogStream,
+    /// 是否启用 ANSI 彩色转义码（默认 `false`）。
+    pub(crate) ansi: bool,
+    /// 是否在日志中附加线程 ID（默认 `false`）。
+    pub(crate) thread_ids: bool,
+    /// 是否在日志中附加源码文件名与行号（默认 `false`）。
+    pub(crate) file_line: bool,
     /// 未被 directive 覆盖时的默认最低日志级别。
     pub(crate) level: LogLevel,
     /// 可选的滚动日志文件配置。
@@ -165,6 +184,10 @@ impl fmt::Debug for LogConfig {
         formatter
             .debug_struct("LogConfig")
             .field("stdout", &self.stdout)
+            .field("stream", &self.stream)
+            .field("ansi", &self.ansi)
+            .field("thread_ids", &self.thread_ids)
+            .field("file_line", &self.file_line)
             .field("level", &self.level)
             .field("file", &self.file)
             .field("has_directives", &self.directives.is_some())
@@ -177,6 +200,10 @@ impl Default for LogConfig {
     fn default() -> Self {
         Self {
             stdout: true,
+            stream: LogStream::Stdout,
+            ansi: false,
+            thread_ids: false,
+            file_line: false,
             level: LogLevel::Info,
             file: None,
             directives: None,
@@ -231,6 +258,128 @@ impl LogConfig {
         self
     }
 
+    /// 设置控制台日志输出目标流（`Stdout` 或 `Stderr`）；仅在启用控制台输出时生效。
+    #[must_use]
+    pub const fn with_stream(mut self, stream: LogStream) -> Self {
+        self.stream = stream;
+        self
+    }
+
+    /// 设置是否启用 ANSI 彩色转义码（默认 `false`）。
+    #[must_use]
+    pub const fn with_ansi(mut self, enabled: bool) -> Self {
+        self.ansi = enabled;
+        self
+    }
+
+    /// 设置是否在日志输出中附加当前线程 ID（默认 `false`）。
+    #[must_use]
+    pub const fn with_thread_ids(mut self, enabled: bool) -> Self {
+        self.thread_ids = enabled;
+        self
+    }
+
+    /// 设置是否在日志输出中附加源码文件名与行号（默认 `false`）。
+    #[must_use]
+    pub const fn with_file_line(mut self, enabled: bool) -> Self {
+        self.file_line = enabled;
+        self
+    }
+
+    /// 显式从指定环境变量名读取并叠加过滤指令（绝不隐式读取 `RUST_LOG`）。
+    ///
+    /// - 环境变量名空、含 `=` 或 NUL 时返回 `LogError::InvalidConfig { field: "filter" }`；
+    /// - 环境变量未设置或为纯空白时保持当前配置不变；
+    /// - 环境变量存在非空值时立即执行与 [`Self::with_directives`] 相同的严格白名单校验，
+    ///   并叠加在已有指令之后（使环境变量规则拥有更高优先级）。
+    pub fn with_env_directives(mut self, env_var: &str) -> Result<Self, LogError> {
+        if env_var.is_empty() || env_var.contains('=') || env_var.contains('\0') {
+            return Err(LogError::InvalidConfig { field: "filter" });
+        }
+        self.apply_env_directives_value(env::var(env_var))?;
+        Ok(self)
+    }
+
+    /// 将已读取的环境变量结果校验并叠加到当前过滤指令（抽离以支持无全局环境变量副作用的单元测试）。
+    fn apply_env_directives_value(
+        &mut self,
+        value: Result<String, env::VarError>,
+    ) -> Result<(), LogError> {
+        let raw = match value {
+            Ok(val) => val,
+            Err(env::VarError::NotPresent) => return Ok(()),
+            Err(env::VarError::NotUnicode(_)) => {
+                return Err(LogError::InvalidConfig { field: "filter" });
+            }
+        };
+        if raw.trim().is_empty() {
+            return Ok(());
+        }
+        let normalized = dispatch::normalize_directives(&raw)
+            .map_err(|_| LogError::InvalidConfig { field: "filter" })?;
+        let combined = match self.directives.take() {
+            Some(existing) => format!("{existing},{normalized}"),
+            None => normalized,
+        };
+        self.directives = Some(combined);
+        let _ = dispatch::build_filter(self)?;
+        Ok(())
+    }
+
+    /// 返回当前是否启用控制台输出。
+    #[must_use]
+    pub const fn stdout(&self) -> bool {
+        self.stdout
+    }
+
+    /// 返回当前控制台输出流目标。
+    #[must_use]
+    pub const fn stream(&self) -> LogStream {
+        self.stream
+    }
+
+    /// 返回是否启用 ANSI 彩色输出。
+    #[must_use]
+    pub const fn ansi(&self) -> bool {
+        self.ansi
+    }
+
+    /// 返回是否输出线程 ID。
+    #[must_use]
+    pub const fn thread_ids(&self) -> bool {
+        self.thread_ids
+    }
+
+    /// 返回是否输出源码文件与行号。
+    #[must_use]
+    pub const fn file_line(&self) -> bool {
+        self.file_line
+    }
+
+    /// 返回当前默认最低日志级别。
+    #[must_use]
+    pub const fn level(&self) -> LogLevel {
+        self.level
+    }
+
+    /// 返回当前配置的滚动日志文件引用（如已设置）。
+    #[must_use]
+    pub fn file(&self) -> Option<&LogFileConfig> {
+        self.file.as_ref()
+    }
+
+    /// 在受控局部 [`Dispatch`] 作用域内执行同步闭包，并在退出作用域后可靠刷盘。
+    ///
+    /// 保证 [`LogGuard`] 晚于 [`dispatcher::with_default`] 析构，避免手动管理时因释放顺序
+    /// 颠倒丢失尾部异步日志。
+    pub fn run_scoped<F, R>(&self, f: F) -> Result<R, LogError>
+    where
+        F: FnOnce() -> R,
+    {
+        let (dispatch, _guard) = self.build_dispatch()?;
+        Ok(dispatcher::with_default(&dispatch, f))
+    }
+
     /// 基于当前配置构建局部作用域 [`Dispatch`] 与对应刷盘守卫 [`LogGuard`]。
     ///
     /// 该方法不会修改进程级全局 subscriber，适合与 [`tracing::dispatcher::with_default`]
@@ -253,5 +402,45 @@ impl LogConfig {
     /// 基于当前配置安装进程级全局 `tracing` subscriber 并返回刷盘守卫 [`LogGuard`]。
     pub fn init_global(&self) -> Result<LogGuard, LogError> {
         dispatch::init_global_from_ref(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env::VarError, ffi::OsString};
+
+    use super::LogConfig;
+    use crate::LogError;
+
+    #[test]
+    fn apply_env_directives_handles_stacking_blank_invalid_and_non_unicode() {
+        let mut cfg = LogConfig::new().with_directives("app=warn");
+        cfg.apply_env_directives_value(Ok("app=debug,net=error".to_owned()))
+            .unwrap();
+        assert_eq!(
+            cfg.directives.as_deref(),
+            Some("app=warn,app=debug,net=error")
+        );
+
+        // 纯空白与缺失不改变已有指令。
+        cfg.apply_env_directives_value(Ok("   \t ".to_owned()))
+            .unwrap();
+        cfg.apply_env_directives_value(Err(VarError::NotPresent))
+            .unwrap();
+        assert_eq!(
+            cfg.directives.as_deref(),
+            Some("app=warn,app=debug,net=error")
+        );
+
+        // 非法级别拼写与非 UTF-8 环境变量均被拒绝。
+        let mut bad = LogConfig::new();
+        assert_eq!(
+            bad.apply_env_directives_value(Ok("warning".to_owned())),
+            Err(LogError::InvalidConfig { field: "filter" })
+        );
+        assert_eq!(
+            bad.apply_env_directives_value(Err(VarError::NotUnicode(OsString::from("bad")))),
+            Err(LogError::InvalidConfig { field: "filter" })
+        );
     }
 }

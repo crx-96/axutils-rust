@@ -19,7 +19,7 @@ mod dispatch;
 mod error;
 mod guard;
 
-pub use config::{LogConfig, LogFileConfig, LogLevel, LogRotation};
+pub use config::{LogConfig, LogFileConfig, LogLevel, LogRotation, LogStream};
 pub use dispatch::{build_dispatch, init_global};
 pub use error::LogError;
 pub use guard::LogGuard;

@@ -988,3 +988,127 @@ fn unix_format_matches_time_crate_across_boundaries() {
         }
     }
 }
+
+#[test]
+fn parse_rfc3339_checked_sub_elapsed_and_offset_hm() {
+    use std::time::Duration;
+
+    use axutils_core::error::{ErrorCategory, ErrorMeta};
+    use axutils_time::{
+        DateTimeTemplate, TimeError, TimeZoneOffset, UnixTimestamp, format_unix_millis,
+        parse_rfc3339_unix_millis, parse_rfc3339_unix_seconds,
+    };
+
+    // RFC 3339 正常解析与往返（含正负时间戳、小写 t/z、半小时偏移、1-9 位小数秒）。
+    assert_eq!(
+        parse_rfc3339_unix_seconds("1970-01-01T00:00:00Z").unwrap(),
+        0
+    );
+    assert_eq!(
+        parse_rfc3339_unix_seconds("1970-01-01t08:00:00+08:00").unwrap(),
+        0
+    );
+    assert_eq!(
+        parse_rfc3339_unix_seconds("1970-01-01T00:00:00z").unwrap(),
+        0
+    );
+    assert_eq!(
+        parse_rfc3339_unix_millis("1970-01-01T00:00:00.5Z").unwrap(),
+        500
+    );
+    assert_eq!(
+        parse_rfc3339_unix_millis("1970-01-01T00:00:00.05Z").unwrap(),
+        50
+    );
+    assert_eq!(
+        parse_rfc3339_unix_millis("1970-01-01T00:00:00.123456789Z").unwrap(),
+        123
+    );
+    assert_eq!(
+        parse_rfc3339_unix_seconds("1969-12-31T23:59:59.500Z").unwrap(),
+        -1
+    );
+    assert_eq!(
+        parse_rfc3339_unix_millis("1969-12-31T23:59:59.999Z").unwrap(),
+        -1
+    );
+    assert_eq!(
+        parse_rfc3339_unix_seconds("2024-02-29T05:30:00+05:30").unwrap(),
+        1_709_164_800
+    );
+
+    for millis in [-2_203_891_201_000_i64, -1_001, -1, 0, 1, 1_709_164_800_987] {
+        for off in [
+            TimeZoneOffset::UTC,
+            TimeZoneOffset::DEFAULT,
+            TimeZoneOffset::from_hm(5, 30).unwrap(),
+            TimeZoneOffset::from_hm(-3, -30).unwrap(),
+        ] {
+            let text = format_unix_millis(millis, off, &DateTimeTemplate::RFC3339_MILLIS).unwrap();
+            assert_eq!(parse_rfc3339_unix_millis(&text).unwrap(), millis);
+        }
+    }
+
+    // 非法 RFC 3339 拒绝与错误元数据检查。
+    for invalid in [
+        "",
+        "1970-01-01 00:00:00Z",
+        "1970-01-01T00:00:00",
+        "1970-01-01T00:00:00.Z",
+        "1970-01-01T00:00:00.1234567890Z",
+        "2023-02-29T00:00:00Z",
+        "1970-01-01T24:00:00Z",
+        "1970-01-01T00:60:00Z",
+        "1970-01-01T00:00:60Z",
+        "1970-01-01T00:00:00+24:00",
+        "1970-01-01T00:00:00+00:60",
+        "1970-01-01T00:00:00Z ",
+    ] {
+        let err = parse_rfc3339_unix_millis(invalid).unwrap_err();
+        assert_eq!(err, TimeError::InvalidRfc3339, "input={invalid}");
+        assert_eq!(err.category(), ErrorCategory::InvalidInput);
+        assert_eq!(err.error_code(), "time_invalid_rfc3339");
+        assert!(!err.to_string().contains(invalid) || invalid.is_empty());
+    }
+
+    // TimeZoneOffset::from_hm 正负与冲突校验。
+    assert_eq!(TimeZoneOffset::from_hm(5, 30).unwrap().as_seconds(), 19_800);
+    assert_eq!(
+        TimeZoneOffset::from_hm(-3, -30).unwrap().as_seconds(),
+        -12_600
+    );
+    assert_eq!(
+        TimeZoneOffset::from_hm(0, -30).unwrap().as_seconds(),
+        -1_800
+    );
+    assert!(matches!(
+        TimeZoneOffset::from_hm(24, 0),
+        Err(TimeError::OffsetHoursOutOfRange { hours: 24 })
+    ));
+    assert!(matches!(
+        TimeZoneOffset::from_hm(-3, 30),
+        Err(TimeError::OffsetSecondsOutOfRange { .. })
+    ));
+    assert!(matches!(
+        TimeZoneOffset::from_hm(3, -30),
+        Err(TimeError::OffsetSecondsOutOfRange { .. })
+    ));
+    assert!(matches!(
+        TimeZoneOffset::from_hm(0, 60),
+        Err(TimeError::OffsetSecondsOutOfRange { .. })
+    ));
+
+    // UnixTimestamp::checked_sub_seconds & elapsed_since。
+    let start = UnixTimestamp::from_duration(Duration::new(100, 250_000_000));
+    let end = UnixTimestamp::from_duration(Duration::new(160, 750_000_000));
+    assert_eq!(
+        end.checked_sub_seconds(60).unwrap().as_duration(),
+        Duration::new(100, 750_000_000)
+    );
+    assert_eq!(start.checked_sub_seconds(101), None);
+    assert_eq!(
+        end.elapsed_since(start),
+        Some(Duration::new(60, 500_000_000))
+    );
+    assert_eq!(start.elapsed_since(end), None);
+}

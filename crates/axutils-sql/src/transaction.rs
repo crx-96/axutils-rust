@@ -292,6 +292,65 @@ impl<'c, DB: Database> SqlTransaction<'c, DB> {
         result
     }
 
+    /// 在当前事务内最多读取一条标量查询的第一列；空结果返回 `Ok(None)`。
+    pub async fn fetch_scalar_optional<'q, T>(
+        &mut self,
+        query: QueryScalar<'q, DB, T, DB::Arguments>,
+    ) -> Result<Option<T>, SqlError>
+    where
+        T: Send + Unpin,
+        (T,): for<'r> FromRow<'r, DB::Row>,
+        DB::Arguments: IntoArguments<DB>,
+        for<'e> &'e mut DB::Connection: Executor<'e, Database = DB>,
+    {
+        let started = telemetry::start_timer();
+        let result = match ensure_runtime() {
+            Ok(()) => query
+                .fetch_optional(&mut *self.inner)
+                .await
+                .map_err(|error| SqlError::from_upstream(&error)),
+            Err(error) => Err(error),
+        };
+        let rows = usize::from(result.as_ref().ok().is_some_and(Option::is_some));
+        telemetry::record_result(
+            "tx_fetch_scalar_optional",
+            self.driver_name,
+            rows,
+            0,
+            &result,
+            started,
+        );
+        result
+    }
+
+    /// 在当前事务内有界收集标量查询全部行的第一列（受 `self.max_rows` 截断约束）。
+    pub async fn fetch_all_scalar<'q, T>(
+        &mut self,
+        query: QueryScalar<'q, DB, T, DB::Arguments>,
+    ) -> Result<Vec<T>, SqlError>
+    where
+        T: Send + Unpin,
+        (T,): for<'r> FromRow<'r, DB::Row>,
+        DB::Arguments: IntoArguments<DB>,
+        for<'e> &'e mut DB::Connection: Executor<'e, Database = DB>,
+    {
+        let started = telemetry::start_timer();
+        let result = match ensure_runtime() {
+            Ok(()) => collect_bounded_rows(query.fetch(&mut *self.inner), self.max_rows).await,
+            Err(error) => Err(error),
+        };
+        let rows = observed_vec_rows(&result);
+        telemetry::record_result(
+            "tx_fetch_all_scalar",
+            self.driver_name,
+            rows,
+            self.max_rows,
+            &result,
+            started,
+        );
+        result
+    }
+
     /// 提交当前事务，错误经脱敏后返回 [`SqlError`]。
     pub async fn commit(self) -> Result<(), SqlError> {
         let started = telemetry::start_timer();

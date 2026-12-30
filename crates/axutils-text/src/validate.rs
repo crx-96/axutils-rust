@@ -335,3 +335,70 @@ pub fn has_nul(value: &str) -> bool {
 pub fn is_nonblank_no_nul(value: &str) -> bool {
     !has_nul(value) && !value.trim().is_empty()
 }
+
+/// 校验 18 位中国大陆第二代居民身份证号码格式、公历出生日期与 ISO 7064 MOD 11-2 校验位。
+///
+/// 零第三方依赖，纯字节算术校验：
+/// - 长度严格为 18 字节 ASCII；前 17 位为数字，末位为数字或 `X`/`x`；
+/// - 第 1–2 位省级行政区代码首字节非 `0`，第 7–14 位为合法公历日期（含 4/100/400 闰年规则，
+///   年份范围为 `1900..=2099`）；
+/// - 按 GB 11643-1999 权重与校验码表核验末位校验码。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_text::validate;
+///
+/// assert!(validate::is_id_card_cn("11010519491231002X"));
+/// assert!(validate::is_id_card_cn("11010519491231002x"));
+/// assert!(!validate::is_id_card_cn("110105194912310021"));
+/// assert!(!validate::is_id_card_cn("11010520230229002X"));
+/// ```
+#[must_use]
+pub fn is_id_card_cn(value: &str) -> bool {
+    /// GB 11643-1999 前 17 位加权因子。
+    const WEIGHTS: [u32; 17] = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+    /// 模 11 余数对应的第 18 位校验字符表（大写）。
+    const CHECK_CODES: [u8; 11] = *b"10X98765432";
+
+    let bytes = value.as_bytes();
+    if bytes.len() != 18 || bytes[0] == b'0' {
+        return false;
+    }
+
+    let mut weighted_sum = 0u32;
+    for (idx, &byte) in bytes[..17].iter().enumerate() {
+        if !byte.is_ascii_digit() {
+            return false;
+        }
+        weighted_sum += u32::from(byte - b'0') * WEIGHTS[idx];
+    }
+
+    let year = (u32::from(bytes[6] - b'0') * 1000)
+        + (u32::from(bytes[7] - b'0') * 100)
+        + (u32::from(bytes[8] - b'0') * 10)
+        + u32::from(bytes[9] - b'0');
+    let month = (u32::from(bytes[10] - b'0') * 10) + u32::from(bytes[11] - b'0');
+    let day = (u32::from(bytes[12] - b'0') * 10) + u32::from(bytes[13] - b'0');
+    if !(1900..=2099).contains(&year) || !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return false,
+    };
+    if day > max_day {
+        return false;
+    }
+
+    let expected = CHECK_CODES[(weighted_sum % 11) as usize];
+    bytes[17].to_ascii_uppercase() == expected
+}

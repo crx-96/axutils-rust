@@ -123,6 +123,9 @@ foreach ($pkg in @(
 cargo login
 
 # 2. 本地全工作区打包演练（按 L0 -> L1 -> L2 -> L3 -> L4 拓扑顺序模拟发布）
+# 注：Windows 含非 ASCII 仓库路径下，独立 tarball 不继承根 Cargo.toml 的 debug = false，
+# 编译 `ring` 可能触发 MSVC D8050，设置 CARGO_PROFILE_DEV_DEBUG=false 即可规避：
+$env:CARGO_PROFILE_DEV_DEBUG = "false"
 cargo publish --workspace --dry-run
 
 # 3. 正式一键按四层 DAG 顺序发布全部 18 个发布包（自动跳过 publish = false 的 axutils-testkit 与 xtask）

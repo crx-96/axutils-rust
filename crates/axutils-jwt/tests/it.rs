@@ -1708,3 +1708,67 @@ fn tracing_events_emit_redacted_metadata_only() {
     assert!(!rendered.contains(sentinel_sub));
     assert!(!rendered.contains("SENTINEL_BAD_TOKEN"));
 }
+
+#[test]
+fn verify_dynamic_validation_and_capability_queries_work() {
+    let secret = [0x33u8; 32];
+    let signer_only = JwtCodec::signer(
+        JwtAlgorithm::Hs256,
+        JwtSigningKey::from_hmac_secret(secret).unwrap(),
+    )
+    .unwrap();
+    assert!(signer_only.can_sign());
+    assert!(!signer_only.can_verify());
+
+    let verifier_only = JwtCodec::verifier(
+        JwtAlgorithm::Hs256,
+        JwtVerificationKey::from_hmac_secret(secret).unwrap(),
+        JwtValidation::new(),
+    )
+    .unwrap();
+    assert!(!verifier_only.can_sign());
+    assert!(verifier_only.can_verify());
+
+    let duplex = JwtCodec::duplex(
+        JwtAlgorithm::Hs256,
+        JwtSigningKey::from_hmac_secret(secret).unwrap(),
+        JwtVerificationKey::from_hmac_secret(secret).unwrap(),
+        JwtValidation::new(),
+    )
+    .unwrap();
+    assert!(duplex.can_sign());
+    assert!(duplex.can_verify());
+
+    let token = duplex
+        .encode(&serde_json::json!({
+            "exp": 4_000_000_000u64,
+            "aud": "admin-api",
+            "sub": "u-42",
+        }))
+        .unwrap();
+
+    // 纯验签不分配业务载荷。
+    duplex.verify(&token).unwrap();
+    duplex.verify_at(&token, 3_999_999_999).unwrap();
+    assert!(matches!(
+        duplex.verify_at(&token, 4_000_001_000),
+        Err(JwtError::InvalidClaim { claim: "exp" })
+    ));
+
+    // 按请求动态覆盖校验规则，无需重建密钥或 JwtCodec。
+    let admin_rule = JwtValidation::new()
+        .with_require_aud(true)
+        .with_audience("admin-api")
+        .unwrap();
+    let claims: JsonValue = duplex.decode_with_validation(&token, &admin_rule).unwrap();
+    assert_eq!(claims["sub"], "u-42");
+
+    let other_rule = JwtValidation::new()
+        .with_require_aud(true)
+        .with_audience("public-api")
+        .unwrap();
+    assert!(matches!(
+        duplex.decode_at_with_validation::<JsonValue>(&token, 3_999_999_000, &other_rule),
+        Err(JwtError::InvalidClaim { claim: "aud" })
+    ));
+}

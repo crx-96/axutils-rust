@@ -22,6 +22,9 @@ mod tower_http_support;
 #[cfg(feature = "tower-http")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tower-http")))]
 pub use cors_support::{AxumCorsConfig, CorsOrigin};
+#[cfg(feature = "tower-http")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tower-http")))]
+pub use tower_http_support::request_id;
 
 #[cfg(feature = "governor")]
 mod governor_cleanup;

@@ -76,7 +76,7 @@ assert_eq!(plain, b"hello");
 | **L2** | `axutils-rt` | `axutils::rt` | `rt` / `task-group` | 最小 Tokio 运行时构建、跨平台 `wait_for_shutdown`、`with_timeout`、`TaskGuard`、`TaskGroup` |
 | **L3** | `axutils-scheduler` | `axutils::scheduler` | `scheduler` | Once / Interval / 6 段秒级 Cron（`jiff` + `croner`）、`shutdown_graceful` |
 | **L3** | `axutils-http` | `axutils::http` | `http-sync` / `http-async` / `http-json` | 正交双端、链式 `RequestBuilder`、`Bytes` 零拷贝、16 分片单飞合并与 `RetryPolicy` 位图 |
-| **L3** | `axutils-redis` | `axutils::redis` | `redis-{sync,async,cluster,cluster-async,invalidation}` | 正交双端（自研同步池，零 `r2d2`）、48 类统一 `CommandSpec`、有界 Lua `eval`/`eval_ro`（`RedisScriptReply`）、CSPRNG 租约锁与可观测失效队列（`RedisInvalidationEvent`） |
+| **L3** | `axutils-redis` | `axutils::redis` | `redis-{sync,async,cluster,cluster-async,invalidation}` | 正交双端（自研同步池，零 `r2d2`）、50 类统一 `CommandSpec`、有界 Lua `eval`/`eval_ro`（`RedisScriptReply`）、CSPRNG 租约锁与可观测失效队列（`RedisInvalidationEvent`） |
 | **L3** | `axutils-sql` | `axutils::sql` | `sql-{postgres,mysql,sqlite,any}` / `sql` | 泛型 `SqlClient<DB>` + `AnySqlClient`、受管 `SqlTransaction<'c, DB>`、5 字节 `SqlState`、`SqlError::from_sqlx` 与唯一约束判定 |
 | **L3** | `axutils-email` | `axutils::email` | `email-sync` / `email-async` | 正交双端、`Zeroizing` 凭据、异步 `Semaphore` 有界池与有界附件 |
 | **L3** | `axutils-axum` | `axutils::axum` | `axum` / `axum-{tower,tower-http,governor,pagination}` | `AxumApp`、`AxumConfig` 真实限额挂载、`drain_timeout` 排空上限、CORS/RequestId/CatchPanic/逐路由超时/可组合 Governor/请求头/分页排序 |

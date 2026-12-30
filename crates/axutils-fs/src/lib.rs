@@ -20,6 +20,7 @@ mod error;
 mod safe_ops;
 mod sync_ops;
 mod transfer;
+mod walk;
 
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
@@ -42,15 +43,17 @@ pub use transfer::{
     DEFAULT_CHUNK_SIZE, FsChunkProcessor, FsTransferError, FsTransferOptions, FsTransferStats,
     MAX_CHUNK_SIZE, MIN_CHUNK_SIZE, copy_file_with, transfer,
 };
+pub use walk::{FsWalkOptions, copy_file_atomic, read_bytes_range, walk_dir};
 
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 pub use async_ops::{
-    AsyncReadDir, append_async, copy_file_async, create_dir_all_async, create_dir_async,
-    create_file_async, is_dir_async, is_file_async, list_dir_async, metadata_async,
-    move_path_async, read_bytes_async, read_dir_async, read_dir_async_with_batch,
-    read_to_string_async, remove_dir_all_async, remove_dir_async, remove_file_async,
-    symlink_metadata_async, try_exists_async, write_async, write_atomic_async,
+    AsyncReadDir, append_async, copy_file_async, copy_file_atomic_async, create_dir_all_async,
+    create_dir_async, create_file_async, is_dir_async, is_file_async, list_dir_async,
+    metadata_async, move_path_async, read_bytes_async, read_bytes_range_async, read_dir_async,
+    read_dir_async_with_batch, read_to_string_async, remove_dir_all_async, remove_dir_async,
+    remove_file_async, symlink_metadata_async, try_exists_async, walk_dir_async, write_async,
+    write_atomic_async,
 };
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]

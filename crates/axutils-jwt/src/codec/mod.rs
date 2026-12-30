@@ -201,4 +201,16 @@ impl JwtCodec {
     pub fn algorithm(&self) -> JwtAlgorithm {
         self.inner.algorithm
     }
+
+    /// 返回当前编解码器是否已配置签名密钥（可执行 [`Self::encode`]）。
+    #[must_use]
+    pub fn can_sign(&self) -> bool {
+        self.inner.signing_key.is_some()
+    }
+
+    /// 返回当前编解码器是否已配置验签密钥（可执行 [`Self::decode`] / [`Self::verify`]）。
+    #[must_use]
+    pub fn can_verify(&self) -> bool {
+        self.inner.verification_key.is_some()
+    }
 }

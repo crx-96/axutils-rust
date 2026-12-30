@@ -47,6 +47,39 @@ impl HttpResponse {
         self.status >= 200 && self.status < 300
     }
 
+    /// 判断状态码是否处于 3xx 重定向范围。
+    #[must_use]
+    pub const fn is_redirection(&self) -> bool {
+        self.status >= 300 && self.status < 400
+    }
+
+    /// 判断状态码是否处于 4xx 客户端错误范围。
+    #[must_use]
+    pub const fn is_client_error(&self) -> bool {
+        self.status >= 400 && self.status < 500
+    }
+
+    /// 判断状态码是否处于 5xx 服务端错误范围。
+    #[must_use]
+    pub const fn is_server_error(&self) -> bool {
+        self.status >= 500 && self.status < 600
+    }
+
+    /// 若状态码处于 2xx 成功范围则原样返回 `Ok(self)`，否则转为脱敏的 [`HttpError::HttpStatus`]。
+    ///
+    /// # Errors
+    ///
+    /// 状态码不在 `200..=299` 时返回 `HttpError::HttpStatus { status }`。
+    pub fn error_for_status(self) -> Result<Self, HttpError> {
+        if self.is_success() {
+            Ok(self)
+        } else {
+            Err(HttpError::HttpStatus {
+                status: self.status,
+            })
+        }
+    }
+
     /// 返回响应头集合引用。
     #[must_use]
     pub fn headers(&self) -> &HttpHeaders {
@@ -57,6 +90,18 @@ impl HttpResponse {
     #[must_use]
     pub fn header(&self, name: impl AsRef<[u8]>) -> Option<&[u8]> {
         self.headers.get(name)
+    }
+
+    /// 按 ASCII 忽略大小写查找首个同名响应头并按严格 UTF-8 解码。
+    ///
+    /// # Errors
+    ///
+    /// 对应头存在但包含非法 UTF-8 字节时返回 [`HttpError::InvalidUtf8`]。
+    pub fn header_str(&self, name: impl AsRef<[u8]>) -> Result<Option<&str>, HttpError> {
+        self.headers
+            .get(name)
+            .map(|value| std::str::from_utf8(value).map_err(|_| HttpError::InvalidUtf8))
+            .transpose()
     }
 
     /// 以字节切片形式借用响应体。

@@ -298,6 +298,31 @@ impl Pagination {
             None => None,
         }
     }
+
+    /// 在调用方显式提供的 `max_page_size` 上限约束下计算 `(limit, offset)` SQL 分页参数。
+    ///
+    /// 本包不内置业务最大页大小；若 `max_page_size < 1`、`page_size > max_page_size` 或
+    /// [`Self::checked_offset`] 返回 `None`，则返回 `None`。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use axutils_axum::pagination::Pagination;
+    ///
+    /// assert_eq!(Pagination::new(2, 20).limit_and_offset(100), Some((20, 20)));
+    /// assert_eq!(Pagination::new(2, 200).limit_and_offset(100), None);
+    /// assert_eq!(Pagination::new(1, 20).limit_and_offset(0), None);
+    /// ```
+    #[must_use]
+    pub const fn limit_and_offset(&self, max_page_size: i64) -> Option<(i64, i64)> {
+        if max_page_size < 1 || self.page_size > max_page_size {
+            return None;
+        }
+        match self.checked_offset() {
+            Some(offset) => Some((self.page_size, offset)),
+            None => None,
+        }
+    }
 }
 
 /// 业务查询的分页结果容器，保留分页参数供 HTTP 层转换为业务响应结构。
@@ -319,6 +344,33 @@ impl<T> Page<T> {
             items,
             total,
             pagination,
+        }
+    }
+
+    /// 计算向上取整的总页数；当 `total <= 0` 或 `pagination.page_size < 1` 时返回 `0`。
+    ///
+    /// 采用 `(total - 1) / page_size + 1` 计算，避免 `total + page_size` 在大数下溢出。
+    #[must_use]
+    pub const fn total_pages(&self) -> i64 {
+        if self.total <= 0 || self.pagination.page_size < 1 {
+            return 0;
+        }
+        (self.total - 1) / self.pagination.page_size + 1
+    }
+
+    /// 判断当前页之后是否仍有下一页记录。
+    #[must_use]
+    pub const fn has_next(&self) -> bool {
+        self.pagination.page >= 1 && self.pagination.page < self.total_pages()
+    }
+
+    /// 将当前页元素逐项映射为目标类型 `U`，保留 `total` 与 `pagination` 元数据。
+    #[must_use]
+    pub fn map<U>(self, f: impl FnMut(T) -> U) -> Page<U> {
+        Page {
+            items: self.items.into_iter().map(f).collect(),
+            total: self.total,
+            pagination: self.pagination,
         }
     }
 }
