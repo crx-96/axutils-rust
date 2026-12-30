@@ -43,6 +43,7 @@ use crate::{
     },
     error::RedisError,
     lock::{self, RedisAsyncLockGuard},
+    script::{EvalSpec, RedisScriptReply},
     telemetry,
     transaction::RedisTransaction,
 };
@@ -138,6 +139,8 @@ struct AsyncSingleBackend {
     client: UpstreamClient,
     /// 普通命令使用的可重连 `ConnectionManager` 单飞槽。
     manager: SingleFlightSlot<ConnectionManager>,
+    /// 非幂等写脚本（`EVAL`）专用的零自动重发 `ConnectionManager` 单飞槽（惰性建连）。
+    no_retry_manager: SingleFlightSlot<ConnectionManager>,
     /// 与普通命令隔离的有界并发 `MULTI/EXEC` 事务连接池。
     tx_pool: AsyncTransactionPool,
 }
@@ -145,10 +148,14 @@ struct AsyncSingleBackend {
 /// 集群异步后端状态（锁外 `OnceCell` 单飞握手，彻底消除持锁 `.await` 雪崩）。
 #[cfg(feature = "cluster-async")]
 struct AsyncClusterBackend {
-    /// 已绑定连接/响应超时的上游集群客户端。
+    /// 已绑定连接/响应超时的上游集群客户端（常规与只读命令使用）。
     client: ClusterClient,
+    /// 非幂等写脚本（`EVAL`）专用的零重发集群客户端（`retries(0)`）。
+    no_retry_client: ClusterClient,
     /// 异步集群连接单飞槽。
     connection: SingleFlightSlot<AsyncClusterConnection>,
+    /// 非幂等写脚本专用的零重发异步集群连接单飞槽（惰性建连）。
+    no_retry_connection: SingleFlightSlot<AsyncClusterConnection>,
 }
 
 /// 异步后端拓扑枚举。
@@ -202,20 +209,29 @@ impl AsyncRedisClient {
                 AsyncBackend::Single(Box::new(AsyncSingleBackend {
                     client,
                     manager: SingleFlightSlot::default(),
+                    no_retry_manager: SingleFlightSlot::default(),
                     tx_pool: AsyncTransactionPool::new(limits.pool_size),
                 }))
             }
             #[cfg(feature = "cluster-async")]
             RedisMode::Cluster(nodes) => {
                 let infos: Vec<_> = nodes.iter().map(|node| node.to_connection_info()).collect();
-                let client = ClusterClient::builder(infos)
+                let client = ClusterClient::builder(infos.clone())
                     .connection_timeout(limits.connection_timeout)
                     .response_timeout(limits.response_timeout)
                     .build()
                     .map_err(|_| RedisError::invalid_config("nodes"))?;
+                let no_retry_client = ClusterClient::builder(infos)
+                    .connection_timeout(limits.connection_timeout)
+                    .response_timeout(limits.response_timeout)
+                    .retries(0)
+                    .build()
+                    .map_err(|_| RedisError::invalid_config("nodes"))?;
                 AsyncBackend::Cluster(Box::new(AsyncClusterBackend {
                     client,
+                    no_retry_client,
                     connection: SingleFlightSlot::default(),
+                    no_retry_connection: SingleFlightSlot::default(),
                 }))
             }
             #[cfg(all(feature = "cluster", not(feature = "cluster-async")))]
@@ -246,7 +262,20 @@ impl AsyncRedisClient {
         S::Output: 'a,
     {
         let prepared = spec.validate_and_encode(&self.inner.limits);
-        self.execute_prepared::<S::Wire, S::Output>(prepared, S::decode)
+        self.execute_prepared::<S::Wire, S::Output>(prepared, S::decode, true)
+    }
+
+    /// 面向非幂等写脚本的规格执行路径：单机与 Cluster 后端均禁绝传输层自动重发。
+    fn run_spec_no_retry<'a, S: CommandSpec>(
+        &'a self,
+        spec: S,
+    ) -> impl Future<Output = Result<S::Output, RedisError>> + 'a
+    where
+        S::Wire: 'a,
+        S::Output: 'a,
+    {
+        let prepared = spec.validate_and_encode(&self.inner.limits);
+        self.execute_prepared::<S::Wire, S::Output>(prepared, S::decode, false)
     }
 
     /// 执行已校验命令并通过函数指针完成响应预算校验与解码（不包含原始输入迭代器类型）。
@@ -254,6 +283,7 @@ impl AsyncRedisClient {
         &self,
         prepared: Result<PreparedCommand<O>, RedisError>,
         decode: fn(W, &RedisLimits) -> Result<O, RedisError>,
+        allow_transport_retry: bool,
     ) -> Result<O, RedisError>
     where
         W: FromRedisValue,
@@ -262,12 +292,23 @@ impl AsyncRedisClient {
             PreparedCommand::ShortCircuit(out) => return Ok(out),
             PreparedCommand::Send(cmd) => cmd,
         };
-        let wire: W = self.execute_async(&cmd).await?;
+        let wire: W = self
+            .execute_async_with_retry(&cmd, allow_transport_retry)
+            .await?;
         decode(wire, &self.inner.limits)
     }
 
     /// 在当前 Tokio runtime 上执行单条已校验异步命令并记录脱敏观测事件。
     async fn execute_async<T: FromRedisValue>(&self, command: &Cmd) -> Result<T, RedisError> {
+        self.execute_async_with_retry(command, true).await
+    }
+
+    /// 在当前 Tokio runtime 上按重试策略执行单条已校验异步命令。
+    async fn execute_async_with_retry<T: FromRedisValue>(
+        &self,
+        command: &Cmd,
+        allow_transport_retry: bool,
+    ) -> Result<T, RedisError> {
         let started = telemetry::start_timer();
         let backend_label = if self.inner.limits.is_cluster {
             "cluster"
@@ -278,21 +319,40 @@ impl AsyncRedisClient {
             Err(RedisError::RuntimeRequired)
         } else {
             match &self.inner.backend {
-                AsyncBackend::Single(single) => match self.connect_single_slot(single).await {
-                    Ok(mut connection) => command
-                        .query_async(&mut connection)
-                        .await
-                        .map_err(|error| RedisError::from_upstream(&error)),
-                    Err(error) => Err(error),
-                },
+                AsyncBackend::Single(single) => {
+                    let conn = if allow_transport_retry {
+                        self.connect_single_slot(single).await
+                    } else {
+                        self.connect_single_no_retry_slot(single).await
+                    };
+                    match conn {
+                        Ok(mut connection) => command
+                            .query_async(&mut connection)
+                            .await
+                            .map_err(|error| RedisError::from_upstream(&error)),
+                        Err(error) => Err(error),
+                    }
+                }
                 #[cfg(feature = "cluster-async")]
-                AsyncBackend::Cluster(cluster) => match self.connect_cluster_slot(cluster).await {
-                    Ok(mut connection) => command
-                        .query_async(&mut connection)
+                AsyncBackend::Cluster(cluster) => {
+                    let conn = if allow_transport_retry {
+                        self.connect_cluster_slot(&cluster.connection, &cluster.client)
+                            .await
+                    } else {
+                        self.connect_cluster_slot(
+                            &cluster.no_retry_connection,
+                            &cluster.no_retry_client,
+                        )
                         .await
-                        .map_err(|error| RedisError::from_upstream(&error)),
-                    Err(error) => Err(error),
-                },
+                    };
+                    match conn {
+                        Ok(mut connection) => command
+                            .query_async(&mut connection)
+                            .await
+                            .map_err(|error| RedisError::from_upstream(&error)),
+                        Err(error) => Err(error),
+                    }
+                }
                 #[cfg(all(feature = "cluster", not(feature = "cluster-async")))]
                 AsyncBackend::UnsupportedCluster => Err(RedisError::UnsupportedMode),
             }
@@ -306,76 +366,89 @@ impl AsyncRedisClient {
         &self,
         single: &AsyncSingleBackend,
     ) -> Result<ConnectionManager, RedisError> {
-        let client = single.client.clone();
-        let limits = self.inner.limits;
-        single
-            .manager
-            .get_or_connect(move || async move {
-                let config = ConnectionManagerConfig::new()
-                    .set_number_of_retries(ASYNC_RECONNECT_RETRIES)
-                    .set_max_delay(ASYNC_RECONNECT_MAX_DELAY)
-                    .set_connection_timeout(Some(limits.connection_timeout))
-                    .set_response_timeout(Some(limits.response_timeout));
-                let started = telemetry::start_timer();
-                let result = client
-                    .get_connection_manager_with_config(config)
-                    .await
-                    .map_err(|error| RedisError::from_upstream(&error));
-                match &result {
-                    Ok(_) => telemetry::record_connection(
-                        "connection_manager_init",
-                        "single",
-                        "ready",
-                        None,
-                        started,
-                    ),
-                    Err(error) => telemetry::record_connection(
-                        "connection_manager_init",
-                        "single",
-                        "error",
-                        Some(error),
-                        started,
-                    ),
-                }
-                result
-            })
+        self.connect_manager_slot(&single.manager, &single.client, ASYNC_RECONNECT_RETRIES)
             .await
+    }
+
+    /// 单机非幂等写脚本专用的零自动重发单飞建连（不静默重发在途写命令）。
+    async fn connect_single_no_retry_slot(
+        &self,
+        single: &AsyncSingleBackend,
+    ) -> Result<ConnectionManager, RedisError> {
+        self.connect_manager_slot(&single.no_retry_manager, &single.client, 0)
+            .await
+    }
+
+    /// 按指定重发次数在锁外单飞初始化 `ConnectionManager`。
+    async fn connect_manager_slot(
+        &self,
+        slot: &SingleFlightSlot<ConnectionManager>,
+        client: &UpstreamClient,
+        retries: usize,
+    ) -> Result<ConnectionManager, RedisError> {
+        let client = client.clone();
+        let limits = self.inner.limits;
+        slot.get_or_connect(move || async move {
+            let config = ConnectionManagerConfig::new()
+                .set_number_of_retries(retries)
+                .set_max_delay(ASYNC_RECONNECT_MAX_DELAY)
+                .set_connection_timeout(Some(limits.connection_timeout))
+                .set_response_timeout(Some(limits.response_timeout));
+            let started = telemetry::start_timer();
+            let result = client
+                .get_connection_manager_with_config(config)
+                .await
+                .map_err(|error| RedisError::from_upstream(&error));
+            match &result {
+                Ok(_) => telemetry::record_connection(
+                    "connection_manager_init",
+                    "single",
+                    "ready",
+                    None,
+                    started,
+                ),
+                Err(error) => telemetry::record_connection(
+                    "connection_manager_init",
+                    "single",
+                    "error",
+                    Some(error),
+                    started,
+                ),
+            }
+            result
+        })
+        .await
     }
 
     /// 异步 Cluster 锁外单飞建连（彻底消除持锁 `.await` 与取消阻塞）。
     #[cfg(feature = "cluster-async")]
     async fn connect_cluster_slot(
         &self,
-        cluster: &AsyncClusterBackend,
+        slot: &SingleFlightSlot<AsyncClusterConnection>,
+        client: &ClusterClient,
     ) -> Result<AsyncClusterConnection, RedisError> {
-        let client = cluster.client.clone();
-        cluster
-            .connection
-            .get_or_connect(move || async move {
-                let started = telemetry::start_timer();
-                let result = client
-                    .get_async_connection()
-                    .await
-                    .map_err(|error| RedisError::from_upstream(&error));
-                match &result {
-                    Ok(_) => telemetry::record_connection(
-                        "connection",
-                        "cluster",
-                        "success",
-                        None,
-                        started,
-                    ),
-                    Err(error) => telemetry::record_connection(
-                        "connection",
-                        "cluster",
-                        "error",
-                        Some(error),
-                        started,
-                    ),
+        let client = client.clone();
+        slot.get_or_connect(move || async move {
+            let started = telemetry::start_timer();
+            let result = client
+                .get_async_connection()
+                .await
+                .map_err(|error| RedisError::from_upstream(&error));
+            match &result {
+                Ok(_) => {
+                    telemetry::record_connection("connection", "cluster", "success", None, started)
                 }
-                result
-            })
-            .await
+                Err(error) => telemetry::record_connection(
+                    "connection",
+                    "cluster",
+                    "error",
+                    Some(error),
+                    started,
+                ),
+            }
+            result
+        })
+        .await
     }
 
     /// 供 [`RedisAsyncLockGuard`] 执行带 token 校验的异步 Lua 释放脚本。
@@ -936,5 +1009,45 @@ impl AsyncRedisClient {
     /// 异步发送 `PING` 探活命令并返回服务端响应。
     pub async fn ping(&self) -> Result<String, RedisError> {
         self.run_spec(PingSpec).await
+    }
+
+    // =========================================================================
+    // 有界原子 Lua 脚本执行
+    // =========================================================================
+
+    /// 异步执行有界原子 Lua 脚本（`EVAL`），单机与 Cluster 后端均使用独立零重发连接
+    /// 槽位（`retries = 0`）以防止在途非幂等写脚本被底层静默重发（Cluster 发生运行期
+    /// 槽位迁移时将直接返回错误交由调用方决策）。
+    ///
+    /// 本地校验脚本非空与字节预算、每个 key 与 arg 的单值与累计批量预算，并在 Cluster
+    /// 模式下校验所有 `keys` 落在同一 hash slot；响应解码强制深度、集合项数与总字节上限。
+    pub async fn eval<K, A>(
+        &self,
+        script: &str,
+        keys: impl IntoIterator<Item = K>,
+        args: impl IntoIterator<Item = A>,
+    ) -> Result<RedisScriptReply, RedisError>
+    where
+        K: AsRef<[u8]>,
+        A: AsRef<[u8]>,
+    {
+        self.run_spec_no_retry(EvalSpec::new(false, script, keys, args))
+            .await
+    }
+
+    /// 异步执行只读 Lua 脚本（`EVAL_RO`），要求 Redis 7.0+ 且脚本禁止写命令。
+    ///
+    /// 复用完整的本地输入预算、Cluster 同槽检查与有界响应解码保护链。
+    pub async fn eval_ro<K, A>(
+        &self,
+        script: &str,
+        keys: impl IntoIterator<Item = K>,
+        args: impl IntoIterator<Item = A>,
+    ) -> Result<RedisScriptReply, RedisError>
+    where
+        K: AsRef<[u8]>,
+        A: AsRef<[u8]>,
+    {
+        self.run_spec(EvalSpec::new(true, script, keys, args)).await
     }
 }

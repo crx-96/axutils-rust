@@ -8,6 +8,7 @@
 //! - `uuid`：UUID 标准小写连字符格式的栈缓冲编码与解析（`uuid`）。
 //! - `base64`：RFC 4648 四变体严格 Base64 编解码及文本互通入口（`base64`）。
 //! - `charset`：6 种 WHATWG 传统字符集编解码（[`text::TextEncoding`] 扩展变体）。
+//! - `serde`：面向 DTO 的严格十进制 `i64` 字符串与 PATCH 存在性反序列化辅助（`serde`）。
 //!
 //! 本包废除了 3.x 中的 `*Utils` 空壳结构体，统一以按职责划分的自由函数模块对外提供能力，
 //! 并使用脱敏的 [`CodecError`] 实现 [`axutils_core::error::ErrorMeta`]。
@@ -31,6 +32,10 @@ pub mod float;
 #[cfg(feature = "int")]
 #[cfg_attr(docsrs, doc(cfg(feature = "int")))]
 pub mod int;
+
+#[cfg(feature = "serde")]
+#[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
+pub mod serde;
 
 #[cfg(feature = "uuid")]
 #[cfg_attr(docsrs, doc(cfg(feature = "uuid")))]

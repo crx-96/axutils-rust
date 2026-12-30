@@ -22,7 +22,7 @@ description: 实现、重构或审查 axutils 4.0 多子包 Rust 代码、调整
 2. **先定边界再实现**：严守 `L4 -> L3 -> L2 -> L1 -> L0` 单向 DAG 与 `default = []`；不引入 `*Utils` 空壳、裸 `OnceLock` 业务单例、`< 25` 行透传壳或 `> 450` 行混杂巨石文件；同步/异步客户端正交拆分且无 `_async` 后缀。
 3. **补齐安全与回归**：核验输入校验、预算上限、`ErrorMeta`（`Display`/`Debug`/`source()` 全链路脱敏）、`Zeroize` 自动擦除、取消/超时清理与 `maybe_start_timer!`；网络与协议测试优先复用 `axutils-testkit` 离线替身。
 4. **分级验证与文档同步**：按改动范围定向运行 `fmt`、最小与全 feature 测试、`clippy -D warnings`、`rustdoc -D warnings`、`cargo xtask check-deps`、`cargo llvm-cov`；涉及示例时运行 `cargo xtask check-docs`，并同步 API doc、[模块映射](../../../docs/module-map.md) 与 [CHANGELOG](../../../CHANGELOG.md)。
-5. **发版前锁步核验**：升版本时核对根 `Cargo.toml` 的 `[workspace.package].version` 与 `[workspace.dependencies]` 16 个内部子包标准 SemVer 版本号同步一致，走完 `cargo deny check`、`cargo package --list` 与 `cargo publish --workspace --dry-run`。
+5. **发版前锁步核验**：升版本时核对根 `Cargo.toml` 的 `[workspace.package].version` 与 `[workspace.dependencies]` 17 个内部子包标准 SemVer 版本号同步一致，走完 `cargo deny check`、`cargo package --list` 与 `cargo publish --workspace --dry-run`。
 
 ## 常见借口与正确做法
 
@@ -31,7 +31,7 @@ description: 实现、重构或审查 axutils 4.0 多子包 Rust 代码、调整
 | “`--all-features` 过了，顺手跳过 `--no-default-features` 和单 feature 测试” | 必须分别验证 `--no-default-features`、关键单 feature 与 `--all-features`，防止门控遗漏或反向拉入重依赖 |
 | “先用 `OnceLock` 或建一个 10 行透传文件凑合，后面再整理” | 业务全局状态一律使用 `GlobalCell<T>`，文件按职责边界拆分，拒绝透传空壳与不可卸载单例 |
 | “本机缺工具或权限不足跳过测试，但代码看着没问题，先记通过” | 严禁把跳过或环境阻塞记为通过；如实报告未验证范围与环境原因 |
-| “只改了一个子包，发版只改根 `[workspace.package].version` 就行” | 全仓 17 个发布包采用统一锁步同版本，必须同步更新 `[workspace.dependencies]` 中 16 个内部子包版本号（不用 `=` 死锁） |
+| “只改了一个子包，发版只改根 `[workspace.package].version` 就行” | 全仓 18 个发布包采用统一锁步同版本，必须同步更新 `[workspace.dependencies]` 中 17 个内部子包版本号（不用 `=` 死锁） |
 | “底层 `io::Error` 放进 `Error::source()` 方便排查” | `Display`/`Debug`/`source()` 均须全链路脱敏，仅保留标准 `io::ErrorKind`，绝不暴露底层原始错误对象 |
 
 ## 审查输出标准

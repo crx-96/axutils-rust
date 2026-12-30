@@ -40,6 +40,17 @@ impl SqlState {
         }
     }
 
+    /// 从原生 `sqlx::Error` 中提取合法的 5 字节 ASCII `SQLSTATE`；非法或缺失时返回 `None`。
+    ///
+    /// 仅读取结构化错误码，绝不读取或回显数据库错误消息、SQL 文本或绑定参数。
+    pub fn from_sqlx(error: &BackendError) -> Option<Self> {
+        error
+            .as_database_error()
+            .and_then(|db_err| db_err.code())
+            .as_deref()
+            .and_then(Self::from_code)
+    }
+
     /// 返回底层 5 字节数组。
     pub const fn as_bytes(self) -> [u8; 5] {
         self.0
@@ -89,10 +100,14 @@ pub enum SqlTransportErrorKind {
     Network,
     /// 结果行解码失败。
     Decode,
+    /// 结果列索引越界、列名缺失或类型元数据缺失。
+    Column,
     /// 参数编码失败。
     Encode,
     /// TLS 握手或校验失败。
     Tls,
+    /// 底层异步数据库工作线程异常退出。
+    WorkerCrashed,
     /// 未归入上述类别的其他传输失败。
     Other,
 }
@@ -106,8 +121,10 @@ impl fmt::Display for SqlTransportErrorKind {
             Self::Server => "server",
             Self::Network => "network",
             Self::Decode => "decode",
+            Self::Column => "column",
             Self::Encode => "encode",
             Self::Tls => "tls",
+            Self::WorkerCrashed => "worker_crashed",
             Self::Other => "other",
         })
     }
@@ -171,7 +188,8 @@ impl SqlError {
         }
     }
 
-    /// 判断是否为唯一性约束冲突（覆盖 `23505`、`23000` 及 SQLite 原生唯一约束错误）。
+    /// 判断是否为唯一性约束冲突（覆盖 PostgreSQL/标准 `23505` 及驱动显式标记为
+    /// `ErrorKind::UniqueViolation` 的冲突，不将通用 `23000` 误判为唯一冲突）。
     pub const fn is_unique_violation(&self) -> bool {
         match self {
             Self::Database {
@@ -190,15 +208,28 @@ impl SqlError {
 
     /// 判断错误是否属于明确的基础设施不可用类别。
     ///
-    /// 仅包含 [`Self::PoolAcquireTimeout`]、[`Self::PoolClosed`] 及底层传输的
-    /// [`SqlTransportErrorKind::Timeout`] 与 [`SqlTransportErrorKind::Network`]。
+    /// 包含 [`Self::PoolAcquireTimeout`]、[`Self::PoolClosed`] 及底层传输的
+    /// [`SqlTransportErrorKind::Timeout`]、[`SqlTransportErrorKind::Network`] 与
+    /// [`SqlTransportErrorKind::WorkerCrashed`]。
     pub const fn is_infrastructure_unavailable(&self) -> bool {
         matches!(
             self,
             Self::PoolAcquireTimeout
                 | Self::PoolClosed
-                | Self::Transport(SqlTransportErrorKind::Timeout | SqlTransportErrorKind::Network)
+                | Self::Transport(
+                    SqlTransportErrorKind::Timeout
+                        | SqlTransportErrorKind::Network
+                        | SqlTransportErrorKind::WorkerCrashed
+                )
         )
+    }
+
+    /// 将原生 `sqlx::Error` 分类为脱敏 [`SqlError`]，丢弃所有原始文本与错误链。
+    ///
+    /// 适合在使用原生 `sqlx::Row` 或受管事务 `into_inner()` 后，继续以统一脱敏错误模型
+    /// 进行分类与日志记录。
+    pub fn from_sqlx(error: &BackendError) -> Self {
+        Self::from_upstream(error)
     }
 
     /// 将原生 SQLx 错误收敛为脱敏 [`SqlError`]，丢弃所有原始文本与错误链。
@@ -232,6 +263,10 @@ impl SqlError {
             BackendError::Decode(_) | BackendError::ColumnDecode { .. } => {
                 Self::Transport(SqlTransportErrorKind::Decode)
             }
+            BackendError::ColumnIndexOutOfBounds { .. }
+            | BackendError::ColumnNotFound(_)
+            | BackendError::TypeNotFound { .. } => Self::Transport(SqlTransportErrorKind::Column),
+            BackendError::WorkerCrashed => Self::Transport(SqlTransportErrorKind::WorkerCrashed),
             BackendError::Configuration(_) | BackendError::InvalidArgument(_) => {
                 Self::Transport(SqlTransportErrorKind::Connection)
             }
@@ -239,6 +274,19 @@ impl SqlError {
             _ => Self::Transport(SqlTransportErrorKind::Other),
         }
     }
+}
+
+impl From<&BackendError> for SqlError {
+    fn from(error: &BackendError) -> Self {
+        Self::from_sqlx(error)
+    }
+}
+
+/// 判断原生 `sqlx::Error` 是否表示唯一性约束冲突（兼容 PostgreSQL `23505`、MySQL `1062` 与 SQLite）。
+///
+/// 仅读取驱动结构化唯一性标记与 5 字节 ASCII `SQLSTATE`，不解析数据库错误消息文本。
+pub fn is_unique_violation(error: &BackendError) -> bool {
+    SqlError::from_sqlx(error).is_unique_violation()
 }
 
 impl fmt::Display for SqlError {
@@ -284,13 +332,16 @@ impl ErrorMeta for SqlError {
             }
             Self::Database { .. } => ErrorCategory::Internal,
             Self::Transport(SqlTransportErrorKind::Timeout) => ErrorCategory::Timeout,
-            Self::Transport(SqlTransportErrorKind::Network | SqlTransportErrorKind::Connection) => {
-                ErrorCategory::Unavailable
-            }
+            Self::Transport(
+                SqlTransportErrorKind::Network
+                | SqlTransportErrorKind::Connection
+                | SqlTransportErrorKind::WorkerCrashed,
+            ) => ErrorCategory::Unavailable,
             Self::Transport(SqlTransportErrorKind::Tls) => ErrorCategory::Auth,
             Self::Transport(
                 SqlTransportErrorKind::Protocol
                 | SqlTransportErrorKind::Decode
+                | SqlTransportErrorKind::Column
                 | SqlTransportErrorKind::Encode,
             ) => ErrorCategory::Codec,
             Self::Transport(SqlTransportErrorKind::Server | SqlTransportErrorKind::Other) => {
@@ -319,8 +370,10 @@ impl ErrorMeta for SqlError {
             Self::Transport(SqlTransportErrorKind::Server) => "sql_transport_server",
             Self::Transport(SqlTransportErrorKind::Network) => "sql_transport_network",
             Self::Transport(SqlTransportErrorKind::Decode) => "sql_transport_decode",
+            Self::Transport(SqlTransportErrorKind::Column) => "sql_transport_column",
             Self::Transport(SqlTransportErrorKind::Encode) => "sql_transport_encode",
             Self::Transport(SqlTransportErrorKind::Tls) => "sql_transport_tls",
+            Self::Transport(SqlTransportErrorKind::WorkerCrashed) => "sql_transport_worker_crashed",
             Self::Transport(SqlTransportErrorKind::Other) => "sql_transport_other",
         }
     }

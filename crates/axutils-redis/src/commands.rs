@@ -109,7 +109,7 @@ fn validate_field<'a, F: AsRef<[u8]> + ?Sized>(
 }
 
 /// 在 Cluster 模式下验证多 key 命令的所有 key 落在同一个 hash slot。
-fn check_key_slots<'a>(
+pub(crate) fn check_key_slots<'a>(
     keys: impl IntoIterator<Item = &'a [u8]>,
     limits: &RedisLimits,
 ) -> Result<(), RedisError> {
@@ -141,7 +141,7 @@ fn command_key_args(command: &Cmd, step: usize) -> impl Iterator<Item = &[u8]> {
 }
 
 /// 带溢出保护的批量输入字节累加。
-fn add_batch_bytes(
+pub(crate) fn add_batch_bytes(
     current: usize,
     additional: usize,
     limits: &RedisLimits,
@@ -171,7 +171,7 @@ fn check_value_response(bytes: &[u8], limits: &RedisLimits) -> Result<(), RedisE
 }
 
 /// 累加多项响应字节（优先保持单值超限错误）。
-fn add_response_bytes(
+pub(crate) fn add_response_bytes(
     current: usize,
     bytes: &[u8],
     limits: &RedisLimits,

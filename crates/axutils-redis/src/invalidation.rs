@@ -246,16 +246,67 @@ struct Shared {
     ready: Notify,
 }
 
-/// 显式注入 [`AsyncRedisClient`]、按字符串键去重的有界内存缓存失效队列。
+/// 失效队列对外发射的结构化脱敏事件，供调用方挂载自定义日志级别或指标回调。
+///
+/// 所有回调均在释放内部队列锁**之后**触发，绝不回显任何缓存键或业务值。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RedisInvalidationEvent {
+    /// 队列已达容量上限，新键或重试键被丢弃。
+    QueueFull {
+        /// 本次被拒绝或丢弃的键数量。
+        dropped: usize,
+    },
+    /// 需要启动后台 worker 却当前缺少 Tokio runtime。
+    RuntimeUnavailable,
+    /// 惰性客户端提供器暂不可用，当前批次将按退避预算重新入队。
+    ClientUnavailable,
+    /// 远端批量 `DEL` 执行失败或超时。
+    DeleteFailed {
+        /// 本次失败批次包含的键数量。
+        batch_len: usize,
+        /// 已脱敏的 Redis 领域错误分类。
+        error: RedisError,
+    },
+    /// 批次内部分键已耗尽全部重试退避预算，交由远端 TTL 兜底。
+    RetryExhausted {
+        /// 耗尽重试预算的键数量。
+        count: usize,
+    },
+    /// 退避截止时刻在单调时钟下不可表示，放弃本次重入队。
+    RetryDeadlineUnrepresentable {
+        /// 受影响的键数量。
+        count: usize,
+    },
+    /// 后台消费 worker 已退出（包括队列析构触发的中止）。
+    WorkerStopped,
+}
+
+/// 惰性解析异步 Redis 客户端的共享函数对象。
+type ClientResolver = Arc<dyn Fn() -> Result<AsyncRedisClient, RedisError> + Send + Sync>;
+
+/// 锁外接收失效队列事件的共享观察回调。
+type InvalidationObserver = Arc<dyn Fn(&RedisInvalidationEvent) + Send + Sync>;
+
+/// 若已注册观察器，在锁外发射单条事件。
+fn emit_observer(observer: &Option<InvalidationObserver>, event: &RedisInvalidationEvent) {
+    if let Some(callback) = observer {
+        callback(event);
+    }
+}
+
+/// 显式注入或惰性解析 [`AsyncRedisClient`]、按字符串键去重的有界内存缓存失效队列。
 ///
 /// 队列采用单锁 `HashMap + BinaryHeap` 结构，到期取批与退避调度均为 `O(log N)` 复杂度；
-/// `new` 不创建后台任务也不访问网络，首次有效 [`Self::enqueue`] 时在当前 Tokio runtime 中
+/// 构造阶段不创建后台任务也不访问网络，首次有效 [`Self::enqueue`] 时在当前 Tokio runtime 中
 /// 惰性启动唯一后台消费任务；队列析构时自动通过 [`TaskGuard`] 中止后台任务并释放全部待处理键。
 pub struct RedisInvalidationQueue {
     /// 共享状态与唤醒通知。
     shared: Arc<Shared>,
-    /// 显式注入的异步 Redis 客户端（后台任务克隆共享其连接池状态）。
-    client: AsyncRedisClient,
+    /// 异步 Redis 客户端提供器（支持即时注入或全局槽位惰性解析）。
+    resolver: ClientResolver,
+    /// 可选锁外事件观察回调。
+    observer: Option<InvalidationObserver>,
     /// 经校验的不可变预算配置。
     config: Arc<RedisInvalidationConfig>,
 }
@@ -263,14 +314,41 @@ pub struct RedisInvalidationQueue {
 impl RedisInvalidationQueue {
     /// 使用显式注入的异步客户端与已校验配置创建空队列（不要求 runtime，不访问网络）。
     pub fn new(client: AsyncRedisClient, config: RedisInvalidationConfig) -> Self {
+        Self::with_client_resolver(config, move || Ok(client.clone()))
+    }
+
+    /// 使用惰性客户端提供器创建空队列，适用于应用装配早于全局客户端初始化的场景。
+    ///
+    /// 后台 worker 每批删除前调用 `resolver`；若返回错误则发射
+    /// [`RedisInvalidationEvent::ClientUnavailable`] 并按配置的退避策略重新入队。
+    pub fn with_client_resolver<F>(config: RedisInvalidationConfig, resolver: F) -> Self
+    where
+        F: Fn() -> Result<AsyncRedisClient, RedisError> + Send + Sync + 'static,
+    {
         Self {
             shared: Arc::default(),
-            client,
+            resolver: Arc::new(resolver),
+            observer: None,
             config: Arc::new(config),
         }
     }
 
+    /// 注册锁外事件观察回调（如按业务操作打 `ERROR` 日志或上报指标）。
+    ///
+    /// 所有回调均保证在释放内部互斥锁之后执行，在回调中写日志或重入 [`Self::enqueue`] 不会死锁。
+    #[must_use]
+    pub fn with_observer<F>(mut self, observer: F) -> Self
+    where
+        F: Fn(&RedisInvalidationEvent) + Send + Sync + 'static,
+    {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
+
     /// 同步投递拥有型缓存键；满容量时仍刷新已有键并拒绝新增不同键，不等待远端 `DEL` 完成。
+    ///
+    /// 即使传入空迭代器，若队列中仍有因先前缺少 Tokio runtime 滞留的待删条目，也会尝试
+    /// 拉起后台 worker 自动恢复消费。
     pub fn enqueue(&self, keys: impl IntoIterator<Item = String>) -> RedisInvalidationEnqueue {
         let mut report = RedisInvalidationEnqueue::default();
         let mut should_notify = false;
@@ -334,7 +412,8 @@ impl RedisInvalidationQueue {
                 if state.worker.as_ref().is_none_or(TaskGuard::is_finished) {
                     match spawn_with_guard(Self::run(
                         Arc::clone(&self.shared),
-                        self.client.clone(),
+                        Arc::clone(&self.resolver),
+                        self.observer.clone(),
                         Arc::clone(&self.config),
                     )) {
                         Ok(guard) => state.worker = Some(guard),
@@ -348,23 +427,33 @@ impl RedisInvalidationQueue {
         if should_notify {
             self.shared.ready.notify_one();
         }
-        // 在锁外发射脱敏观测事件，避免调用方自定义 subscriber 重入引发死锁。
+        // 在锁外发射脱敏观测事件与用户回调，避免自定义 subscriber 或回调重入引发死锁。
         if report.rejected > 0 {
             telemetry::record_invalidation("queue_full", report.rejected, None);
+            emit_observer(
+                &self.observer,
+                &RedisInvalidationEvent::QueueFull {
+                    dropped: report.rejected,
+                },
+            );
         }
         if let Some(error) = &report.worker_error {
             telemetry::record_invalidation("runtime_unavailable", 0, Some(error));
+            emit_observer(&self.observer, &RedisInvalidationEvent::RuntimeUnavailable);
         }
         report
     }
 
-    /// 唯一后台消费者：短锁 `O(log N)` 取批、锁外执行 `DEL`、失败后按剩余预算回队。
+    /// 唯一后台消费者：短锁 `O(log N)` 取批、锁外解析客户端并执行 `DEL`、失败后按剩余预算回队。
     async fn run(
         shared: Arc<Shared>,
-        client: AsyncRedisClient,
+        resolver: ClientResolver,
+        observer: Option<InvalidationObserver>,
         config: Arc<RedisInvalidationConfig>,
     ) {
-        let _exit = WorkerExit;
+        let _exit = WorkerExit {
+            observer: observer.clone(),
+        };
         loop {
             let (batch, wake_at) = take_batch(&shared, &config, Instant::now());
             if batch.is_empty() {
@@ -379,6 +468,17 @@ impl RedisInvalidationQueue {
                 }
                 continue;
             }
+
+            let client = match (resolver)() {
+                Ok(client) => client,
+                Err(error) => {
+                    telemetry::record_invalidation("client_unavailable", batch.len(), Some(&error));
+                    emit_observer(&observer, &RedisInvalidationEvent::ClientUnavailable);
+                    retry_batch(&shared, batch, &config, Instant::now(), &observer);
+                    task::yield_now().await;
+                    continue;
+                }
+            };
 
             let result = if Instant::now().checked_add(config.io_timeout).is_none() {
                 Err(RedisError::invalid_config("io_timeout"))
@@ -395,7 +495,14 @@ impl RedisInvalidationQueue {
 
             if let Err(error) = result {
                 telemetry::record_invalidation("delete_failed", batch.len(), Some(&error));
-                retry_batch(&shared, batch, &config, Instant::now());
+                emit_observer(
+                    &observer,
+                    &RedisInvalidationEvent::DeleteFailed {
+                        batch_len: batch.len(),
+                        error,
+                    },
+                );
+                retry_batch(&shared, batch, &config, Instant::now(), &observer);
             }
             // 每批结束后主动让出调度权，确保零退避失败循环不会饿死同线程其他任务并及时响应 abort。
             task::yield_now().await;
@@ -470,7 +577,13 @@ fn take_batch(
 }
 
 /// 将失败批次按剩余退避预算重新入队；若在途期间已有新投递则跳过，绝不覆盖新请求。
-fn retry_batch(shared: &Shared, batch: Batch, config: &RedisInvalidationConfig, now: Instant) {
+fn retry_batch(
+    shared: &Shared,
+    batch: Batch,
+    config: &RedisInvalidationConfig,
+    now: Instant,
+    observer: &Option<InvalidationObserver>,
+) {
     let mut full = 0usize;
     let mut exhausted = 0usize;
     let mut unrepresentable = 0usize;
@@ -512,14 +625,28 @@ fn retry_batch(shared: &Shared, batch: Batch, config: &RedisInvalidationConfig, 
         state.compact_heap_if_needed();
     }
 
-    for (event, count) in [
-        ("queue_full", full),
-        ("retry_exhausted", exhausted),
-        ("retry_deadline_unrepresentable", unrepresentable),
-    ] {
-        if count > 0 {
-            telemetry::record_invalidation(event, count, None);
-        }
+    if full > 0 {
+        telemetry::record_invalidation("queue_full", full, None);
+        emit_observer(
+            observer,
+            &RedisInvalidationEvent::QueueFull { dropped: full },
+        );
+    }
+    if exhausted > 0 {
+        telemetry::record_invalidation("retry_exhausted", exhausted, None);
+        emit_observer(
+            observer,
+            &RedisInvalidationEvent::RetryExhausted { count: exhausted },
+        );
+    }
+    if unrepresentable > 0 {
+        telemetry::record_invalidation("retry_deadline_unrepresentable", unrepresentable, None);
+        emit_observer(
+            observer,
+            &RedisInvalidationEvent::RetryDeadlineUnrepresentable {
+                count: unrepresentable,
+            },
+        );
     }
 }
 
@@ -533,10 +660,14 @@ impl AsRef<[u8]> for KeyBytes {
 }
 
 /// 观察后台 worker 任务退出并在析构时发出固定脱敏事件。
-struct WorkerExit;
+struct WorkerExit {
+    /// 锁外事件观察回调。
+    observer: Option<InvalidationObserver>,
+}
 
 impl Drop for WorkerExit {
     fn drop(&mut self) {
         telemetry::record_invalidation("worker_stopped", 0, None);
+        emit_observer(&self.observer, &RedisInvalidationEvent::WorkerStopped);
     }
 }

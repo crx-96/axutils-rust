@@ -1,0 +1,39 @@
+[package]
+name = "axutils-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded anti-bomb multi-format image content validator for axutils"
+include = ["Cargo.toml", "src/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+jpeg = ["dep:zune-core", "dep:zune-jpeg"]
+png = ["dep:image", "image/png"]
+webp = ["dep:image", "image/webp"]
+gif = ["dep:image", "image/gif"]
+bmp = ["dep:image", "image/bmp"]
+tiff = ["dep:tiff", "dep:zune-core", "dep:zune-jpeg"]
+ico = ["dep:image", "image/ico", "image/png", "image/bmp"]
+async = ["dep:axutils-rt", "dep:tokio"]
+
+[dependencies]
+axutils-core = { workspace = true }
+axutils-rt = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+zune-core = { workspace = true, optional = true, features = ["std"] }
+zune-jpeg = { workspace = true, optional = true, features = ["std", "x86", "neon"] }
+tiff = { workspace = true, optional = true, features = ["deflate", "fax", "jpeg", "lzw"] }
+tokio = { workspace = true, optional = true, features = ["rt", "sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

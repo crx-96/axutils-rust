@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "AES encryption, legacy MD5 digest, and CSPRNG utilities for axutils"
+description = "AES encryption, SHA-256, HMAC-SHA256, constant-time compare, legacy MD5, and CSPRNG utilities for axutils"
 include = ["Cargo.toml", "src/**"]
 
 [package.metadata.docs.rs]
@@ -17,6 +17,9 @@ default = []
 aes = ["dep:aes", "dep:aes-gcm", "dep:cbc", "axutils-core/zeroize"]
 base64 = ["axutils-codec/base64"]
 md5 = ["dep:md5"]
+sha256 = ["dep:sha2"]
+hmac = ["sha256", "dep:hmac", "hmac/zeroize", "sha2/zeroize", "axutils-core/zeroize"]
+constant-time = ["dep:subtle"]
 secure-random = ["dep:getrandom", "axutils-core/zeroize"]
 global = []
 tracing = ["axutils-core/tracing", "dep:tracing"]
@@ -28,6 +31,9 @@ aes = { workspace = true, optional = true }
 aes-gcm = { workspace = true, optional = true }
 cbc = { workspace = true, optional = true }
 md5 = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 

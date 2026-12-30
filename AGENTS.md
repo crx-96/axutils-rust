@@ -1,6 +1,6 @@
 # axutils 项目协作入口
 
-本仓库为 `axutils` 4.0 Cargo Workspace 通用 Rust library，包含 **16 个发布业务子包（L0–L3）**、
+本仓库为 `axutils` 4.0 Cargo Workspace 通用 Rust library，包含 **17 个发布业务子包（L0–L3）**、
 **1 个 L4 根聚合门面 `axutils`** 及 **2 个内部非发布工程包（`axutils-testkit`、`xtask`）**。
 版本、edition、MSRV、feature 与依赖以根 [Cargo.toml](Cargo.toml) 为准，用户明确要求优先于项目偏好。
 
@@ -50,7 +50,7 @@
 - **凭据与外部边界**：`config/` 为本地忽略凭据目录，真实密钥、账号与地址严禁进入代码、测试、日志或文档。
   Docker 守护进程为共享资源，受控外部服务经 `cargo xtask live-env [up|down|status]` 编排，仅清理本次
   测试容器，严禁退出 Docker Desktop 或执行 `wsl --shutdown`。
-- **统一锁步同版本与发布边界**：17 个发布包固定采用统一锁步同版本（`version.workspace = true`，同步更新
-  根 `Cargo.toml` 的 `[workspace.package].version` 与 `[workspace.dependencies]` 中 16 个内部子包标准
+- **统一锁步同版本与发布边界**：18 个发布包固定采用统一锁步同版本（`version.workspace = true`，同步更新
+  根 `Cargo.toml` 的 `[workspace.package].version` 与 `[workspace.dependencies]` 中 17 个内部子包标准
   SemVer 版本，不用 `=` 死锁），完整步骤见 [开发与验收](docs/develop.md)。不提交根 `Cargo.lock`；改版本、
   切工具链、连接真实服务、发布或推送均需明确授权。交付须如实列出变更、验证结果、未运行项与剩余风险。

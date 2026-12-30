@@ -1783,3 +1783,356 @@ mod live_tests {
         }
     }
 }
+
+#[cfg(all(feature = "sync", feature = "async"))]
+mod lua_eval_tests {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    use axutils_redis::{
+        AsyncRedisClient, RedisClient, RedisConfig, RedisError, RedisScriptReply,
+        RedisTransportErrorKind,
+    };
+    use axutils_testkit::redis::{RespMockServer, encode_bulk};
+
+    #[tokio::test]
+    async fn eval_and_eval_ro_roundtrip_and_budget_enforcement() {
+        let eval_calls = Arc::new(AtomicUsize::new(0));
+        let eval_calls_ref = Arc::clone(&eval_calls);
+        let server = RespMockServer::start(move |args| match args[0].as_str() {
+            "EVAL" => {
+                eval_calls_ref.fetch_add(1, Ordering::AcqRel);
+                let mut out = b"*3\r\n:7\r\n".to_vec();
+                out.extend_from_slice(&encode_bulk(args[3].as_bytes()));
+                out.extend_from_slice(b"$-1\r\n");
+                Some(out)
+            }
+            "EVAL_RO" => {
+                if args[1].contains("SET") {
+                    Some(b"-ERR Write commands are not allowed from read-only scripts\r\n".to_vec())
+                } else {
+                    Some(encode_bulk(args[4].as_bytes()))
+                }
+            }
+            "PING" => Some(b"+PONG\r\n".to_vec()),
+            _ => Some(b"+OK\r\n".to_vec()),
+        });
+
+        let cfg = RedisConfig::single(server.url())
+            .unwrap()
+            .with_max_key_bytes(16)
+            .unwrap()
+            .with_max_value_bytes(32)
+            .unwrap()
+            .with_max_batch_items(3)
+            .unwrap()
+            .with_max_batch_bytes(24)
+            .unwrap();
+        let sync_client = RedisClient::new(cfg.clone()).unwrap();
+        let async_client = AsyncRedisClient::new(cfg).unwrap();
+
+        // 同步与异步 EVAL 正常解码复合数组
+        let expected = RedisScriptReply::Array(vec![
+            RedisScriptReply::Int(7),
+            RedisScriptReply::Bytes(b"k1".to_vec()),
+            RedisScriptReply::Nil,
+        ]);
+        assert_eq!(
+            sync_client.eval("return 1", ["k1"], ["a1"]).unwrap(),
+            expected
+        );
+        assert_eq!(
+            async_client.eval("return 1", ["k1"], ["a1"]).await.unwrap(),
+            expected
+        );
+
+        // 同步与异步 EVAL_RO 正常与拒绝写脚本
+        assert_eq!(
+            sync_client
+                .eval_ro("return ARGV[1]", ["k1"], ["ok"])
+                .unwrap(),
+            RedisScriptReply::Bytes(b"ok".to_vec())
+        );
+        assert_eq!(
+            async_client
+                .eval_ro("return ARGV[1]", ["k1"], ["ok"])
+                .await
+                .unwrap(),
+            RedisScriptReply::Bytes(b"ok".to_vec())
+        );
+        assert_eq!(
+            async_client.eval_ro("SET KEYS[1]", ["k1"], ["v"]).await,
+            Err(RedisError::Transport(RedisTransportErrorKind::Server))
+        );
+
+        // 空脚本与超预算本地拒绝（绝不访问网络）
+        let before = eval_calls.load(Ordering::Acquire);
+        assert_eq!(
+            async_client.eval("", ["k1"], ["a1"]).await,
+            Err(RedisError::InvalidScript)
+        );
+        assert_eq!(
+            sync_client.eval("", ["k1"], ["a1"]),
+            Err(RedisError::InvalidScript)
+        );
+        assert_eq!(
+            async_client.eval(&"x".repeat(33), ["k1"], ["a1"]).await,
+            Err(RedisError::ValueTooLarge { limit: 32 })
+        );
+        assert_eq!(
+            async_client
+                .eval("return 1", ["k1", "k2"], ["a1", "a2"])
+                .await,
+            Err(RedisError::ValueTooLarge { limit: 3 })
+        );
+        assert_eq!(
+            async_client
+                .eval("return 1", ["01234567890123456"], ["a1"])
+                .await,
+            Err(RedisError::InvalidKey)
+        );
+        assert_eq!(
+            async_client
+                .eval("return 1", ["123456789012"], ["1234567890123"])
+                .await,
+            Err(RedisError::ValueTooLarge { limit: 24 })
+        );
+        assert_eq!(eval_calls.load(Ordering::Acquire), before);
+    }
+
+    #[tokio::test]
+    async fn async_eval_does_not_silently_retry_on_disconnect() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = Arc::clone(&attempts);
+        let server = RespMockServer::start(move |args| match args[0].as_str() {
+            "EVAL" => {
+                attempts_ref.fetch_add(1, Ordering::AcqRel);
+                // 收到写脚本后立即断开，模拟半途传输故障；客户端绝不可静默重发第二次！
+                None
+            }
+            "PING" => Some(b"+PONG\r\n".to_vec()),
+            _ => Some(b"+OK\r\n".to_vec()),
+        });
+
+        let client = AsyncRedisClient::new(
+            RedisConfig::single(server.url())
+                .unwrap()
+                .with_response_timeout(Duration::from_secs(2))
+                .unwrap(),
+        )
+        .unwrap();
+
+        let err = client.eval("return 1", ["k1"], ["v1"]).await.unwrap_err();
+        assert!(matches!(err, RedisError::Transport(_)), "{err:?}");
+        assert_eq!(attempts.load(Ordering::Acquire), 1);
+    }
+
+    #[cfg(feature = "cluster-async")]
+    #[tokio::test]
+    async fn cluster_eval_rejects_cross_slot_keys_locally() {
+        let cfg = RedisConfig::cluster(["redis://127.0.0.1:7000/0"]).unwrap();
+        let sync_client = RedisClient::new(cfg.clone()).unwrap();
+        let async_client = AsyncRedisClient::new(cfg).unwrap();
+
+        assert_eq!(
+            sync_client.eval("return 1", ["{a}:k1", "{b}:k2"], ["v"]),
+            Err(RedisError::CrossSlot)
+        );
+        assert_eq!(
+            async_client
+                .eval_ro("return 1", ["{a}:k1", "{b}:k2"], ["v"])
+                .await,
+            Err(RedisError::CrossSlot)
+        );
+    }
+}
+
+#[cfg(feature = "invalidation")]
+mod invalidation_observer_tests {
+    use std::{
+        iter,
+        sync::{
+            Arc, Mutex, OnceLock, Weak,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+        time::Duration,
+    };
+
+    use axutils_redis::{
+        AsyncRedisClient, RedisConfig, RedisError, RedisInvalidationConfig, RedisInvalidationEvent,
+        RedisInvalidationQueue,
+    };
+    use axutils_testkit::redis::RespMockServer;
+    use tokio::{
+        sync::mpsc,
+        time::{Instant, sleep, timeout},
+    };
+
+    #[tokio::test]
+    async fn observer_runs_outside_lock_and_lazy_resolver_recovers() {
+        let (del_tx, mut del_rx) = mpsc::unbounded_channel::<Vec<String>>();
+        let server = RespMockServer::start(move |args| match args[0].as_str() {
+            "DEL" => {
+                let _ = del_tx.send(args[1..].to_vec());
+                Some(b":1\r\n".to_vec())
+            }
+            "PING" => Some(b"+PONG\r\n".to_vec()),
+            _ => Some(b"+OK\r\n".to_vec()),
+        });
+
+        let client = AsyncRedisClient::new(RedisConfig::single(server.url()).unwrap()).unwrap();
+        let ready = Arc::new(AtomicBool::new(false));
+        let ready_ref = Arc::clone(&ready);
+        let client_ref = client.clone();
+
+        let events = Arc::new(Mutex::new(Vec::<RedisInvalidationEvent>::new()));
+        let events_ref = Arc::clone(&events);
+        let queue_cell: Arc<OnceLock<Weak<RedisInvalidationQueue>>> = Arc::new(OnceLock::new());
+        let queue_cell_ref = Arc::clone(&queue_cell);
+
+        let cfg = RedisInvalidationConfig::new(1, 2, 64, Duration::from_secs(1))
+            .unwrap()
+            .with_retry_delays([Duration::from_millis(20), Duration::from_millis(20)])
+            .unwrap();
+
+        let queue = Arc::new(
+            RedisInvalidationQueue::with_client_resolver(cfg, move || {
+                if ready_ref.load(Ordering::Acquire) {
+                    Ok(client_ref.clone())
+                } else {
+                    Err(RedisError::Pool)
+                }
+            })
+            .with_observer(move |event| {
+                events_ref.lock().unwrap().push(event.clone());
+                // 关键不变量验证：在 QueueFull 回调中重入 enqueue 绝不死锁。
+                if matches!(event, RedisInvalidationEvent::QueueFull { .. })
+                    && let Some(q) = queue_cell_ref.get().and_then(Weak::upgrade)
+                {
+                    let _ = q.enqueue(iter::empty());
+                }
+            }),
+        );
+        let _ = queue_cell.set(Arc::downgrade(&queue));
+
+        // 容量为 1：k1 接受，k2 触发 QueueFull 并验证回调内重入不死锁。
+        let report = queue.enqueue(["k1".to_owned(), "k2".to_owned()]);
+        assert_eq!(report.accepted, 1);
+        assert_eq!(report.rejected, 1);
+
+        // 等待首次 ClientUnavailable 触发后再打开 resolver。
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, RedisInvalidationEvent::ClientUnavailable))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "未收到 ClientUnavailable");
+            sleep(Duration::from_millis(5)).await;
+        }
+
+        ready.store(true, Ordering::Release);
+        let deleted = timeout(Duration::from_secs(2), del_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(deleted, vec!["k1".to_owned()]);
+
+        // Drop 队列后 worker 退出应触发 WorkerStopped。
+        drop(queue);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, RedisInvalidationEvent::WorkerStopped))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "未收到 WorkerStopped");
+            sleep(Duration::from_millis(5)).await;
+        }
+
+        let recorded = events.lock().unwrap();
+        assert!(recorded.contains(&RedisInvalidationEvent::QueueFull { dropped: 1 }));
+        assert!(recorded.contains(&RedisInvalidationEvent::ClientUnavailable));
+        assert!(recorded.contains(&RedisInvalidationEvent::WorkerStopped));
+    }
+
+    #[tokio::test]
+    async fn empty_enqueue_wakes_stranded_items_and_reports_retry_exhausted() {
+        let (del_tx, mut del_rx) = mpsc::unbounded_channel::<Vec<String>>();
+        let server = RespMockServer::start(move |args| match args[0].as_str() {
+            "DEL" => {
+                let _ = del_tx.send(args[1..].to_vec());
+                Some(b"-ERR boom\r\n".to_vec())
+            }
+            "PING" => Some(b"+PONG\r\n".to_vec()),
+            _ => Some(b"+OK\r\n".to_vec()),
+        });
+
+        let client = AsyncRedisClient::new(RedisConfig::single(server.url()).unwrap()).unwrap();
+        let events = Arc::new(Mutex::new(Vec::<RedisInvalidationEvent>::new()));
+        let events_ref = Arc::clone(&events);
+
+        let cfg = RedisInvalidationConfig::new(4, 2, 64, Duration::from_secs(1)).unwrap();
+        let queue = Arc::new(
+            RedisInvalidationQueue::new(client, cfg).with_observer(move |e| {
+                events_ref.lock().unwrap().push(e.clone());
+            }),
+        );
+
+        // 先在无 Tokio runtime 的普通线程投递，记录 RuntimeUnavailable 且条目滞留队列。
+        let q_no_rt = Arc::clone(&queue);
+        let no_rt_report = thread::spawn(move || q_no_rt.enqueue(["stranded".to_owned()]))
+            .join()
+            .unwrap();
+        assert_eq!(no_rt_report.accepted, 1);
+        assert_eq!(no_rt_report.worker_error, Some(RedisError::RuntimeRequired));
+
+        // 回到 Tokio runtime 后仅传空迭代器即可唤醒滞留条目，并因 0 重试触发 DeleteFailed + RetryExhausted。
+        let wake_report = queue.enqueue(iter::empty());
+        assert_eq!(wake_report.accepted, 0);
+        assert_eq!(wake_report.worker_error, None);
+
+        let batch = timeout(Duration::from_secs(2), del_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch, vec!["stranded".to_owned()]);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, RedisInvalidationEvent::RetryExhausted { count: 1 }))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "未收到 RetryExhausted");
+            sleep(Duration::from_millis(5)).await;
+        }
+
+        let recorded = events.lock().unwrap();
+        assert!(recorded.contains(&RedisInvalidationEvent::RuntimeUnavailable));
+        assert!(
+            recorded
+                .iter()
+                .any(|e| matches!(e, RedisInvalidationEvent::DeleteFailed { batch_len: 1, .. }))
+        );
+        assert!(recorded.contains(&RedisInvalidationEvent::RetryExhausted { count: 1 }));
+    }
+}

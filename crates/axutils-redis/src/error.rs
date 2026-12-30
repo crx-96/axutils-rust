@@ -73,6 +73,8 @@ pub enum RedisError {
     InvalidKey,
     /// Hash field 为空或超过当前配置上限。
     InvalidField,
+    /// Lua 脚本为空。
+    InvalidScript,
     /// 值、批量参数或事务编码超过限制；`limit` 的单位由具体操作决定。
     ValueTooLarge {
         /// 当前操作允许的输入或批量预算；单位由操作决定（字节数或批量项数），不包含业务数据。
@@ -194,6 +196,7 @@ impl fmt::Display for RedisError {
             }
             Self::InvalidKey => formatter.write_str("invalid Redis key"),
             Self::InvalidField => formatter.write_str("invalid Redis hash field"),
+            Self::InvalidScript => formatter.write_str("invalid Redis Lua script"),
             Self::ValueTooLarge { limit } => {
                 write!(
                     formatter,
@@ -232,6 +235,7 @@ impl ErrorMeta for RedisError {
             Self::InvalidConfig { .. } | Self::UnsupportedMode => ErrorCategory::Config,
             Self::InvalidKey
             | Self::InvalidField
+            | Self::InvalidScript
             | Self::ValueTooLarge { .. }
             | Self::CrossSlot => ErrorCategory::InvalidInput,
             Self::ResponseTooLarge { .. }
@@ -259,6 +263,7 @@ impl ErrorMeta for RedisError {
             Self::InvalidConfig { .. } => "redis_invalid_config",
             Self::InvalidKey => "redis_invalid_key",
             Self::InvalidField => "redis_invalid_field",
+            Self::InvalidScript => "redis_invalid_script",
             Self::ValueTooLarge { .. } => "redis_value_too_large",
             Self::ResponseTooLarge { .. } => "redis_response_too_large",
             Self::CollectionTooLarge { .. } => "redis_collection_too_large",
@@ -338,6 +343,13 @@ mod tests {
                 RedisError::InvalidField,
                 ErrorCategory::InvalidInput,
                 "redis_invalid_field",
+                false,
+                false,
+            ),
+            (
+                RedisError::InvalidScript,
+                ErrorCategory::InvalidInput,
+                "redis_invalid_script",
                 false,
                 false,
             ),

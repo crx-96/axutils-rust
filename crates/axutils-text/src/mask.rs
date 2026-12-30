@@ -150,3 +150,82 @@ pub fn mask_email(email: &str, start: Option<usize>) -> Option<String> {
     output.push_str(domain);
     Some(output)
 }
+
+/// 按 Unicode 标量值保留邮箱本地部分的首尾字符并替换中间段，域名保持原样。
+///
+/// 输入必须恰好包含一个 `@` 且本地部分和域名均非空。当本地部分 Unicode 标量值数量不超过
+/// `keep_prefix + keep_suffix` 时，为避免首尾重叠或暴露完整本地名，退回将整个本地部分替换
+/// 为 `replacement`（保证至少遮蔽一个字符）。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_text::mask;
+///
+/// assert_eq!(
+///     mask::mask_email_with_parts("alice@example.com", 1, 1, "***"),
+///     Some("a***e@example.com".to_owned())
+/// );
+/// assert_eq!(
+///     mask::mask_email_with_parts("甲乙@example.com", 1, 1, "***"),
+///     Some("***@example.com".to_owned())
+/// );
+/// assert_eq!(
+///     mask::mask_email_with_parts("甲乙丙@example.com", 1, 1, "***"),
+///     Some("甲***丙@example.com".to_owned())
+/// );
+/// ```
+#[must_use]
+pub fn mask_email_with_parts(
+    email: &str,
+    keep_prefix: usize,
+    keep_suffix: usize,
+    replacement: &str,
+) -> Option<String> {
+    let (local, domain) = email.split_once('@')?;
+    if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        return None;
+    }
+
+    let local_char_count = local.chars().count();
+    let keep_total = keep_prefix.saturating_add(keep_suffix);
+    // 严格要求 local_char_count > keep_prefix + keep_suffix，防止首尾重叠或整段明文暴露。
+    let (prefix_end, suffix_start) = if local_char_count <= keep_total {
+        (0, local.len())
+    } else {
+        let prefix_end = if keep_prefix == 0 {
+            0
+        } else {
+            local
+                .char_indices()
+                .nth(keep_prefix)
+                .map_or(local.len(), |(offset, _)| offset)
+        };
+        let suffix_start = if keep_suffix == 0 {
+            local.len()
+        } else {
+            local
+                .char_indices()
+                .nth(local_char_count - keep_suffix)
+                .map_or(local.len(), |(offset, _)| offset)
+        };
+        (prefix_end, suffix_start)
+    };
+
+    let prefix = &local[..prefix_end];
+    let suffix = &local[suffix_start..];
+    let output_capacity = prefix
+        .len()
+        .checked_add(replacement.len())?
+        .checked_add(suffix.len())?
+        .checked_add(1)?
+        .checked_add(domain.len())?;
+    let mut output = String::new();
+    output.try_reserve_exact(output_capacity).ok()?;
+    output.push_str(prefix);
+    output.push_str(replacement);
+    output.push_str(suffix);
+    output.push('@');
+    output.push_str(domain);
+    Some(output)
+}

@@ -1,7 +1,7 @@
 //! `axutils` 4.0 L4 根聚合门面端到端冒烟测试。
 //!
 //! 覆盖默认零第三方依赖的 5 个基础子包（`core`/`codec`/`text`/`time`/`fs`）以及
-//! 按正交 feature 门控导出的全部 11 个领域子包，确保所有公共重导出路径与基础契约连通。
+//! 按正交 feature 门控导出的全部 12 个领域子包，确保所有公共重导出路径与基础契约连通。
 
 use std::path::PathBuf;
 
@@ -290,6 +290,55 @@ fn facade_email_async_works() {
     let _client = AsyncEmailClient::new(cfg).unwrap();
 }
 
+#[cfg(feature = "codec-serde")]
+#[test]
+fn facade_codec_serde_works() {
+    use axutils::codec::serde::{decimal_i64, patch};
+    use serde::Deserialize;
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    struct Row {
+        #[serde(deserialize_with = "decimal_i64::deserialize")]
+        id: i64,
+        #[serde(default, deserialize_with = "patch::deserialize_present")]
+        note: Option<Option<String>>,
+    }
+
+    let parsed: Row = serde_json::from_str(r#"{"id":"9007199254740993","note":null}"#).unwrap();
+    assert_eq!(parsed.id, 9_007_199_254_740_993);
+    assert_eq!(parsed.note, Some(None));
+}
+
+#[cfg(feature = "sha256")]
+#[test]
+fn facade_crypto_sha256_works() {
+    use axutils::crypto::sha256_hex;
+
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[cfg(feature = "hmac")]
+#[test]
+fn facade_crypto_hmac_works() {
+    use axutils::crypto::{HmacSha256Key, hmac_sha256, verify_hmac_sha256};
+
+    let key = HmacSha256Key::from_bytes(b"facade-hmac-key").unwrap();
+    let mac = hmac_sha256(&key, b"payload");
+    assert!(verify_hmac_sha256(&key, b"payload", &mac));
+}
+
+#[cfg(feature = "constant-time")]
+#[test]
+fn facade_crypto_constant_time_works() {
+    use axutils::crypto::constant_time_eq;
+
+    assert!(constant_time_eq(b"axutils", b"axutils"));
+    assert!(!constant_time_eq(b"axutils", b"axutilz"));
+}
+
 #[cfg(feature = "axum")]
 #[test]
 fn facade_axum_works() {
@@ -300,4 +349,38 @@ fn facade_axum_works() {
         .unwrap()
         .config(AxumConfig::new());
     let _ = axum::global_server();
+}
+
+#[cfg(feature = "axum-pagination")]
+#[test]
+fn facade_axum_pagination_works() {
+    use axutils::axum::pagination::Pagination;
+
+    assert_eq!(Pagination::new(2, 25).checked_offset(), Some(25));
+}
+
+#[cfg(feature = "image")]
+#[test]
+fn facade_image_works() {
+    use std::io::Cursor;
+
+    use axutils::image::{ImageFormat, ImageLimits, ImageValidationError, validate_image_reader};
+
+    let err = validate_image_reader(
+        Cursor::new(Vec::<u8>::new()),
+        0,
+        &[ImageFormat::Png],
+        &ImageLimits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err, ImageValidationError::EmptyInput);
+}
+
+#[cfg(feature = "image-async")]
+#[test]
+fn facade_image_async_pool_works() {
+    use axutils::image::ImageValidationPool;
+
+    let pool = ImageValidationPool::new(2).unwrap();
+    assert_eq!(pool.max_concurrency(), 2);
 }

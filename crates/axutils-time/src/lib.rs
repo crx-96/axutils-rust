@@ -9,12 +9,14 @@
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 
 mod backends;
+mod civil;
 mod error;
 mod format;
 mod offset;
 mod template;
 mod timestamp;
 
+pub use civil::{format_unix_micros, format_unix_millis, format_unix_seconds, is_valid_iso_date};
 pub use error::{TimeError, TimeFormatToken, TimeValueKind};
 pub use format::{
     FormattableDate, FormattableDateTime, WithOffset, format_date, format_datetime,

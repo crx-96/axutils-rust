@@ -770,3 +770,221 @@ mod cross_backend_props {
         }
     }
 }
+
+#[test]
+fn unix_format_iso_date_and_checked_timestamp_helpers() {
+    use std::time::Duration;
+
+    use axutils_core::error::{ErrorCategory, ErrorMeta};
+    use axutils_time::{
+        DateTimeTemplate, TimeError, TimeZoneOffset, UnixTimestamp, format_unix_micros,
+        format_unix_millis, format_unix_seconds, is_valid_iso_date,
+    };
+
+    // 纪元零点与固定偏移换算
+    assert_eq!(
+        format_unix_seconds(0, TimeZoneOffset::UTC, &DateTimeTemplate::ISO_DATETIME).unwrap(),
+        "1970-01-01 00:00:00"
+    );
+    assert_eq!(
+        format_unix_seconds(
+            0,
+            TimeZoneOffset::DEFAULT,
+            &DateTimeTemplate::RFC3339_SECONDS
+        )
+        .unwrap(),
+        "1970-01-01T08:00:00+08:00"
+    );
+    let minus_12 = TimeZoneOffset::from_hours(-12).unwrap();
+    assert_eq!(
+        format_unix_seconds(0, minus_12, &DateTimeTemplate::ISO_DATETIME).unwrap(),
+        "1969-12-31 12:00:00"
+    );
+
+    // 负时间戳欧几里得除法边界（向负无穷取整）
+    assert_eq!(
+        format_unix_micros(
+            -1,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME_MILLIS
+        )
+        .unwrap(),
+        "1969-12-31 23:59:59.999"
+    );
+    assert_eq!(
+        format_unix_micros(
+            -1_000_000,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME_MILLIS
+        )
+        .unwrap(),
+        "1969-12-31 23:59:59.000"
+    );
+    assert_eq!(
+        format_unix_millis(
+            -1,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME_MILLIS
+        )
+        .unwrap(),
+        "1969-12-31 23:59:59.999"
+    );
+
+    // 闰年、世纪平年、世纪闰年边界
+    // 2024-02-29 00:00:00 UTC = 1709164800
+    assert_eq!(
+        format_unix_seconds(
+            1_709_164_800,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATE
+        )
+        .unwrap(),
+        "2024-02-29"
+    );
+    // 2000-02-29 00:00:00 UTC = 951782400
+    assert_eq!(
+        format_unix_seconds(
+            951_782_400,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATE
+        )
+        .unwrap(),
+        "2000-02-29"
+    );
+    // 1900-02-28 23:59:59 UTC = -2203891201；+1s 为 1900-03-01 00:00:00 UTC
+    assert_eq!(
+        format_unix_seconds(
+            -2_203_891_201,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME
+        )
+        .unwrap(),
+        "1900-02-28 23:59:59"
+    );
+    assert_eq!(
+        format_unix_seconds(
+            -2_203_891_200,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME
+        )
+        .unwrap(),
+        "1900-03-01 00:00:00"
+    );
+
+    // 极值不 panic，返回 TimestampOutOfRange
+    for err in [
+        format_unix_seconds(
+            i64::MIN,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME,
+        )
+        .unwrap_err(),
+        format_unix_seconds(
+            i64::MAX,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME,
+        )
+        .unwrap_err(),
+        format_unix_millis(
+            i64::MIN,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME,
+        )
+        .unwrap_err(),
+        format_unix_millis(
+            i64::MAX,
+            TimeZoneOffset::UTC,
+            &DateTimeTemplate::ISO_DATETIME,
+        )
+        .unwrap_err(),
+    ] {
+        assert_eq!(err, TimeError::TimestampOutOfRange);
+        assert_eq!(err.category(), ErrorCategory::InvalidInput);
+        assert_eq!(err.error_code(), "time_timestamp_out_of_range");
+    }
+
+    // 公历 ISO 日期校验
+    for valid in [
+        "0001-01-01",
+        "2024-02-29",
+        "2000-02-29",
+        "1900-02-28",
+        "9999-12-31",
+    ] {
+        assert!(is_valid_iso_date(valid), "expected valid: {valid}");
+    }
+    for invalid in [
+        "",
+        "0000-01-01",
+        "2023-02-29",
+        "1900-02-29",
+        "2024-04-31",
+        "2024-00-10",
+        "2024-13-01",
+        "2024-01-00",
+        " 2024-01-01",
+        "2024-01-01 ",
+        "2024/01/01",
+        "２０２４-01-01",
+    ] {
+        assert!(!is_valid_iso_date(invalid), "expected invalid: {invalid}");
+    }
+
+    // UnixTimestamp 安全加法与 u64 毫秒转换
+    let ts = UnixTimestamp::from_duration(Duration::new(1_700_000_000, 123_456_789));
+    let added = ts.checked_add_seconds(3600).unwrap();
+    assert_eq!(added.seconds(), 1_700_003_600);
+    assert_eq!(added.nanoseconds() % 1_000_000_000, 123_456_789);
+    assert_eq!(added.milliseconds_u64(), Some(1_700_003_600_123));
+    assert_eq!(ts.checked_add_seconds(u64::MAX), None);
+    assert_eq!(
+        UnixTimestamp::from_duration(Duration::MAX).milliseconds_u64(),
+        None
+    );
+}
+
+#[cfg(feature = "time")]
+#[test]
+fn unix_format_matches_time_crate_across_boundaries() {
+    use axutils_time::{DateTimeTemplate, TimeZoneOffset, format_datetime, format_unix_micros};
+    use time::{OffsetDateTime, UtcOffset};
+
+    let offsets = [
+        (TimeZoneOffset::UTC, UtcOffset::UTC),
+        (
+            TimeZoneOffset::DEFAULT,
+            UtcOffset::from_hms(8, 0, 0).unwrap(),
+        ),
+        (
+            TimeZoneOffset::from_hours(-12).unwrap(),
+            UtcOffset::from_hms(-12, 0, 0).unwrap(),
+        ),
+        (
+            TimeZoneOffset::from_seconds(5 * 3600 + 30 * 60).unwrap(),
+            UtcOffset::from_hms(5, 30, 0).unwrap(),
+        ),
+    ];
+    let samples: [i64; 9] = [
+        -2_203_891_201_000_000,
+        -1_000_000,
+        -1_001,
+        -1,
+        0,
+        1_000,
+        951_782_400_123_000,
+        1_709_164_799_999_999,
+        1_709_164_800_000_000,
+    ];
+
+    for (ax_off, time_off) in offsets {
+        for micros in samples {
+            let actual =
+                format_unix_micros(micros, ax_off, &DateTimeTemplate::RFC3339_MILLIS).unwrap();
+            let odt = OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000)
+                .unwrap()
+                .to_offset(time_off);
+            let expected = format_datetime(&odt, &DateTimeTemplate::RFC3339_MILLIS).unwrap();
+            assert_eq!(actual, expected, "micros={micros}, offset={ax_off:?}");
+        }
+    }
+}

@@ -80,6 +80,8 @@ pub enum TimeError {
     },
     /// Chrono 的闰秒内部表示（`nanosecond >= 1_000_000_000`）不受统一模板支持。
     UnsupportedLeapSecond,
+    /// Unix 时间戳加偏移换算后超出公历受支持年份范围（`0000..=9999`）或整数溢出。
+    TimestampOutOfRange,
 }
 
 impl fmt::Display for TimeError {
@@ -105,6 +107,9 @@ impl fmt::Display for TimeError {
             Self::UnsupportedLeapSecond => {
                 formatter.write_str("Chrono leap-second values are unsupported")
             }
+            Self::TimestampOutOfRange => {
+                formatter.write_str("Unix timestamp is out of supported range")
+            }
         }
     }
 }
@@ -121,7 +126,8 @@ impl ErrorMeta for TimeError {
             | Self::UnclosedLiteral { .. }
             | Self::UnsupportedToken { .. }
             | Self::TokenNotSupportedForValue { .. }
-            | Self::UnsupportedLeapSecond => ErrorCategory::InvalidInput,
+            | Self::UnsupportedLeapSecond
+            | Self::TimestampOutOfRange => ErrorCategory::InvalidInput,
         }
     }
 
@@ -135,6 +141,7 @@ impl ErrorMeta for TimeError {
             Self::UnsupportedToken { .. } => "time_unsupported_token",
             Self::TokenNotSupportedForValue { .. } => "time_token_not_supported",
             Self::UnsupportedLeapSecond => "time_unsupported_leap_second",
+            Self::TimestampOutOfRange => "time_timestamp_out_of_range",
         }
     }
 }

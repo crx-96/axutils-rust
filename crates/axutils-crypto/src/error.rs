@@ -62,6 +62,10 @@ pub enum CryptoError {
     #[cfg(any(feature = "aes", feature = "secure-random"))]
     #[cfg_attr(docsrs, doc(cfg(any(feature = "aes", feature = "secure-random"))))]
     RandomSource,
+    /// HMAC 密钥为空，拒绝降级为无密钥摘要。
+    #[cfg(feature = "hmac")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "hmac")))]
+    EmptyHmacKey,
 }
 
 impl From<CodecError> for CryptoError {
@@ -110,6 +114,8 @@ impl fmt::Display for CryptoError {
             Self::Encrypt => f.write_str("encryption failed"),
             #[cfg(any(feature = "aes", feature = "secure-random"))]
             Self::RandomSource => f.write_str("operating system random source unavailable"),
+            #[cfg(feature = "hmac")]
+            Self::EmptyHmacKey => f.write_str("HMAC key must not be empty"),
         }
     }
 }
@@ -137,6 +143,8 @@ impl ErrorMeta for CryptoError {
             Self::Encrypt => ErrorCategory::Internal,
             #[cfg(any(feature = "aes", feature = "secure-random"))]
             Self::RandomSource => ErrorCategory::Internal,
+            #[cfg(feature = "hmac")]
+            Self::EmptyHmacKey => ErrorCategory::InvalidInput,
         }
     }
 
@@ -157,6 +165,8 @@ impl ErrorMeta for CryptoError {
             Self::Encrypt => "crypto_encrypt_failed",
             #[cfg(any(feature = "aes", feature = "secure-random"))]
             Self::RandomSource => "crypto_random_source_unavailable",
+            #[cfg(feature = "hmac")]
+            Self::EmptyHmacKey => "crypto_empty_hmac_key",
         }
     }
 

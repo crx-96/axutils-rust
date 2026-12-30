@@ -270,3 +270,68 @@ fn is_strict_email_domain_label(label: &str) -> bool {
         .iter()
         .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
+
+/// 校验字符串是否为严格 36 字节连字符 UUID（`8-4-4-4-12` ASCII 十六进制格式）。
+///
+/// 接受大小写及混合大小写 ASCII 十六进制数字，严格拒绝无连字符、URN（`urn:uuid:...`）、
+/// 花括号 GUID（`{...}`）、空白及非 ASCII 字符。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_text::validate;
+///
+/// assert!(validate::is_uuid_hyphenated("550e8400-e29b-41d4-a716-446655440000"));
+/// assert!(validate::is_uuid_hyphenated("550E8400-E29B-41D4-A716-446655440000"));
+/// assert!(!validate::is_uuid_hyphenated("550e8400e29b41d4a716446655440000"));
+/// assert!(!validate::is_uuid_hyphenated("urn:uuid:550e8400-e29b-41d4-a716-446655440000"));
+/// assert!(!validate::is_uuid_hyphenated("{550e8400-e29b-41d4-a716-446655440000}"));
+/// ```
+#[must_use]
+pub fn is_uuid_hyphenated(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(index, &byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    })
+}
+
+/// 判断字符串是否包含空字符 `U+0000`（`\0`）。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_text::validate;
+///
+/// assert!(validate::has_nul("abc\0def"));
+/// assert!(!validate::has_nul("abcdef"));
+/// ```
+#[must_use]
+pub fn has_nul(value: &str) -> bool {
+    value.as_bytes().contains(&0)
+}
+
+/// 校验字符串既不包含 `U+0000`（`\0`），也不为空或纯 Unicode 空白。
+///
+/// 仅执行校验，不裁剪或改写输入文本。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_text::validate;
+///
+/// assert!(validate::is_nonblank_no_nul("hello"));
+/// assert!(!validate::is_nonblank_no_nul(""));
+/// assert!(!validate::is_nonblank_no_nul(" \t\u{00A0}"));
+/// assert!(!validate::is_nonblank_no_nul("hello\0"));
+/// ```
+#[must_use]
+pub fn is_nonblank_no_nul(value: &str) -> bool {
+    !has_nul(value) && !value.trim().is_empty()
+}

@@ -1534,3 +1534,888 @@ mod tracing_tests {
         assert!(!logs.contains("header-secret"));
     }
 }
+
+mod headers_and_route_timeout_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::{
+        body::Body,
+        http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, header},
+        response::IntoResponse,
+    };
+    use axutils_axum::{
+        TimeoutStatus,
+        headers::{BearerError, append_vary, extract_bearer_token, negotiate_language},
+        middleware::{preserve_headers_after_body_replacement, route_timeout_layer},
+    };
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[test]
+    fn extract_bearer_token_enforces_rfc6750_and_redacts_errors() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(extract_bearer_token(&headers), Err(BearerError::Missing));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer tok.abc-123"),
+        );
+        assert_eq!(extract_bearer_token(&headers), Ok("tok.abc-123"));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("bEaReR tok.mixed"),
+        );
+        assert_eq!(extract_bearer_token(&headers), Ok("tok.mixed"));
+
+        headers.append(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer tok.second"),
+        );
+        assert_eq!(
+            extract_bearer_token(&headers),
+            Err(BearerError::DuplicateHeader)
+        );
+
+        for invalid in [
+            "Basic dXNlcjpwYXNz",
+            "Bearer",
+            "Bearer ",
+            "Bearer  double-space",
+            "Bearer\ttab-sep",
+            "Bearer tok with-space",
+            "Bearer tok\twith-tab",
+            "Bearer tok ",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(header::AUTHORIZATION, HeaderValue::from_static(invalid));
+            assert_eq!(
+                extract_bearer_token(&h),
+                Err(BearerError::InvalidSyntax),
+                "expected InvalidSyntax for {invalid:?}"
+            );
+        }
+
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_bytes(b"Bearer \xff\xfe").unwrap(),
+        );
+        assert_eq!(
+            extract_bearer_token(&non_utf8),
+            Err(BearerError::InvalidSyntax)
+        );
+
+        for (err, code) in [
+            (BearerError::Missing, "axum_bearer_missing"),
+            (BearerError::DuplicateHeader, "axum_bearer_duplicate"),
+            (BearerError::InvalidSyntax, "axum_bearer_invalid_syntax"),
+        ] {
+            assert_eq!(err.category(), ErrorCategory::Auth);
+            assert_eq!(err.error_code(), code);
+            assert!(!err.is_retryable());
+            assert!(err.source().is_none());
+            assert!(!err.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn negotiate_language_handles_specificity_qvalue_wildcards_and_heap_fallback() {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        enum Lang {
+            Zh,
+            En,
+            Ja,
+            Fr,
+        }
+        let supported = [
+            ("zh", Lang::Zh),
+            ("en", Lang::En),
+            ("ja", Lang::Ja),
+            ("fr", Lang::Fr),
+        ];
+
+        assert_eq!(
+            negotiate_language(&HeaderMap::new(), &[], Lang::Zh),
+            Lang::Zh
+        );
+        assert_eq!(
+            negotiate_language(&HeaderMap::new(), &supported, Lang::Zh),
+            Lang::Zh
+        );
+
+        // 显式 q=0 覆盖通配符 *；子标签具体度覆盖宽泛标签。
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("en;q=0, *;q=0.5"),
+        );
+        assert_eq!(negotiate_language(&h, &supported, Lang::Zh), Lang::Zh);
+
+        let mut h2 = HeaderMap::new();
+        h2.insert(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("en;q=0.2, en-US;q=0.9, zh-Hans-CN;q=0.8"),
+        );
+        assert_eq!(negotiate_language(&h2, &supported, Lang::Zh), Lang::En);
+
+        // 千分位整数精度与多值头合并、非法语法忽略。
+        let mut h3 = HeaderMap::new();
+        h3.append(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("invalid_tag;q=1, fr;q=1.001, ja;q=0.125"),
+        );
+        h3.append(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("fr;q=0.126, bad-123456789;q=1"),
+        );
+        assert_eq!(negotiate_language(&h3, &supported, Lang::Zh), Lang::Fr);
+
+        // 超过 8 项触发堆分配回退路径。
+        let many: [(&str, usize); 10] = [
+            ("aa", 0),
+            ("bb", 1),
+            ("cc", 2),
+            ("dd", 3),
+            ("ee", 4),
+            ("ff", 5),
+            ("gg", 6),
+            ("hh", 7),
+            ("ii", 8),
+            ("jj", 9),
+        ];
+        let mut h4 = HeaderMap::new();
+        h4.insert(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("jj;q=0.9"),
+        );
+        assert_eq!(negotiate_language(&h4, &many, 0), 9);
+    }
+
+    #[test]
+    fn append_vary_is_idempotent_and_respects_wildcard() {
+        let mut headers = HeaderMap::new();
+        append_vary(&mut headers, "Accept-Language");
+        append_vary(&mut headers, "accept-language");
+        append_vary(&mut headers, "  ACCEPT-LANGUAGE ");
+        assert_eq!(headers.get_all(header::VARY).iter().count(), 1);
+
+        append_vary(&mut headers, "Origin");
+        assert_eq!(headers.get_all(header::VARY).iter().count(), 2);
+
+        // 已含逗号分隔项时不重复追加。
+        let mut comma = HeaderMap::new();
+        comma.insert(
+            header::VARY,
+            HeaderValue::from_static("Origin, Accept-Encoding"),
+        );
+        append_vary(&mut comma, "accept-encoding");
+        assert_eq!(comma.get_all(header::VARY).iter().count(), 1);
+
+        // 已含 * 时跳过任何追加；非法头值或空串静默忽略。
+        let mut star = HeaderMap::new();
+        star.insert(header::VARY, HeaderValue::from_static("*"));
+        append_vary(&mut star, "Accept-Language");
+        assert_eq!(star.get_all(header::VARY).iter().count(), 1);
+
+        let mut safe = HeaderMap::new();
+        append_vary(&mut safe, "   ");
+        append_vary(&mut safe, "Bad\r\nHeader");
+        assert_eq!(safe.get_all(header::VARY).iter().count(), 0);
+    }
+
+    #[test]
+    fn preserve_headers_after_body_replacement_keeps_multi_value_headers_and_strips_representation()
+    {
+        let mut source = HeaderMap::new();
+        source.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("a=1; HttpOnly"),
+        );
+        source.append(header::SET_COOKIE, HeaderValue::from_static("b=2; Secure"));
+        source.append(header::VARY, HeaderValue::from_static("Accept-Language"));
+        source.append(header::VARY, HeaderValue::from_static("Origin"));
+        source.insert(header::RETRY_AFTER, HeaderValue::from_static("7"));
+        source.insert(
+            HeaderName::from_static("x-request-id"),
+            HeaderValue::from_static("req-1"),
+        );
+        source.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+        source.insert(header::CONTENT_LENGTH, HeaderValue::from_static("42"));
+        source.append(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        source.append(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
+        source.insert(
+            header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+
+        let mut target = HeaderMap::new();
+        target.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        preserve_headers_after_body_replacement(source, &mut target);
+
+        let cookies: Vec<&str> = target
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(cookies, vec!["a=1; HttpOnly", "b=2; Secure"]);
+
+        let varies: Vec<&str> = target
+            .get_all(header::VARY)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(varies, vec!["Accept-Language", "Origin"]);
+        assert_eq!(target[header::RETRY_AFTER], "7");
+        assert_eq!(target["x-request-id"], "req-1");
+        assert_eq!(target[header::CONTENT_TYPE], "application/json");
+        assert!(target.get(header::CONTENT_LENGTH).is_none());
+        assert!(target.get(header::CONTENT_ENCODING).is_none());
+        assert!(target.get(header::TRANSFER_ENCODING).is_none());
+    }
+
+    #[tokio::test]
+    async fn route_timeout_layer_returns_408_504_and_cancels_inner_future() {
+        assert_eq!(
+            route_timeout_layer(Duration::ZERO, TimeoutStatus::RequestTimeout).unwrap_err(),
+            AxumError::InvalidConfig {
+                field: "route_timeout"
+            }
+        );
+        assert_eq!(
+            route_timeout_layer(Duration::from_secs(601), TimeoutStatus::GatewayTimeout)
+                .unwrap_err(),
+            AxumError::InvalidConfig {
+                field: "route_timeout"
+            }
+        );
+
+        struct CancelFlag(Arc<AtomicBool>);
+        impl Drop for CancelFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let layer_408 =
+            route_timeout_layer(Duration::from_millis(20), TimeoutStatus::RequestTimeout).unwrap();
+        let layer_504 =
+            route_timeout_layer(Duration::from_millis(20), TimeoutStatus::GatewayTimeout).unwrap();
+        assert_eq!(layer_408.timeout(), Duration::from_millis(20));
+        assert_eq!(layer_408.status(), TimeoutStatus::RequestTimeout);
+
+        let router = Router::new()
+            .route("/fast", get(|| async { "ok".into_response() }))
+            .route(
+                "/slow-408",
+                get({
+                    let cancelled = Arc::clone(&cancelled);
+                    move || async move {
+                        let _guard = CancelFlag(cancelled);
+                        std::future::pending::<&'static str>().await
+                    }
+                })
+                .layer(layer_408),
+            )
+            .route(
+                "/slow-504",
+                get(std::future::pending::<&'static str>).layer(layer_504),
+            );
+
+        let fast = router
+            .clone()
+            .oneshot(Request::builder().uri("/fast").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(fast.status(), StatusCode::OK);
+
+        let r408 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/slow-408")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r408.status(), StatusCode::REQUEST_TIMEOUT);
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "inner handler future must be dropped immediately upon timeout"
+        );
+
+        let r504 = router
+            .oneshot(
+                Request::builder()
+                    .uri("/slow-504")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r504.status(), StatusCode::GATEWAY_TIMEOUT);
+    }
+}
+
+#[cfg(feature = "tower")]
+mod composable_tower_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::{
+        http::{HeaderValue, StatusCode},
+        response::IntoResponse,
+    };
+    use axutils_axum::middleware::{
+        concurrency_limit_layer, preserve_headers_after_body_replacement,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn inner_concurrency_limit_503_is_captured_by_outer_middleware_without_double_limiting() {
+        assert_eq!(
+            concurrency_limit_layer(0).unwrap_err(),
+            AxumError::InvalidConfig {
+                field: "max_concurrency"
+            }
+        );
+        assert_eq!(
+            concurrency_limit_layer(65_537).unwrap_err(),
+            AxumError::InvalidConfig {
+                field: "max_concurrency"
+            }
+        );
+
+        let entered_count = Arc::new(AtomicUsize::new(0));
+        let two_entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let inner_limit = concurrency_limit_layer(2).unwrap();
+        assert_eq!(inner_limit.max_concurrency(), 2);
+
+        let outer_envelope =
+            middleware::from_fn(|req: Request, next: middleware::Next| async move {
+                let response = next.run(req).await;
+                if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+                    let (parts, _) = response.into_parts();
+                    let mut wrapped =
+                        (StatusCode::SERVICE_UNAVAILABLE, "wrapped:503").into_response();
+                    preserve_headers_after_body_replacement(parts.headers, wrapped.headers_mut());
+                    wrapped
+                        .headers_mut()
+                        .insert("x-wrapped", HeaderValue::from_static("true"));
+                    return wrapped;
+                }
+                response
+            });
+
+        // 外层 AxumConfig 故意配置 max_concurrency = 1，并显式关闭默认并发限制以防双重限流。
+        let server = AxumApp::new()
+            .route(
+                "/work",
+                get({
+                    let entered_count = Arc::clone(&entered_count);
+                    let two_entered = Arc::clone(&two_entered);
+                    let release = Arc::clone(&release);
+                    move || async move {
+                        if entered_count.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                            two_entered.notify_one();
+                        }
+                        release.notified().await;
+                        "ok"
+                    }
+                }),
+            )
+            .with_layer(outer_envelope)
+            .with_layer(inner_limit)
+            .into_server_builder()
+            .unwrap()
+            .config(AxumConfig::new().with_max_concurrency(1).unwrap())
+            .without_default_concurrency_limit()
+            .build()
+            .unwrap();
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = oneshot::channel();
+        let serving = tokio::spawn(async move {
+            server
+                .serve_with_shutdown(listener, async move {
+                    let _ = rx.await;
+                    ShutdownReason::Programmatic
+                })
+                .await
+        });
+
+        let req1 = tokio::spawn(http_request(addr, "/work", ""));
+        let req2 = tokio::spawn(http_request(addr, "/work", ""));
+        // 两个并发请求均成功进入 handler，证明外层 config.max_concurrency=1 已被关闭。
+        time::timeout(Duration::from_secs(1), two_entered.notified())
+            .await
+            .expect("both requests must enter handler when outer default limit is disabled");
+
+        let req3 = time::timeout(Duration::from_millis(300), http_request(addr, "/work", ""))
+            .await
+            .expect("3rd request must fail fast");
+        assert!(req3.starts_with("HTTP/1.1 503"));
+        assert!(req3.to_ascii_lowercase().contains("x-wrapped: true"));
+        assert!(req3.ends_with("wrapped:503"));
+
+        release.notify_waiters();
+        assert!(req1.await.unwrap().starts_with("HTTP/1.1 200"));
+        assert!(req2.await.unwrap().starts_with("HTTP/1.1 200"));
+
+        tx.send(()).unwrap();
+        serving.await.unwrap().unwrap();
+    }
+}
+
+#[cfg(feature = "governor")]
+mod composable_governor_tests {
+    use std::num::NonZeroU32;
+
+    use axum::{
+        body::{self, Body},
+        extract::ConnectInfo,
+        http::{HeaderValue, Request as HttpRequest, StatusCode, header::RETRY_AFTER},
+        response::IntoResponse,
+    };
+    use axutils_axum::middleware::{
+        ConfiguredIpKeyExtractor, IpSource, governor_layer, governor_layer_with_cleanup_interval,
+        preserve_headers_after_body_replacement,
+    };
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[test]
+    fn configured_ip_extractor_and_client_ip_unavailable_error_contract() {
+        let peer = ConfiguredIpKeyExtractor::new(IpSource::Peer);
+        let fwd = ConfiguredIpKeyExtractor::new(IpSource::ForwardedHeadersUnchecked);
+        assert_eq!(peer.source(), IpSource::Peer);
+        assert_eq!(fwd.source(), IpSource::ForwardedHeadersUnchecked);
+
+        let empty = HttpRequest::new(Body::empty());
+        let err = peer.extract_ip(&empty).unwrap_err();
+        assert_eq!(err, AxumError::ClientIpUnavailable);
+        assert_eq!(err.category(), ErrorCategory::InvalidInput);
+        assert_eq!(err.error_code(), "axum_client_ip_unavailable");
+        assert!(!err.is_retryable());
+        assert!(err.source().is_none());
+        assert_eq!(
+            fwd.extract_ip(&empty).unwrap_err(),
+            AxumError::ClientIpUnavailable
+        );
+
+        let spoofed = HttpRequest::builder()
+            .header("x-forwarded-for", "203.0.113.10")
+            .extension(ConnectInfo(SocketAddr::from((Ipv4Addr::LOCALHOST, 5000))))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(peer.extract_ip(&spoofed), Ok(Ipv4Addr::LOCALHOST.into()));
+        assert_eq!(
+            fwd.extract_ip(&spoofed),
+            Ok(Ipv4Addr::new(203, 0, 113, 10).into())
+        );
+
+        // 转发头缺失时 ForwardedHeadersUnchecked 回退到 TCP peer IP。
+        let peer_only = HttpRequest::builder()
+            .extension(ConnectInfo(SocketAddr::from((Ipv4Addr::LOCALHOST, 5001))))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(fwd.extract_ip(&peer_only), Ok(Ipv4Addr::LOCALHOST.into()));
+
+        // 参数边界与脱敏 Debug 核验。
+        assert!(governor_layer(Duration::ZERO, NonZeroU32::MIN, IpSource::Peer).is_err());
+        assert!(
+            governor_layer(
+                Duration::from_secs(1),
+                NonZeroU32::new(65_537).unwrap(),
+                IpSource::Peer
+            )
+            .is_err()
+        );
+        assert!(
+            governor_layer_with_cleanup_interval(
+                Duration::from_secs(1),
+                NonZeroU32::MIN,
+                IpSource::Peer,
+                Duration::ZERO
+            )
+            .is_err()
+        );
+
+        let (gov, cleanup, handle) =
+            governor_layer(Duration::from_secs(5), NonZeroU32::MIN, IpSource::Peer).unwrap();
+        assert_eq!(gov.ip_source(), IpSource::Peer);
+        assert_eq!(gov.replenish_interval(), Duration::from_secs(5));
+        assert_eq!(gov.burst(), NonZeroU32::MIN);
+        assert_eq!(cleanup.cleanup_interval(), Duration::from_secs(60));
+        assert!(!cleanup.is_stopped());
+        assert!(format!("{gov:?}").contains("ConfiguredGovernorLayer"));
+        assert!(format!("{cleanup:?}").contains("GovernorCleanupLayer"));
+        assert!(format!("{handle:?}").contains("GovernorCleanupHandle"));
+        handle.stop();
+        assert!(handle.is_stopped());
+        assert!(cleanup.is_stopped());
+    }
+
+    #[tokio::test]
+    async fn inner_governor_429_is_captured_by_outer_envelope_and_handle_stops_on_shutdown() {
+        let (gov_peer, cleanup_peer, handle_peer) = governor_layer_with_cleanup_interval(
+            Duration::from_secs(60),
+            NonZeroU32::MIN,
+            IpSource::Peer,
+            Duration::from_millis(20),
+        )
+        .unwrap();
+        let cleanup_observer = cleanup_peer.clone();
+
+        let outer_envelope =
+            middleware::from_fn(|req: Request, next: middleware::Next| async move {
+                let response = next.run(req).await;
+                if response.status() == StatusCode::TOO_MANY_REQUESTS {
+                    let (parts, _) = response.into_parts();
+                    let mut wrapped =
+                        (StatusCode::TOO_MANY_REQUESTS, "wrapped:429").into_response();
+                    preserve_headers_after_body_replacement(parts.headers, wrapped.headers_mut());
+                    wrapped
+                        .headers_mut()
+                        .insert("x-wrapped", HeaderValue::from_static("true"));
+                    return wrapped;
+                }
+                response
+            });
+
+        let server = AxumApp::new()
+            .route("/limited", get(|| async { "ok" }))
+            .with_layer(outer_envelope)
+            .with_layer(cleanup_peer)
+            .with_layer(gov_peer)
+            .into_server_builder()
+            .unwrap()
+            .with_governor_cleanup_handle(handle_peer)
+            .build()
+            .unwrap();
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = oneshot::channel();
+        let serving = tokio::spawn(async move {
+            server
+                .serve_with_shutdown(listener, async move {
+                    let _ = rx.await;
+                    ShutdownReason::Programmatic
+                })
+                .await
+        });
+
+        assert!(!cleanup_observer.is_stopped());
+        assert!(
+            http_request(addr, "/limited", "x-forwarded-for: 198.51.100.1\r\n")
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        // Peer 模式必须忽略伪造 X-Forwarded-For，第二次请求被限流且由外层捕获并保留 Retry-After。
+        let limited = http_request(addr, "/limited", "x-forwarded-for: 198.51.100.2\r\n").await;
+        assert!(limited.starts_with("HTTP/1.1 429"));
+        assert!(limited.to_ascii_lowercase().contains("retry-after:"));
+        assert!(limited.to_ascii_lowercase().contains("x-wrapped: true"));
+        assert!(limited.ends_with("wrapped:429"));
+
+        tx.send(()).unwrap();
+        serving.await.unwrap().unwrap();
+        assert!(
+            cleanup_observer.is_stopped(),
+            "registered GovernorCleanupHandle must stop automatically upon server shutdown"
+        );
+    }
+
+    #[tokio::test]
+    async fn composable_governor_forwarded_headers_and_conservative_retry_after() {
+        let (gov_fwd, cleanup_fwd, handle_fwd) = governor_layer(
+            Duration::from_millis(1900),
+            NonZeroU32::MIN,
+            IpSource::ForwardedHeadersUnchecked,
+        )
+        .unwrap();
+        let router = Router::new()
+            .route("/", get(|| async { "ok" }))
+            .layer(gov_fwd)
+            .layer(cleanup_fwd);
+
+        let req_ip1 = || {
+            HttpRequest::builder()
+                .header("x-forwarded-for", "192.0.2.10")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let req_ip2 = HttpRequest::builder()
+            .header("x-forwarded-for", "192.0.2.11")
+            .body(Body::empty())
+            .unwrap();
+
+        assert_eq!(
+            router.clone().oneshot(req_ip1()).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            router.clone().oneshot(req_ip2).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let limited = router.clone().oneshot(req_ip1()).await.unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers()[RETRY_AFTER], "2");
+        assert_eq!(
+            body::to_bytes(limited.into_body(), 1024).await.unwrap(),
+            "rate limit exceeded"
+        );
+
+        // 缺少任何 IP 来源返回脱敏 500。
+        let missing = router
+            .oneshot(HttpRequest::new(Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body::to_bytes(missing.into_body(), 1024).await.unwrap(),
+            "rate limit integration error"
+        );
+        drop(handle_fwd);
+    }
+}
+
+#[cfg(feature = "pagination")]
+mod pagination_tests {
+    use std::str::FromStr;
+
+    use axutils_axum::pagination::{
+        DEFAULT_SORT_MAX_BYTES, Page, Pagination, SortDirection, SortOrder, SortParseError,
+        deserialize_positive_or_default_i64, deserialize_sort, parse_sort,
+    };
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum SortField {
+        Id,
+        CreatedAt,
+        Score,
+    }
+
+    impl FromStr for SortField {
+        type Err = ();
+
+        fn from_str(value: &str) -> Result<Self, Self::Err> {
+            match value {
+                "id" => Ok(Self::Id),
+                "created_at" => Ok(Self::CreatedAt),
+                "score" => Ok(Self::Score),
+                _ => Err(()),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_sort_enforces_whitelist_bounds_and_redacted_errors() {
+        let parsed = parse_sort::<SortField>("created_at:desc,id:asc,score:desc", 64).unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                SortOrder {
+                    field: SortField::CreatedAt,
+                    direction: SortDirection::Desc,
+                },
+                SortOrder {
+                    field: SortField::Id,
+                    direction: SortDirection::Asc,
+                },
+                SortOrder {
+                    field: SortField::Score,
+                    direction: SortDirection::Desc,
+                },
+            ]
+        );
+        assert_eq!(SortDirection::Asc.as_str(), "asc");
+        assert_eq!(SortDirection::Desc.as_str(), "desc");
+
+        // 精确字节边界测试。
+        assert!(parse_sort::<SortField>("id:asc", 6).is_ok());
+        assert_eq!(
+            parse_sort::<SortField>("id:asc", 5),
+            Err(SortParseError::TooLong)
+        );
+        assert_eq!(parse_sort::<SortField>("", 64), Err(SortParseError::Empty));
+        assert_eq!(
+            parse_sort::<SortField>("id:asc ", 64),
+            Err(SortParseError::InvalidSyntax)
+        );
+        assert_eq!(
+            parse_sort::<SortField>("id:asc\0", 64),
+            Err(SortParseError::InvalidSyntax)
+        );
+        assert_eq!(
+            parse_sort::<SortField>("id_no_colon", 64),
+            Err(SortParseError::InvalidSyntax)
+        );
+        assert_eq!(
+            parse_sort::<SortField>("id:asc,", 64),
+            Err(SortParseError::InvalidSyntax)
+        );
+        assert_eq!(
+            parse_sort::<SortField>(":asc", 64),
+            Err(SortParseError::EmptyField)
+        );
+        assert_eq!(
+            parse_sort::<SortField>("secret_sql_col:asc", 64),
+            Err(SortParseError::UnknownField)
+        );
+        assert_eq!(
+            parse_sort::<SortField>("id:asc,id:desc", 64),
+            Err(SortParseError::DuplicateField)
+        );
+        assert_eq!(
+            parse_sort::<SortField>("id:ASC", 64),
+            Err(SortParseError::InvalidDirection)
+        );
+        assert_eq!(
+            parse_sort::<SortField>("id:asc:extra", 64),
+            Err(SortParseError::InvalidDirection)
+        );
+
+        let error_cases = [
+            (SortParseError::Empty, "axum_sort_empty"),
+            (SortParseError::TooLong, "axum_sort_too_long"),
+            (SortParseError::InvalidSyntax, "axum_sort_invalid_syntax"),
+            (SortParseError::EmptyField, "axum_sort_empty_field"),
+            (SortParseError::UnknownField, "axum_sort_unknown_field"),
+            (SortParseError::DuplicateField, "axum_sort_duplicate_field"),
+            (
+                SortParseError::InvalidDirection,
+                "axum_sort_invalid_direction",
+            ),
+        ];
+        for (err, code) in error_cases {
+            assert_eq!(err.category(), ErrorCategory::InvalidInput);
+            assert_eq!(err.error_code(), code);
+            assert!(!err.is_retryable());
+            assert!(err.source().is_none());
+            assert!(!err.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn serde_sort_and_positive_integer_deserializers_handle_flatten_and_overflow() {
+        const fn default_one() -> i64 {
+            1
+        }
+        const fn default_twenty() -> i64 {
+            20
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct PageQuery {
+            #[serde(
+                default = "default_one",
+                deserialize_with = "deserialize_positive_or_default_i64::<_, 1>"
+            )]
+            page: i64,
+            #[serde(
+                default = "default_twenty",
+                deserialize_with = "deserialize_positive_or_default_i64::<_, 20>"
+            )]
+            page_size: i64,
+            #[serde(default, deserialize_with = "deserialize_sort")]
+            sort: Vec<SortOrder<SortField>>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct WrappedQuery {
+            #[serde(flatten)]
+            paging: PageQuery,
+            keyword: Option<String>,
+        }
+
+        let empty: WrappedQuery = serde_urlencoded::from_str("").unwrap();
+        assert_eq!(empty.paging.page, 1);
+        assert_eq!(empty.paging.page_size, 20);
+        assert!(empty.paging.sort.is_empty());
+        assert_eq!(empty.keyword, None);
+
+        // 空串、0、负数与 i64::MIN 归一为默认值；正整数（含超大值）原样透传不硬编码 9999 上限。
+        let normalized: WrappedQuery = serde_urlencoded::from_str(
+            "page=&page_size=-9223372036854775808&sort=score:desc,id:asc&keyword=rust",
+        )
+        .unwrap();
+        assert_eq!(normalized.paging.page, 1);
+        assert_eq!(normalized.paging.page_size, 20);
+        assert_eq!(normalized.paging.sort.len(), 2);
+        assert_eq!(normalized.keyword.as_deref(), Some("rust"));
+
+        let large: PageQuery =
+            serde_urlencoded::from_str("page=0&page_size=9223372036854775807").unwrap();
+        assert_eq!(large.page, 1);
+        assert_eq!(large.page_size, i64::MAX);
+
+        // JSON 整数与字符串输入均兼容。
+        let json_q: PageQuery = serde_json::from_str(r#"{"page": -3, "page_size": 50}"#).unwrap();
+        assert_eq!(json_q.page, 1);
+        assert_eq!(json_q.page_size, 50);
+
+        // 溢出与非法字符严格拒绝，且错误文本绝不回显原始输入。
+        for bad_query in [
+            "page=9223372036854775808",
+            "page=-9223372036854775809",
+            "page=+1",
+            "page=%201",
+            "page=SECRET_TOKEN_XYZ",
+            "page=null",
+            "page=1.5",
+        ] {
+            let err = serde_urlencoded::from_str::<PageQuery>(bad_query)
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("SECRET_TOKEN_XYZ"), "leaked raw input: {err}");
+        }
+
+        let bad_sort = serde_urlencoded::from_str::<PageQuery>("sort=SECRET_COL_LEAK:asc")
+            .unwrap_err()
+            .to_string();
+        assert!(!bad_sort.contains("SECRET_COL_LEAK"));
+
+        let too_long_sort = format!("sort=id:asc,{}", "a".repeat(DEFAULT_SORT_MAX_BYTES));
+        assert!(serde_urlencoded::from_str::<PageQuery>(&too_long_sort).is_err());
+
+        assert!(serde_json::from_str::<PageQuery>(r#"{"page": 9223372036854775808}"#).is_err());
+    }
+
+    #[test]
+    fn pagination_checked_offset_and_page_container_cover_overflow_bounds() {
+        assert_eq!(Pagination::new(1, 20).checked_offset(), Some(0));
+        assert_eq!(Pagination::new(3, 20).checked_offset(), Some(40));
+        assert_eq!(Pagination::new(0, 20).checked_offset(), None);
+        assert_eq!(Pagination::new(-5, 20).checked_offset(), None);
+        assert_eq!(Pagination::new(1, 0).checked_offset(), None);
+        assert_eq!(Pagination::new(1, -10).checked_offset(), None);
+        assert_eq!(
+            Pagination::new(2, i64::MAX).checked_offset(),
+            Some(i64::MAX)
+        );
+        assert_eq!(Pagination::new(3, i64::MAX).checked_offset(), None);
+        assert_eq!(Pagination::new(i64::MAX, 2).checked_offset(), None);
+
+        let pagination = Pagination::new(2, 10);
+        let page = Page::new(vec!["a", "b"], 12, pagination);
+        assert_eq!(page.items, vec!["a", "b"]);
+        assert_eq!(page.total, 12);
+        assert_eq!(page.pagination, pagination);
+        assert_eq!(page.clone(), page);
+    }
+}

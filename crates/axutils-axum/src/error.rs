@@ -41,6 +41,10 @@ pub enum AxumError {
     },
     /// 内部生命周期协调或后台清理任务异常退出，绝不暴露 panic payload。
     BackgroundTask,
+    /// 无法从当前 HTTP 请求中提取客户端 IP（例如缺少 `ConnectInfo` 或转发头无效）。
+    #[cfg(feature = "governor")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "governor")))]
+    ClientIpUnavailable,
 }
 
 impl fmt::Display for AxumError {
@@ -56,6 +60,10 @@ impl fmt::Display for AxumError {
             Self::Io { kind } => write!(f, "Axum listener I/O failed: {kind:?}"),
             Self::Signal { kind } => write!(f, "shutdown signal registration failed: {kind:?}"),
             Self::BackgroundTask => f.write_str("Axum background task failed"),
+            #[cfg(feature = "governor")]
+            Self::ClientIpUnavailable => {
+                f.write_str("client IP could not be extracted from request")
+            }
         }
     }
 }
@@ -76,6 +84,8 @@ impl ErrorMeta for AxumError {
                 ErrorCategory::Conflict
             }
             Self::Io { .. } => ErrorCategory::Io,
+            #[cfg(feature = "governor")]
+            Self::ClientIpUnavailable => ErrorCategory::InvalidInput,
             Self::Signal { .. } | Self::Abandoned | Self::BackgroundTask => ErrorCategory::Internal,
         }
     }
@@ -92,6 +102,8 @@ impl ErrorMeta for AxumError {
             Self::Io { .. } => "axum_io_error",
             Self::Signal { .. } => "axum_signal_error",
             Self::BackgroundTask => "axum_background_task",
+            #[cfg(feature = "governor")]
+            Self::ClientIpUnavailable => "axum_client_ip_unavailable",
         }
     }
 

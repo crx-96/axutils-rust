@@ -127,6 +127,109 @@ fn mask_and_mask_email_cover_ascii_unicode_stack_and_heap_ranges() {
 }
 
 #[test]
+fn mask_email_with_parts_prevents_overlap_and_handles_unicode() {
+    assert_eq!(
+        axutils_text::mask_email_with_parts("甲@example.com", 1, 1, "***"),
+        Some("***@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("甲乙@example.com", 1, 1, "***"),
+        Some("***@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("甲乙丙@example.com", 1, 1, "***"),
+        Some("甲***丙@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("甲乙丙丁@example.com", 1, 1, "***"),
+        Some("甲***丁@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("甲乙丙丁戊@example.com", 2, 2, "**"),
+        Some("甲乙**丁戊@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("甲乙丙丁@example.com", 2, 2, "**"),
+        Some("**@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("😀😃😄😁@example.com", 1, 1, "***"),
+        Some("😀***😁@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("alice@example.com", 0, 0, "***"),
+        Some("***@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("ab@example.com", 1, 0, "***"),
+        Some("a***@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("ab@example.com", 0, 1, "***"),
+        Some("***b@example.com".to_owned())
+    );
+    assert_eq!(
+        mask::mask_email_with_parts("alice@example.com", usize::MAX, usize::MAX, "***"),
+        Some("***@example.com".to_owned())
+    );
+
+    for invalid in ["", "invalid", "@example.com", "alice@", "a@b@example.com"] {
+        assert_eq!(mask::mask_email_with_parts(invalid, 1, 1, "***"), None);
+    }
+}
+
+#[test]
+fn validate_uuid_hyphenated_nul_and_nonblank() {
+    for valid in [
+        "550e8400-e29b-41d4-a716-446655440000",
+        "550E8400-E29B-41D4-A716-446655440000",
+        "550e8400-E29B-41d4-A716-4466554400aF",
+        "00000000-0000-0000-0000-000000000000",
+    ] {
+        assert!(
+            axutils_text::is_uuid_hyphenated(valid),
+            "expected valid UUID: {valid}"
+        );
+        assert!(validate::is_uuid_hyphenated(valid));
+    }
+
+    for invalid in [
+        "",
+        "550e8400e29b41d4a716446655440000",
+        "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+        "{550e8400-e29b-41d4-a716-446655440000}",
+        "550e8400-e29b-41d4-a716-44665544000",
+        "550e8400-e29b-41d4-a716-4466554400000",
+        "550e8400-e29b-41d4-a716-44665544000g",
+        "550e8400_e29b-41d4-a716-446655440000",
+        " 550e8400-e29b-41d4-a716-446655440000",
+        "550e8400-e29b-41d4-a716-446655440000 ",
+    ] {
+        assert!(
+            !validate::is_uuid_hyphenated(invalid),
+            "expected invalid UUID: {invalid:?}"
+        );
+    }
+
+    assert!(!axutils_text::has_nul(""));
+    assert!(!validate::has_nul("normal 文本"));
+    assert!(validate::has_nul("\0"));
+    assert!(validate::has_nul("\0lead"));
+    assert!(validate::has_nul("mid\0dle"));
+    assert!(validate::has_nul("trail\0"));
+
+    assert!(axutils_text::is_nonblank_no_nul("a"));
+    assert!(validate::is_nonblank_no_nul("  hello  "));
+    assert!(validate::is_nonblank_no_nul("中文"));
+    for invalid in ["", " ", " \t\r\n", "\u{00A0}\u{2003}", "a\0b", "\0", " \0 "] {
+        assert!(
+            !validate::is_nonblank_no_nul(invalid),
+            "expected nonblank_no_nul false: {invalid:?}"
+        );
+    }
+}
+
+#[test]
 fn validate_email_strict_and_phone_cn() {
     for valid in [
         "user@example.com",

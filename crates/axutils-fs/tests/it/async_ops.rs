@@ -10,9 +10,9 @@ use std::{
 use axutils_fs::{
     FsError, append_async, copy_file_async, create_dir_all_async, create_dir_async,
     create_file_async, is_dir_async, is_file_async, list_dir_async, metadata_async,
-    move_path_async, read_bytes_async, read_to_string_async, remove_dir_all_async,
-    remove_dir_async, remove_file_async, symlink_metadata_async, try_exists_async, write_async,
-    write_atomic_async,
+    move_path_async, read_bytes_async, read_dir_async, read_dir_async_with_batch,
+    read_to_string_async, remove_dir_all_async, remove_dir_async, remove_file_async,
+    symlink_metadata_async, try_exists_async, write_async, write_atomic_async,
 };
 
 use crate::{
@@ -244,4 +244,69 @@ fn async_limits_and_same_path_are_checked_before_runtime() {
     assert_runtime_required!(write_async("missing", b"data".as_slice()));
     assert_runtime_required!(write_atomic_async("missing", b"data".as_slice()));
     assert_runtime_required!(append_async("missing", b"data".as_slice()));
+    assert_runtime_required!(read_dir_async("missing"));
+    assert_runtime_required!(read_dir_async_with_batch("missing", 4));
+    assert!(matches!(
+        poll_once(read_dir_async_with_batch("missing", 0)),
+        Poll::Ready(Err(FsError::InvalidLimit {
+            field: "batch_size"
+        }))
+    ));
+    assert!(matches!(
+        poll_once(read_dir_async_with_batch("missing", usize::MAX)),
+        Poll::Ready(Err(FsError::InvalidLimit {
+            field: "batch_size"
+        }))
+    ));
+}
+
+#[tokio::test]
+async fn read_dir_async_streams_in_bounded_batches_and_reports_errors() {
+    let temp = TestDir::new();
+    let root = temp.path();
+
+    let empty = root.join("empty");
+    create_dir_async(&empty).await.unwrap();
+    let mut empty_reader = read_dir_async(&empty).await.unwrap();
+    assert!(!format!("{empty_reader:?}").contains(&empty.to_string_lossy().to_string()));
+    assert_eq!(empty_reader.next_entry().await.unwrap(), None);
+    assert_eq!(empty_reader.next_entry().await.unwrap(), None);
+
+    let batch_dir = root.join("batched");
+    create_dir_async(&batch_dir).await.unwrap();
+    let mut expected = Vec::new();
+    for idx in 0..7 {
+        let entry = batch_dir.join(format!("item-{idx}.txt"));
+        write_async(&entry, format!("payload-{idx}")).await.unwrap();
+        expected.push(entry);
+    }
+    expected.sort();
+
+    let mut reader = read_dir_async_with_batch(&batch_dir, 2).await.unwrap();
+    let mut actual = Vec::new();
+    while let Some(path) = reader.next_entry().await.unwrap() {
+        actual.push(path);
+    }
+    actual.sort();
+    assert_eq!(actual, expected);
+    assert_eq!(reader.next_entry().await.unwrap(), None);
+
+    let missing = root.join("no-such-dir");
+    assert_io_kind(
+        read_dir_async(&missing).await.unwrap_err(),
+        "read_dir_async",
+        io::ErrorKind::NotFound,
+    );
+
+    let file = root.join("not-a-dir.txt");
+    write_async(&file, "x").await.unwrap();
+    assert!(matches!(
+        read_dir_async(&file).await,
+        Err(FsError::Io {
+            operation: "read_dir_async",
+            ..
+        })
+    ));
+
+    temp.cleanup();
 }

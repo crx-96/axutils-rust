@@ -31,7 +31,7 @@ mod url_policy;
 
 pub use client::SqlClient;
 pub use config::{SqlConfig, SqlDriver, SqlStatementLogLevel};
-pub use error::{SqlError, SqlState, SqlTransportErrorKind};
+pub use error::{SqlError, SqlState, SqlTransportErrorKind, is_unique_violation};
 #[cfg(feature = "postgres")]
 #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]
 pub use postgres::is_postgres_transaction_conflict;

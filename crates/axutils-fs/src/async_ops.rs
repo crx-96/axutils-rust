@@ -7,11 +7,13 @@
 //! - 复合操作（如 `open + take + utf8` 或 `write_temp + sync + rename`）仅切换一次阻塞线程池。
 
 use std::{
-    fs,
+    collections::VecDeque,
+    fmt, fs,
     future::Future,
     path::{Path, PathBuf},
 };
 
+use axutils_core::secret::REDACTED_PLACEHOLDER;
 use tokio::runtime::Handle;
 
 use crate::{
@@ -20,9 +22,19 @@ use crate::{
         self, OP_APPEND, OP_COPY_FILE, OP_CREATE_DIR, OP_CREATE_DIR_ALL, OP_CREATE_FILE, OP_IS_DIR,
         OP_IS_FILE, OP_LIST_DIR, OP_METADATA, OP_MOVE_PATH, OP_READ_BYTES, OP_READ_TO_STRING,
         OP_REMOVE_DIR, OP_REMOVE_DIR_ALL, OP_REMOVE_FILE, OP_SYMLINK_METADATA, OP_TRY_EXISTS,
-        OP_WRITE, OP_WRITE_ATOMIC, read_budget, validate_copy_paths, validate_max_entries,
+        OP_WRITE, OP_WRITE_ATOMIC, io_error, read_budget, validate_copy_paths,
+        validate_max_entries,
     },
 };
+
+/// `read_dir_async` 默认单批读取条目上限。
+const DEFAULT_READ_DIR_BATCH_SIZE: usize = 64;
+/// `read_dir_async_with_batch` 允许的最大单批读取条目数，防止误配引发内存峰值。
+const MAX_READ_DIR_BATCH_SIZE: usize = 64 * 1024;
+/// `read_dir_async` 打开操作稳定标识。
+const OP_READ_DIR_ASYNC: &str = "read_dir_async";
+/// `AsyncReadDir::next_entry` 批读操作稳定标识。
+const OP_READ_DIR_NEXT: &str = "read_dir_next";
 
 /// 确认当前处于活跃的 Tokio 运行时上下文并返回其句柄，否则返回 [`FsError::RuntimeRequired`]。
 pub(crate) fn current_runtime() -> Result<Handle, FsError> {
@@ -240,4 +252,116 @@ pub fn append_async<P: AsRef<Path>, C: Into<Vec<u8>>>(
     let path = path.as_ref().to_path_buf();
     let contents = contents.into();
     async move { run_blocking(OP_APPEND, move || sync_ops::append(path, contents)).await }
+}
+
+/// 基于 `std::fs::ReadDir` 与 `tokio::task::spawn_blocking` 的有界分批流式异步目录读取器。
+///
+/// 每次阻塞线程池切换最多拉取 `batch_size` 条目录项到内部缓冲队列中，避免将百万级目录一次性
+/// 读入 `Vec<PathBuf>`，且完全不依赖 `tokio/fs`。调试输出对路径字段自动脱敏。
+pub struct AsyncReadDir {
+    /// 底层同步目录迭代器；耗尽、出错或取消丢弃后为 `None`。
+    reader: Option<fs::ReadDir>,
+    /// 用于脱敏错误报告的原始目录路径。
+    path: PathBuf,
+    /// 单次阻塞批读的最大条目数。
+    batch_size: usize,
+    /// 当前批次已读出、尚未被调用方取走的条目队列。
+    buffer: VecDeque<PathBuf>,
+    /// 批次读取途中遇到的错误；待前序已成功条目全部返回后再抛出。
+    pending_error: Option<FsError>,
+}
+
+impl fmt::Debug for AsyncReadDir {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AsyncReadDir")
+            .field("path", &REDACTED_PLACEHOLDER)
+            .field("batch_size", &self.batch_size)
+            .field("buffered", &self.buffer.len())
+            .field("exhausted", &self.reader.is_none())
+            .finish()
+    }
+}
+
+/// 使用默认批次大小（64）异步打开有界分批流式目录读取器。
+///
+/// 不依赖 `tokio/fs`；无活跃 Tokio 运行时时返回 [`FsError::RuntimeRequired`]。
+pub fn read_dir_async<P: AsRef<Path>>(
+    path: P,
+) -> impl Future<Output = Result<AsyncReadDir, FsError>> + Send + 'static {
+    read_dir_async_with_batch(path, DEFAULT_READ_DIR_BATCH_SIZE)
+}
+
+/// 使用指定批次大小异步打开有界分批流式目录读取器。
+///
+/// `batch_size` 必须位于 `1..=65536` 范围内，否则在检查运行时之前返回
+/// [`FsError::InvalidLimit`]。
+pub fn read_dir_async_with_batch<P: AsRef<Path>>(
+    path: P,
+    batch_size: usize,
+) -> impl Future<Output = Result<AsyncReadDir, FsError>> + Send + 'static {
+    let path = path.as_ref().to_path_buf();
+    async move {
+        if batch_size == 0 || batch_size > MAX_READ_DIR_BATCH_SIZE {
+            return Err(FsError::InvalidLimit {
+                field: "batch_size",
+            });
+        }
+        let open_path = path.clone();
+        let reader = run_blocking(OP_READ_DIR_ASYNC, move || {
+            fs::read_dir(&open_path)
+                .map_err(|error| io_error(OP_READ_DIR_ASYNC, &open_path, &error))
+        })
+        .await?;
+        Ok(AsyncReadDir {
+            reader: Some(reader),
+            path,
+            batch_size,
+            buffer: VecDeque::new(),
+            pending_error: None,
+        })
+    }
+}
+
+impl AsyncReadDir {
+    /// 读取下一条目录项路径；遍历结束返回 `Ok(None)`。
+    ///
+    /// 内部缓冲队列非空时直接弹出而不切换阻塞线程；队列为空时通过单次
+    /// `spawn_blocking` 最多补拉 `batch_size` 条目录项。若该 future 在阻塞批读完成前被
+    /// 丢弃取消，底层 `ReadDir` 随阻塞任务结束安全释放，后续调用直接返回 `Ok(None)`。
+    pub async fn next_entry(&mut self) -> Result<Option<PathBuf>, FsError> {
+        loop {
+            if let Some(entry) = self.buffer.pop_front() {
+                return Ok(Some(entry));
+            }
+            if let Some(error) = self.pending_error.take() {
+                return Err(error);
+            }
+            let Some(mut reader) = self.reader.take() else {
+                return Ok(None);
+            };
+            let path = self.path.clone();
+            let batch_size = self.batch_size;
+            let (next_reader, batch, error) = run_blocking(OP_READ_DIR_NEXT, move || {
+                let mut batch =
+                    VecDeque::with_capacity(batch_size.min(DEFAULT_READ_DIR_BATCH_SIZE));
+                for _ in 0..batch_size {
+                    match reader.next() {
+                        Some(Ok(entry)) => batch.push_back(entry.path()),
+                        Some(Err(err)) => {
+                            let fs_err = io_error(OP_READ_DIR_NEXT, &path, &err);
+                            return Ok((None, batch, Some(fs_err)));
+                        }
+                        None => return Ok((None, batch, None)),
+                    }
+                }
+                Ok((Some(reader), batch, None))
+            })
+            .await?;
+
+            self.reader = next_reader;
+            self.buffer = batch;
+            self.pending_error = error;
+        }
+    }
 }

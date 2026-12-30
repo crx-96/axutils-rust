@@ -9,6 +9,10 @@
 //! - `base64`：启用 `axutils-codec/base64`（不反向拉入 `aes`）；当与 `aes` 同时启用时，
 //!   `AesCipher` 额外提供 `encrypt_base64` 与 `decrypt_base64`；
 //! - `md5`：遗留系统兼容用 MD5 摘要（`md5_bytes`、`md5_hex`、`md5_text`、`md5_hex_text`）；
+//! - `sha256`：单次与流式增量 SHA-256 摘要（`sha256_bytes`、`sha256_hex`、`Sha256Hasher`）；
+//! - `hmac`：带析构零化密钥与长度前缀辅助的 HMAC-SHA256 消息认证（`HmacSha256Key`、`HmacSha256`、
+//!   `hmac_sha256`、`verify_hmac_sha256`）；
+//! - `constant-time`：防时序侧信道的恒定时间字节切片比对（`constant_time_eq`）；
 //! - `secure-random`：基于操作系统熵源与栈零化缓冲的 CSPRNG（`secure_random_bytes`、
 //!   `secure_random_digits`、`secure_random_hex`）；
 //! - `global`：与 `aes` 组合启用时，提供基于 [`axutils_core::cell::GlobalCell`] 的
@@ -25,14 +29,22 @@
 
 #[cfg(feature = "aes")]
 extern crate aes as aes_backend;
+#[cfg(feature = "hmac")]
+extern crate hmac as hmac_backend;
 #[cfg(feature = "md5")]
 extern crate md5 as md5_backend;
+#[cfg(feature = "sha256")]
+extern crate sha2 as sha2_backend;
 
 pub mod error;
 
 #[cfg(feature = "aes")]
 #[cfg_attr(docsrs, doc(cfg(feature = "aes")))]
 pub mod aes;
+
+#[cfg(feature = "hmac")]
+#[cfg_attr(docsrs, doc(cfg(feature = "hmac")))]
+pub mod hmac;
 
 #[cfg(feature = "md5")]
 #[cfg_attr(docsrs, doc(cfg(feature = "md5")))]
@@ -41,6 +53,10 @@ pub mod md5;
 #[cfg(feature = "secure-random")]
 #[cfg_attr(docsrs, doc(cfg(feature = "secure-random")))]
 pub mod random;
+
+#[cfg(feature = "sha256")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sha256")))]
+pub mod sha256;
 
 pub use axutils_codec::TextEncoding;
 #[cfg(feature = "base64")]
@@ -60,6 +76,36 @@ pub use aes::global_aes;
 #[cfg_attr(docsrs, doc(cfg(feature = "md5")))]
 pub use md5::{md5_bytes, md5_hex, md5_hex_text, md5_text};
 
+#[cfg(feature = "sha256")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sha256")))]
+pub use sha256::{Sha256Hasher, sha256_bytes, sha256_hex};
+
+#[cfg(feature = "hmac")]
+#[cfg_attr(docsrs, doc(cfg(feature = "hmac")))]
+pub use hmac::{HmacSha256, HmacSha256Key, hmac_sha256, verify_hmac_sha256};
+
 #[cfg(feature = "secure-random")]
 #[cfg_attr(docsrs, doc(cfg(feature = "secure-random")))]
 pub use random::{secure_random_bytes, secure_random_digits, secure_random_hex};
+
+/// 以恒定时间比较两个字节切片是否完全相等，防止通过短路比较暴露时序侧信道。
+///
+/// 当两个切片长度不同时直接返回 `false`；等长切片逐字节无分支异或汇总。
+///
+/// # Examples
+///
+/// ```
+/// use axutils_crypto::constant_time_eq;
+///
+/// assert!(constant_time_eq(b"token-123", b"token-123"));
+/// assert!(!constant_time_eq(b"token-123", b"token-124"));
+/// assert!(!constant_time_eq(b"short", b"longer"));
+/// ```
+#[cfg(feature = "constant-time")]
+#[cfg_attr(docsrs, doc(cfg(feature = "constant-time")))]
+#[must_use]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    use subtle::ConstantTimeEq as _;
+
+    bool::from(a.ct_eq(b))
+}

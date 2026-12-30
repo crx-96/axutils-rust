@@ -725,3 +725,128 @@ mod tracing_tests {
         assert!(!rendered.contains("TOP_SECRET_PLAINTEXT_VALUE"));
     }
 }
+
+#[cfg(feature = "sha256")]
+mod sha256_tests {
+    use axutils_codec::hex;
+    use axutils_crypto::{Sha256Hasher, sha256_bytes, sha256_hex};
+
+    #[test]
+    fn fips_180_4_vectors_and_streaming_match() {
+        let cases: [(&[u8], &str); 3] = [
+            (
+                b"",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+        ];
+
+        for (input, expected_hex) in cases {
+            let digest = sha256_bytes(input);
+            assert_eq!(hex::encode_lower_fixed(&digest), expected_hex);
+            assert_eq!(sha256_hex(input), expected_hex);
+
+            let mut hasher = Sha256Hasher::new();
+            for chunk in input.chunks(5) {
+                hasher.update(chunk);
+            }
+            assert_eq!(hasher.clone().finalize(), digest);
+            assert_eq!(hasher.finalize_hex(), expected_hex);
+        }
+
+        let hasher = Sha256Hasher::default();
+        assert_eq!(format!("{hasher:?}"), "Sha256Hasher(..)");
+    }
+}
+
+#[cfg(feature = "hmac")]
+mod hmac_tests {
+    use axutils_codec::hex;
+    use axutils_core::{
+        error::{ErrorCategory, ErrorMeta},
+        secret::ZeroizeOnDrop,
+    };
+    use axutils_crypto::{CryptoError, HmacSha256, HmacSha256Key, hmac_sha256, verify_hmac_sha256};
+
+    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+    #[test]
+    fn rfc4231_vectors_len_prefix_verify_and_key_redaction() {
+        assert_zeroize_on_drop::<HmacSha256Key>();
+
+        // RFC 4231 Test Case 1
+        let key1 = HmacSha256Key::from_bytes([0x0b_u8; 20]).unwrap();
+        let tag1 = hmac_sha256(&key1, b"Hi There");
+        assert_eq!(
+            hex::encode_lower_fixed(&tag1),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        assert!(verify_hmac_sha256(&key1, b"Hi There", &tag1));
+
+        // RFC 4231 Test Case 2
+        let key2 = HmacSha256Key::from_bytes(b"Jefe").unwrap();
+        let tag2 = hmac_sha256(&key2, b"what do ya want for nothing?");
+        assert_eq!(
+            hex::encode_lower_fixed(&tag2),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+
+        // 篡改 1 bit 或长度不匹配均返回 false
+        let mut flipped = tag1;
+        flipped[0] ^= 0x01;
+        assert!(!verify_hmac_sha256(&key1, b"Hi There", &flipped));
+        assert!(!verify_hmac_sha256(&key1, b"Hi There", &tag1[..31]));
+        assert!(!verify_hmac_sha256(&key1, b"Hi There", &[0u8; 33]));
+
+        // update_len_prefixed 消除变长字段拼接歧义
+        let mut mac_a = HmacSha256::new(&key2);
+        mac_a.update_len_prefixed(b"ab");
+        mac_a.update_len_prefixed(b"c");
+        let tag_a = mac_a.finalize();
+
+        let mut mac_b = HmacSha256::new(&key2);
+        mac_b.update_len_prefixed(b"a");
+        mac_b.update_len_prefixed(b"bc");
+        assert!(!mac_b.verify_slice(&tag_a));
+
+        let mut mac_a_check = HmacSha256::new(&key2);
+        mac_a_check.update_len_prefixed(b"ab");
+        mac_a_check.update_len_prefixed(b"c");
+        assert!(mac_a_check.verify_slice(&tag_a));
+
+        // 空密钥拒绝与全链路脱敏
+        let err = HmacSha256Key::from_bytes(b"").unwrap_err();
+        assert_eq!(err, CryptoError::EmptyHmacKey);
+        assert_eq!(err.category(), ErrorCategory::InvalidInput);
+        assert_eq!(err.error_code(), "crypto_empty_hmac_key");
+        assert!(!err.is_retryable());
+
+        let secret_key = HmacSha256Key::from_bytes(b"TOP_SECRET_HMAC_KEY").unwrap();
+        let debug_key = format!("{secret_key:?}");
+        assert_eq!(debug_key, "HmacSha256Key([REDACTED])");
+        assert!(!debug_key.contains("TOP_SECRET_HMAC_KEY"));
+        let mac_dbg = format!("{:?}", HmacSha256::new(&secret_key));
+        assert_eq!(mac_dbg, "HmacSha256([REDACTED])");
+    }
+}
+
+#[cfg(feature = "constant-time")]
+mod constant_time_tests {
+    use axutils_crypto::constant_time_eq;
+
+    #[test]
+    fn compares_equal_unequal_empty_and_different_lengths() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdee"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(!constant_time_eq(b"", b"a"));
+    }
+}

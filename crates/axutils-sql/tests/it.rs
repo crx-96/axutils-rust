@@ -1302,3 +1302,165 @@ async fn live_mysql_crud_and_unique_violation() {
         .unwrap();
     client.close().await.unwrap();
 }
+
+mod public_sqlx_classification_tests {
+    use std::{borrow::Cow, error::Error as _, fmt, io};
+
+    use axutils_core::error::{ErrorCategory, ErrorMeta};
+    use axutils_sql::{SqlError, SqlState, SqlTransportErrorKind, is_unique_violation};
+    use sqlx::error::{DatabaseError, ErrorKind};
+
+    #[derive(Debug)]
+    struct FakeDbError {
+        code: Option<String>,
+        kind: ErrorKind,
+        secret_message: &'static str,
+    }
+
+    impl fmt::Display for FakeDbError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str(self.secret_message)
+        }
+    }
+
+    impl std::error::Error for FakeDbError {}
+
+    impl DatabaseError for FakeDbError {
+        fn message(&self) -> &str {
+            self.secret_message
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            self.code.as_deref().map(Cow::Borrowed)
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            match self.kind {
+                ErrorKind::UniqueViolation => ErrorKind::UniqueViolation,
+                ErrorKind::ForeignKeyViolation => ErrorKind::ForeignKeyViolation,
+                ErrorKind::NotNullViolation => ErrorKind::NotNullViolation,
+                ErrorKind::CheckViolation => ErrorKind::CheckViolation,
+                _ => ErrorKind::Other,
+            }
+        }
+    }
+
+    fn db_error(code: Option<&str>, kind: ErrorKind) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(FakeDbError {
+            code: code.map(str::to_owned),
+            kind,
+            secret_message: "SENSITIVE_SQL_DETAIL: password=topsecret",
+        }))
+    }
+
+    #[test]
+    fn from_sqlx_maps_variants_and_redacts_all_details() {
+        let row_not_found = sqlx::Error::RowNotFound;
+        assert_eq!(SqlError::from_sqlx(&row_not_found), SqlError::RowNotFound);
+        assert_eq!(SqlError::from(&row_not_found), SqlError::RowNotFound);
+        assert_eq!(
+            SqlError::from_sqlx(&row_not_found).error_code(),
+            "sql_row_not_found"
+        );
+
+        let pool_timeout = sqlx::Error::PoolTimedOut;
+        assert_eq!(
+            SqlError::from_sqlx(&pool_timeout),
+            SqlError::PoolAcquireTimeout
+        );
+        assert_eq!(
+            SqlError::from_sqlx(&pool_timeout).error_code(),
+            "sql_pool_acquire_timeout"
+        );
+
+        let pool_closed = sqlx::Error::PoolClosed;
+        assert_eq!(SqlError::from_sqlx(&pool_closed), SqlError::PoolClosed);
+
+        let col_not_found = sqlx::Error::ColumnNotFound("secret_col".to_owned());
+        let mapped_col = SqlError::from_sqlx(&col_not_found);
+        assert_eq!(
+            mapped_col,
+            SqlError::Transport(SqlTransportErrorKind::Column)
+        );
+        assert_eq!(mapped_col.category(), ErrorCategory::Codec);
+        assert_eq!(mapped_col.error_code(), "sql_transport_column");
+        assert!(!format!("{mapped_col} {mapped_col:?}").contains("secret_col"));
+
+        let col_decode = sqlx::Error::ColumnDecode {
+            index: "secret_idx".to_owned(),
+            source: Box::new(io::Error::other("secret_decode_err")),
+        };
+        let mapped_decode = SqlError::from_sqlx(&col_decode);
+        assert_eq!(
+            mapped_decode,
+            SqlError::Transport(SqlTransportErrorKind::Decode)
+        );
+        assert_eq!(mapped_decode.error_code(), "sql_transport_decode");
+        assert!(!format!("{mapped_decode} {mapped_decode:?}").contains("secret_decode_err"));
+
+        let crashed = sqlx::Error::WorkerCrashed;
+        let mapped_crashed = SqlError::from_sqlx(&crashed);
+        assert_eq!(
+            mapped_crashed,
+            SqlError::Transport(SqlTransportErrorKind::WorkerCrashed)
+        );
+        assert_eq!(mapped_crashed.category(), ErrorCategory::Unavailable);
+        assert_eq!(mapped_crashed.error_code(), "sql_transport_worker_crashed");
+        assert!(mapped_crashed.is_infrastructure_unavailable());
+        assert!(!mapped_crashed.is_retryable());
+        assert!(mapped_crashed.source().is_none());
+
+        let io_timeout = sqlx::Error::Io(io::Error::new(io::ErrorKind::TimedOut, "secret_host"));
+        assert_eq!(
+            SqlError::from_sqlx(&io_timeout),
+            SqlError::Transport(SqlTransportErrorKind::Timeout)
+        );
+    }
+
+    #[test]
+    fn sql_state_and_unique_violation_distinguish_codes_and_redact() {
+        let pg_unique = db_error(Some("23505"), ErrorKind::UniqueViolation);
+        assert_eq!(
+            SqlState::from_sqlx(&pg_unique),
+            SqlState::from_code("23505")
+        );
+        assert!(is_unique_violation(&pg_unique));
+        let mapped_unique = SqlError::from_sqlx(&pg_unique);
+        assert_eq!(mapped_unique.error_code(), "sql_unique_violation");
+        assert!(mapped_unique.source().is_none());
+        let text = format!("{mapped_unique} {mapped_unique:?}");
+        assert!(!text.contains("SENSITIVE_SQL_DETAIL"));
+        assert!(!text.contains("topsecret"));
+
+        // 非唯一冲突（23000 外键、23503 外键、40001 序列化冲突）不得误判为 unique violation。
+        let fk_23000 = db_error(Some("23000"), ErrorKind::ForeignKeyViolation);
+        assert_eq!(SqlState::from_sqlx(&fk_23000), SqlState::from_code("23000"));
+        assert!(!is_unique_violation(&fk_23000));
+
+        let fk_23503 = db_error(Some("23503"), ErrorKind::ForeignKeyViolation);
+        assert!(!is_unique_violation(&fk_23503));
+
+        let conflict_40001 = db_error(Some("40001"), ErrorKind::Other);
+        assert!(!is_unique_violation(&conflict_40001));
+        assert!(SqlError::from_sqlx(&conflict_40001).is_postgres_transaction_conflict());
+
+        // 非法或缺失 5 字节 ASCII SQLSTATE 应过滤为 None。
+        let bad_len = db_error(Some("1234"), ErrorKind::Other);
+        assert_eq!(SqlState::from_sqlx(&bad_len), None);
+        let non_ascii = db_error(Some("2350é"), ErrorKind::Other);
+        assert_eq!(SqlState::from_sqlx(&non_ascii), None);
+        assert_eq!(SqlState::from_sqlx(&sqlx::Error::RowNotFound), None);
+    }
+}

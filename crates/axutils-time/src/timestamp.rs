@@ -104,6 +104,51 @@ impl UnixTimestamp {
         // 纳秒字段始终由 `Duration` 计算而来，对 1e9 取模必然落在 `0..=999_999_999` 内。
         Duration::new(self.seconds, (self.nanoseconds % 1_000_000_000) as u32)
     }
+
+    /// 安全加上指定秒数并保留亚秒精度；秒数溢出 `u64::MAX` 时返回 `None`。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use axutils_time::UnixTimestamp;
+    ///
+    /// let ts = UnixTimestamp::from_duration(Duration::new(100, 500_000_000));
+    /// let later = ts.checked_add_seconds(60).unwrap();
+    /// assert_eq!(later.seconds(), 160);
+    /// assert_eq!(later.milliseconds(), 160_500);
+    /// assert_eq!(ts.checked_add_seconds(u64::MAX), None);
+    /// ```
+    pub const fn checked_add_seconds(self, seconds: u64) -> Option<Self> {
+        let Some(total_seconds) = self.seconds.checked_add(seconds) else {
+            return None;
+        };
+        let subsec_nanos = (self.nanoseconds % 1_000_000_000) as u32;
+        Some(Self::from_duration(Duration::new(
+            total_seconds,
+            subsec_nanos,
+        )))
+    }
+
+    /// 以 `u64` 毫秒数返回当前时间戳；若超出 `u64::MAX` 则返回 `None`。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use axutils_time::UnixTimestamp;
+    ///
+    /// let ts = UnixTimestamp::from_duration(Duration::from_millis(12_345));
+    /// assert_eq!(ts.milliseconds_u64(), Some(12_345));
+    /// assert_eq!(UnixTimestamp::from_duration(Duration::MAX).milliseconds_u64(), None);
+    /// ```
+    pub const fn milliseconds_u64(self) -> Option<u64> {
+        if self.milliseconds <= u64::MAX as u128 {
+            Some(self.milliseconds as u64)
+        } else {
+            None
+        }
+    }
 }
 
 impl From<Duration> for UnixTimestamp {

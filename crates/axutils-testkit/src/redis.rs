@@ -181,7 +181,7 @@ fn command_key<'a>(name: &str, command: &'a [Vec<u8>]) -> Option<&'a [u8]> {
             command.get(1).map(Vec::as_slice)
         }
         // `EVAL script numkeys key1 ...`：当 `numkeys > 0` 时第 4 个参数为首个键。
-        "EVAL" | "EVALSHA" => {
+        "EVAL" | "EVAL_RO" | "EVALSHA" | "EVALSHA_RO" => {
             let numkeys = command
                 .get(2)
                 .and_then(|v| std::str::from_utf8(v).ok())

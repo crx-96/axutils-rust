@@ -18,13 +18,14 @@ members = [
     "crates/axutils-sql",
     "crates/axutils-email",
     "crates/axutils-axum",
+    "crates/axutils-image",
     "crates/axutils-testkit",
     "crates/xtask",
 ]
 exclude = ["tests/fixtures"]
 
 [workspace.package]
-version = "4.0.2"
+version = "4.0.3"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -40,22 +41,23 @@ absolute_paths = "deny"
 
 [workspace.dependencies]
 # 工作区内部子包
-axutils-core = { version = "4.0.2", path = "crates/axutils-core", default-features = false }
-axutils-codec = { version = "4.0.2", path = "crates/axutils-codec", default-features = false }
-axutils-text = { version = "4.0.2", path = "crates/axutils-text", default-features = false }
-axutils-time = { version = "4.0.2", path = "crates/axutils-time", default-features = false }
-axutils-crypto = { version = "4.0.2", path = "crates/axutils-crypto", default-features = false }
-axutils-jwt = { version = "4.0.2", path = "crates/axutils-jwt", default-features = false }
-axutils-fs = { version = "4.0.2", path = "crates/axutils-fs", default-features = false }
-axutils-config = { version = "4.0.2", path = "crates/axutils-config", default-features = false }
-axutils-log = { version = "4.0.2", path = "crates/axutils-log", default-features = false }
-axutils-rt = { version = "4.0.2", path = "crates/axutils-rt", default-features = false }
-axutils-scheduler = { version = "4.0.2", path = "crates/axutils-scheduler", default-features = false }
-axutils-http = { version = "4.0.2", path = "crates/axutils-http", default-features = false }
-axutils-redis = { version = "4.0.2", path = "crates/axutils-redis", default-features = false }
-axutils-sql = { version = "4.0.2", path = "crates/axutils-sql", default-features = false }
-axutils-email = { version = "4.0.2", path = "crates/axutils-email", default-features = false }
-axutils-axum = { version = "4.0.2", path = "crates/axutils-axum", default-features = false }
+axutils-core = { version = "4.0.3", path = "crates/axutils-core", default-features = false }
+axutils-codec = { version = "4.0.3", path = "crates/axutils-codec", default-features = false }
+axutils-text = { version = "4.0.3", path = "crates/axutils-text", default-features = false }
+axutils-time = { version = "4.0.3", path = "crates/axutils-time", default-features = false }
+axutils-crypto = { version = "4.0.3", path = "crates/axutils-crypto", default-features = false }
+axutils-jwt = { version = "4.0.3", path = "crates/axutils-jwt", default-features = false }
+axutils-fs = { version = "4.0.3", path = "crates/axutils-fs", default-features = false }
+axutils-config = { version = "4.0.3", path = "crates/axutils-config", default-features = false }
+axutils-log = { version = "4.0.3", path = "crates/axutils-log", default-features = false }
+axutils-rt = { version = "4.0.3", path = "crates/axutils-rt", default-features = false }
+axutils-scheduler = { version = "4.0.3", path = "crates/axutils-scheduler", default-features = false }
+axutils-http = { version = "4.0.3", path = "crates/axutils-http", default-features = false }
+axutils-redis = { version = "4.0.3", path = "crates/axutils-redis", default-features = false }
+axutils-sql = { version = "4.0.3", path = "crates/axutils-sql", default-features = false }
+axutils-email = { version = "4.0.3", path = "crates/axutils-email", default-features = false }
+axutils-axum = { version = "4.0.3", path = "crates/axutils-axum", default-features = false }
+axutils-image = { version = "4.0.3", path = "crates/axutils-image", default-features = false }
 axutils-testkit = { path = "crates/axutils-testkit" }
 
 # L0 / 观测与安全
@@ -82,6 +84,9 @@ aes = { version = "0.9.4", default-features = false, features = ["zeroize"] }
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "getrandom", "zeroize"] }
 cbc = { version = "0.2.1", default-features = false, features = ["alloc", "block-padding", "zeroize"] }
 md5 = { package = "md-5", version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
+hmac = { version = "0.13.0", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
 getrandom = { version = "0.4.3", default-features = false }
 
 # L2 JWT / 文件系统 / 配置 / 日志 / 运行时
@@ -111,6 +116,10 @@ axum = { version = "0.8.9", default-features = false }
 tower = { version = "0.5.3", default-features = false }
 tower-http = { version = "0.7.1", default-features = false }
 tower_governor = { version = "0.8.0", default-features = false }
+image = { version = "0.25.10", default-features = false }
+zune-core = { version = "0.5.3", default-features = false }
+zune-jpeg = { version = "0.5.15", default-features = false }
+tiff = { version = "0.11.3", default-features = false }
 
 # 测试与基准公共依赖
 proptest = "1.12.0"
@@ -186,6 +195,7 @@ codec-float = ["axutils-codec/float"]
 codec-uuid = ["axutils-codec/uuid"]
 base64 = ["axutils-codec/base64", "axutils-crypto?/base64"]
 charset = ["axutils-codec/charset"]
+codec-serde = ["axutils-codec/serde"]
 phone-validation = ["axutils-text/phone"]
 template-strfmt = ["axutils-text/template-strfmt"]
 template-minijinja = ["axutils-text/template-minijinja"]
@@ -195,6 +205,9 @@ chrono = ["axutils-time/chrono"]
 time = ["axutils-time/time"]
 jiff = ["axutils-time/jiff"]
 md5 = ["dep:axutils-crypto", "axutils-crypto/md5"]
+sha256 = ["dep:axutils-crypto", "axutils-crypto/sha256"]
+hmac = ["dep:axutils-crypto", "axutils-crypto/hmac"]
+constant-time = ["dep:axutils-crypto", "axutils-crypto/constant-time"]
 secure-random = ["dep:axutils-crypto", "axutils-crypto/secure-random"]
 aes = ["dep:axutils-crypto", "axutils-crypto/aes", "axutils-crypto/global"]
 
@@ -229,6 +242,16 @@ axum = ["dep:axutils-axum", "axutils-axum/global"]
 axum-tower = ["axum", "axutils-axum/tower"]
 axum-tower-http = ["axum", "axutils-axum/tower-http"]
 axum-governor = ["axum", "axutils-axum/governor"]
+axum-pagination = ["axum", "axutils-axum/pagination"]
+image = ["dep:axutils-image"]
+image-jpeg = ["image", "axutils-image/jpeg"]
+image-png = ["image", "axutils-image/png"]
+image-webp = ["image", "axutils-image/webp"]
+image-gif = ["image", "axutils-image/gif"]
+image-bmp = ["image", "axutils-image/bmp"]
+image-tiff = ["image", "axutils-image/tiff"]
+image-ico = ["image", "axutils-image/ico"]
+image-async = ["image", "axutils-image/async"]
 
 [dependencies]
 # 默认零外部第三方依赖的 5 个基础内部子包
@@ -238,7 +261,7 @@ axutils-text = { workspace = true }
 axutils-time = { workspace = true }
 axutils-fs = { workspace = true }
 
-# 按需启用的 11 个领域内部子包
+# 按需启用的 12 个领域内部子包
 axutils-crypto = { workspace = true, optional = true }
 axutils-jwt = { workspace = true, optional = true }
 axutils-config = { workspace = true, optional = true }
@@ -250,6 +273,7 @@ axutils-redis = { workspace = true, optional = true }
 axutils-sql = { workspace = true, optional = true }
 axutils-email = { workspace = true, optional = true }
 axutils-axum = { workspace = true, optional = true }
+axutils-image = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

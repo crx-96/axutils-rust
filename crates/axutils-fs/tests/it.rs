@@ -11,6 +11,7 @@ use axutils_fs::FsError;
 mod it {
     #[cfg(feature = "async")]
     pub(crate) mod async_ops;
+    pub(crate) mod safe_ops;
     pub(crate) mod sync_ops;
     #[cfg(feature = "temp")]
     pub(crate) mod temp;

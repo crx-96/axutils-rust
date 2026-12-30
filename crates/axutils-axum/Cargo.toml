@@ -14,7 +14,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
-tower = ["tower/util", "tower/limit", "tower/load-shed"]
+tower = []
 tower-http = [
     "dep:tower-http",
     "axum/matched-path",
@@ -26,6 +26,7 @@ tower-http = [
     "tower-http/trace",
 ]
 governor = ["dep:tower_governor", "tower_governor/axum"]
+pagination = ["dep:serde"]
 global = []
 tracing = ["axutils-core/tracing", "dep:tracing"]
 
@@ -35,11 +36,15 @@ axutils-rt = { workspace = true, features = ["signal"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 tower = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+serde = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
 tower_governor = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serde_urlencoded = { workspace = true }
 tokio = { workspace = true, features = ["macros", "io-util", "rt-multi-thread", "time", "net"] }
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber = { workspace = true }

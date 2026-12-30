@@ -1,5 +1,7 @@
 //! Axum 服务构建器、单次运行编排、`drain_timeout` 排空上限与全局共享槽。
 
+#[cfg(feature = "tower-http")]
+use std::time::Duration;
 use std::{
     fmt,
     future::{Future, IntoFuture},
@@ -14,10 +16,10 @@ use axutils_core::cell::GlobalCell;
 use axutils_core::telemetry::{maybe_start_timer, record_operation_event};
 use tokio::{net::TcpListener, sync::oneshot, time};
 
-#[cfg(feature = "governor")]
-use crate::middleware::GovernorCleanupGuard;
 #[cfg(feature = "tower-http")]
 use crate::middleware::TimeoutStatus;
+#[cfg(feature = "governor")]
+use crate::middleware::{GovernorCleanupGuard, GovernorCleanupHandle};
 use crate::{
     config::AxumConfig,
     error::AxumError,
@@ -53,12 +55,15 @@ pub struct AxumServerBuilder {
     /// 显式覆盖的全局并发上限（优先于 `config.max_concurrency()`）。
     #[cfg(feature = "tower")]
     pub(crate) concurrency_override: Option<usize>,
+    /// 是否禁用 `build()` 自动挂载的最外层默认并发限制（配合内侧手动 `concurrency_limit_layer`）。
+    #[cfg(feature = "tower")]
+    pub(crate) disable_default_concurrency_limit: bool,
     /// 显式覆盖的请求体最大字节上限（优先于 `config.max_body_bytes()`）。
     #[cfg(feature = "tower-http")]
     pub(crate) body_limit_override: Option<usize>,
     /// 显式覆盖的服务超时时长与状态码（优先于 `config.service_timeout()`）。
     #[cfg(feature = "tower-http")]
-    pub(crate) timeout_override: Option<(std::time::Duration, TimeoutStatus)>,
+    pub(crate) timeout_override: Option<(Duration, TimeoutStatus)>,
     /// 是否在最外层安装内部 request ID 透传与防伪造覆盖。
     #[cfg(feature = "tower-http")]
     pub(crate) request_id_installed: bool,
@@ -71,6 +76,9 @@ pub struct AxumServerBuilder {
     /// 已安装限流器的低频条件清理闭包，仅在服务运行期间由单一后台任务驱动。
     #[cfg(feature = "governor")]
     pub(crate) governor_cleanup: Vec<Arc<dyn Fn() + Send + Sync>>,
+    /// 随服务优雅停机自动停止的独立请求驱动 Governor 清理句柄。
+    #[cfg(feature = "governor")]
+    pub(crate) governor_cleanup_handles: Vec<GovernorCleanupHandle>,
 }
 
 impl fmt::Debug for AxumServerBuilder {
@@ -80,7 +88,12 @@ impl fmt::Debug for AxumServerBuilder {
         debug.field("config", &self.config);
         #[cfg(feature = "tower")]
         {
-            debug.field("concurrency_override", &self.concurrency_override);
+            debug
+                .field("concurrency_override", &self.concurrency_override)
+                .field(
+                    "disable_default_concurrency_limit",
+                    &self.disable_default_concurrency_limit,
+                );
         }
         #[cfg(feature = "tower-http")]
         {
@@ -96,7 +109,12 @@ impl fmt::Debug for AxumServerBuilder {
         }
         #[cfg(feature = "governor")]
         {
-            debug.field("governor_cleanup_count", &self.governor_cleanup.len());
+            debug
+                .field("governor_cleanup_count", &self.governor_cleanup.len())
+                .field(
+                    "governor_cleanup_handle_count",
+                    &self.governor_cleanup_handles.len(),
+                );
         }
         debug.finish_non_exhaustive()
     }
@@ -110,6 +128,8 @@ impl AxumServerBuilder {
             config,
             #[cfg(feature = "tower")]
             concurrency_override: None,
+            #[cfg(feature = "tower")]
+            disable_default_concurrency_limit: false,
             #[cfg(feature = "tower-http")]
             body_limit_override: None,
             #[cfg(feature = "tower-http")]
@@ -122,6 +142,8 @@ impl AxumServerBuilder {
             http_trace_installed: false,
             #[cfg(feature = "governor")]
             governor_cleanup: Vec::new(),
+            #[cfg(feature = "governor")]
+            governor_cleanup_handles: Vec::new(),
         }
     }
 
@@ -158,6 +180,8 @@ impl AxumServerBuilder {
             shared: Arc::new(Shared::new()),
             #[cfg(feature = "governor")]
             governor_cleanup: builder.governor_cleanup,
+            #[cfg(feature = "governor")]
+            governor_cleanup_handles: Arc::new(builder.governor_cleanup_handles),
         });
         record_operation_event!("axutils::axum", "server_build", &result, started);
         result
@@ -176,6 +200,9 @@ pub struct AxumServer {
     /// 已注册的 Governor 清理操作集合。
     #[cfg(feature = "governor")]
     governor_cleanup: Vec<Arc<dyn Fn() + Send + Sync>>,
+    /// 随服务停机自动停止的 Governor 清理句柄集合。
+    #[cfg(feature = "governor")]
+    governor_cleanup_handles: Arc<Vec<GovernorCleanupHandle>>,
 }
 
 impl fmt::Debug for AxumServer {
@@ -185,7 +212,12 @@ impl fmt::Debug for AxumServer {
         debug.field("config", &self.config);
         #[cfg(feature = "governor")]
         {
-            debug.field("governor_cleanup_count", &self.governor_cleanup.len());
+            debug
+                .field("governor_cleanup_count", &self.governor_cleanup.len())
+                .field(
+                    "governor_cleanup_handle_count",
+                    &self.governor_cleanup_handles.len(),
+                );
         }
         debug.finish_non_exhaustive()
     }
@@ -312,7 +344,10 @@ impl AxumServer {
         };
 
         #[cfg(feature = "governor")]
-        let cleanup = GovernorCleanupGuard::start(&self.governor_cleanup);
+        let cleanup = GovernorCleanupGuard::start(
+            &self.governor_cleanup,
+            Arc::clone(&self.governor_cleanup_handles),
+        );
 
         let drain_timeout = self.config.drain_timeout();
         let serve_fut = axum::serve(

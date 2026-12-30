@@ -3,9 +3,9 @@
 //! 默认特性下零外部第三方依赖（仅依赖 `axutils-core`），直接提供：
 //!
 //! - [`mod@format`]：字节整段切片快路径 HTML 转义与非递归字面标记替换；
-//! - [`mask`]：UTF-8 安全字符区间脱敏与邮箱脱敏；
+//! - [`mask`]：UTF-8 安全字符区间脱敏与邮箱脱敏（含首尾保留脱敏 [`mask_email_with_parts`]）；
 //! - [`duration`]：中文持续时间格式化；
-//! - [`validate`]：零依赖邮箱与大陆手机号格式校验（彻底移除 `regex`）。
+//! - [`validate`]：零依赖邮箱、大陆手机号、严格连字符 UUID 与 NUL/空白校验（彻底移除 `regex`）。
 //!
 //! 可选正交 feature：
 //!
@@ -36,6 +36,8 @@ pub mod random;
 pub mod template;
 
 pub use error::TextError;
+pub use mask::mask_email_with_parts;
+pub use validate::{has_nul, is_nonblank_no_nul, is_uuid_hyphenated};
 
 #[cfg(any(feature = "template-strfmt", feature = "template-minijinja"))]
 #[cfg_attr(

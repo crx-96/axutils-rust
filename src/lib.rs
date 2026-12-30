@@ -1,6 +1,6 @@
 //! `axutils` 4.0 L4 统一聚合门面 crate。
 //!
-//! 本包自身不包含任何业务逻辑实现，仅按四层单向 DAG 重导出工作区内全部 16 个领域子包，
+//! 本包自身不包含任何业务逻辑实现，仅按四层单向 DAG 重导出工作区内全部 17 个领域子包，
 //! 并通过 `?/tracing` 弱依赖语法实现正交 feature 路由。
 //!
 //! # 默认零外部第三方依赖契约
@@ -15,8 +15,8 @@
 //!
 //! # 按需启用的领域子包
 //!
-//! 其余 11 个领域子包均按正交 feature 显式按需启用，绝不反向拉起无关依赖：
-//! - `aes` / `md5` / `secure-random` -> `crypto`
+//! 其余 12 个领域子包均按正交 feature 显式按需启用，绝不反向拉起无关依赖：
+//! - `aes` / `md5` / `sha256` / `hmac` / `constant-time` / `secure-random` -> `crypto`
 //! - `jwt` -> `jwt`
 //! - `config`（及 `config-yaml` / `config-toml` / `config-ini` / `config-async`）-> `config`
 //! - `log` -> `log`
@@ -26,7 +26,8 @@
 //! - `redis-sync` / `redis-async`（及 `redis-cluster` / `redis-cluster-async` / `redis-invalidation`）-> `redis`
 //! - `sql-postgres` / `sql-mysql` / `sql-sqlite` / `sql-any` / `sql` -> `sql`
 //! - `email-sync` / `email-async` -> `email`
-//! - `axum`（及 `axum-tower` / `axum-tower-http` / `axum-governor`）-> `axum`
+//! - `axum`（及 `axum-tower` / `axum-tower-http` / `axum-governor` / `axum-pagination`）-> `axum`
+//! - `image`（及 `image-jpeg` / `image-png` / `image-webp` / `image-gif` / `image-bmp` / `image-tiff` / `image-ico` / `image-async`）-> `image`
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -40,11 +41,25 @@ pub use axutils_fs as fs;
 pub use axutils_text as text;
 pub use axutils_time as time;
 
-/// 纯密码学与操作系统 CSPRNG 安全随机能力（由 `aes`、`md5` 或 `secure-random` 启用）。
-#[cfg(any(feature = "aes", feature = "md5", feature = "secure-random"))]
+/// 纯密码学与操作系统 CSPRNG 安全随机能力（由 `aes`、`md5`、`sha256`、`hmac`、`constant-time` 或 `secure-random` 启用）。
+#[cfg(any(
+    feature = "aes",
+    feature = "md5",
+    feature = "sha256",
+    feature = "hmac",
+    feature = "constant-time",
+    feature = "secure-random"
+))]
 #[cfg_attr(
     docsrs,
-    doc(cfg(any(feature = "aes", feature = "md5", feature = "secure-random")))
+    doc(cfg(any(
+        feature = "aes",
+        feature = "md5",
+        feature = "sha256",
+        feature = "hmac",
+        feature = "constant-time",
+        feature = "secure-random"
+    )))
 )]
 pub use axutils_crypto as crypto;
 
@@ -109,7 +124,12 @@ pub use axutils_sql as sql;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "email-sync", feature = "email-async"))))]
 pub use axutils_email as email;
 
-/// Axum HTTP/1 服务组装、中间件限额与优雅停机（由 `axum` 启用）。
+/// Axum HTTP/1 服务组装、中间件限额、请求头解析与优雅停机（由 `axum` 启用）。
 #[cfg(feature = "axum")]
 #[cfg_attr(docsrs, doc(cfg(feature = "axum")))]
 pub use axutils_axum as axum;
+
+/// 有界防炸弹多格式图片严格内容校验与异步并发校验池（由 `image` 或 `image-*` 启用）。
+#[cfg(feature = "image")]
+#[cfg_attr(docsrs, doc(cfg(feature = "image")))]
+pub use axutils_image as image;

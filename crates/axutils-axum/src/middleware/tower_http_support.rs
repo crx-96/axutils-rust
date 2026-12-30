@@ -24,24 +24,12 @@ use tracing::Instrument;
 use crate::{
     config::{MAX_BODY_BYTES, MAX_DURATION, MIN_DURATION},
     error::AxumError,
+    middleware::TimeoutStatus,
     server::AxumServerBuilder,
 };
 
 /// 内部请求关联 ID 的 HTTP header 名；入站伪造值会被清除，响应值始终由本层覆盖。
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
-
-/// 服务超时响应使用的 HTTP 状态码。
-///
-/// - [`Self::RequestTimeout`]（默认）：HTTP 408 Request Timeout；
-/// - [`Self::GatewayTimeout`]：HTTP 504 Gateway Timeout，仅适合承担网关语义的服务。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum TimeoutStatus {
-    /// 返回 HTTP 408 Request Timeout（默认）。
-    #[default]
-    RequestTimeout,
-    /// 返回 HTTP 504 Gateway Timeout。
-    GatewayTimeout,
-}
 
 impl AxumServerBuilder {
     /// 启用内部 RequestId 生成与透传；入站同名 header 会被清除，响应头始终覆盖为内部 ID。

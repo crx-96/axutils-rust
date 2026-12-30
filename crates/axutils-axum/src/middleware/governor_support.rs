@@ -1,42 +1,252 @@
-//! Governor 限流适配、脱敏 429 响应与基于 `tokio::time` 的低频条件收缩后台清理。
+//! Governor 可组合 IP 限流 Layer 与服务停机清理守卫（启用 `governor` feature 后可用）。
 //!
-//! 相比 3.x：
-//! - 彻底移除 `futures-timer`，清理循环直接使用 `tokio::time::sleep`；
-//! - 清理回调不再每次无条件调用昂贵的 `shrink_to_fit()`，而是仅在淘汰后当前条目数低于
-//!   历史峰值容量水位的 `1/4`（`len < capacity_watermark / 4`）时执行条件收缩。
+//! 本模块既保留 [`AxumServerBuilder::with_governor_peer`] 与
+//! [`AxumServerBuilder::with_governor_forwarded_headers_unchecked`] 既有快捷入口，也提供
+//! 可自由挂载在自定义异常包络中间件内侧的 [`governor_layer`] /
+//! [`governor_layer_with_cleanup_interval`]。
 
 use std::{
+    fmt,
+    future::Future,
     num::NonZeroU32,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    task::{Context, Poll},
     time::Duration,
 };
 
 use axum::{
     body::Body,
-    http::{HeaderValue, Response, StatusCode, header::RETRY_AFTER},
+    http::{Request, Response},
 };
 use tokio::{
     sync::watch::{Sender as WatchSender, channel as watch_channel},
     task::JoinHandle,
     time,
 };
+use tower::{Layer, Service};
 use tower_governor::{
     GovernorLayer,
-    errors::GovernorError,
-    governor::{GovernorConfig, GovernorConfigBuilder},
+    governor::GovernorConfigBuilder,
     key_extractor::{KeyExtractor, PeerIpKeyExtractor, SmartIpKeyExtractor},
 };
 
-use crate::{error::AxumError, server::AxumServerBuilder};
+use crate::{
+    error::AxumError,
+    middleware::{
+        governor_cleanup::{
+            DEFAULT_CLEANUP_INTERVAL, GovernorCleanupHandle, GovernorCleanupLayer,
+            build_cleanup_pair, should_shrink, validate_cleanup_interval,
+        },
+        governor_key::{
+            AllowProbeService, ConfiguredIpKeyExtractor, GovernorRateLimitChecker, IpSource,
+            PreExtractedIpKeyExtractor, RateLimitChecker, sanitized_error, validate_governor,
+        },
+    },
+    server::AxumServerBuilder,
+};
 
-/// 触发条件收缩的最小峰值水位阈值，避免极小表频繁缩容。
-const MIN_SHRINK_WATERMARK: usize = 64;
+/// 可自由挂载在任意中间件位置（例如统一异常包装层内侧）的脱敏 Governor 限流 [`Layer`]。
+///
+/// 超限时返回脱敏 HTTP 429 与保守上界 `Retry-After`（`wait_time.saturating_add(1)`）；
+/// IP 提取失败返回脱敏 HTTP 500；不会泄露客户端 IP、请求头或底层限流器明细。
+#[derive(Clone)]
+pub struct ConfiguredGovernorLayer {
+    /// 类型擦除后的底层限流判定器。
+    checker: Arc<dyn RateLimitChecker>,
+    /// 客户端 IP 提取器。
+    extractor: ConfiguredIpKeyExtractor,
+    /// 令牌补充周期（用于脱敏诊断展示）。
+    replenish_interval: Duration,
+    /// 突发配额上限（用于脱敏诊断展示）。
+    burst: NonZeroU32,
+}
 
-/// 定期清理 stale key 的时间间隔（60 秒）。
-const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+impl ConfiguredGovernorLayer {
+    /// 返回配置的客户端 IP 提取策略。
+    #[must_use]
+    pub const fn ip_source(&self) -> IpSource {
+        self.extractor.source()
+    }
+
+    /// 返回配置的令牌补充周期。
+    #[must_use]
+    pub const fn replenish_interval(&self) -> Duration {
+        self.replenish_interval
+    }
+
+    /// 返回配置的突发配额上限。
+    #[must_use]
+    pub const fn burst(&self) -> NonZeroU32 {
+        self.burst
+    }
+}
+
+impl fmt::Debug for ConfiguredGovernorLayer {
+    /// 仅展示非敏感限流参数，绝不展开内部限流桶或客户端 IP 集合。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfiguredGovernorLayer")
+            .field("ip_source", &self.extractor.source())
+            .field("replenish_interval", &self.replenish_interval)
+            .field("burst", &self.burst)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S> Layer<S> for ConfiguredGovernorLayer {
+    type Service = ConfiguredGovernorService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        ConfiguredGovernorService {
+            inner,
+            checker: Arc::clone(&self.checker),
+            extractor: self.extractor,
+        }
+    }
+}
+
+/// [`ConfiguredGovernorLayer`] 包装后的实际 Tower 服务实现。
+#[derive(Clone)]
+pub struct ConfiguredGovernorService<S> {
+    /// 被包装的内层服务。
+    inner: S,
+    /// 共享限流判定器。
+    checker: Arc<dyn RateLimitChecker>,
+    /// 客户端 IP 提取器。
+    extractor: ConfiguredIpKeyExtractor,
+}
+
+impl<S> fmt::Debug for ConfiguredGovernorService<S> {
+    /// 脱敏 `Debug`，仅输出 IP 来源策略，不展开内部服务或限流桶明细。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfiguredGovernorService")
+            .field("ip_source", &self.extractor.source())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S, ReqBody> Service<Request<ReqBody>> for ConfiguredGovernorService<S>
+where
+    S: Service<Request<ReqBody>, Response = Response<Body>>,
+    S::Future: Send + 'static,
+    S::Error: Send + 'static,
+{
+    type Response = Response<Body>;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Response<Body>, S::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: Request<ReqBody>) -> Self::Future {
+        let ip = match self.extractor.extract(&request) {
+            Ok(ip) => ip,
+            Err(error) => {
+                let response = sanitized_error(error);
+                return Box::pin(async move { Ok(response) });
+            }
+        };
+        if let Some(rejected) = self.checker.check(ip) {
+            return Box::pin(async move { Ok(rejected) });
+        }
+        Box::pin(self.inner.call(request))
+    }
+}
+
+/// 构造可组合 Governor 限流 Layer、请求驱动后台清理 Layer 与停机句柄（默认清理间隔 60 秒）。
+///
+/// 校验 `replenish_interval`（`1ms..=3600s`）与 `burst`（`1..=65,536`）。返回的
+/// [`GovernorCleanupHandle`] 可传给 [`AxumServerBuilder::with_governor_cleanup_handle`]
+/// 随服务优雅停机自动停止，也可由调用方手动调用 [`GovernorCleanupHandle::stop`] 或直接 `Drop`。
+///
+/// # Errors
+///
+/// 参数越界或底层限流配置构造失败时返回 [`AxumError::InvalidConfig`]。
+pub fn governor_layer(
+    replenish_interval: Duration,
+    burst: NonZeroU32,
+    ip_source: IpSource,
+) -> Result<
+    (
+        ConfiguredGovernorLayer,
+        GovernorCleanupLayer,
+        GovernorCleanupHandle,
+    ),
+    AxumError,
+> {
+    governor_layer_with_cleanup_interval(
+        replenish_interval,
+        burst,
+        ip_source,
+        DEFAULT_CLEANUP_INTERVAL,
+    )
+}
+
+/// 构造带自定义清理间隔（`1ms..=3600s`）的可组合 Governor 限流 Layer、清理 Layer 与停机句柄。
+///
+/// # Errors
+///
+/// 任意参数越界或底层限流配置构造失败时返回 [`AxumError::InvalidConfig`]。
+pub fn governor_layer_with_cleanup_interval(
+    replenish_interval: Duration,
+    burst: NonZeroU32,
+    ip_source: IpSource,
+    cleanup_interval: Duration,
+) -> Result<
+    (
+        ConfiguredGovernorLayer,
+        GovernorCleanupLayer,
+        GovernorCleanupHandle,
+    ),
+    AxumError,
+> {
+    validate_governor(replenish_interval, burst)?;
+    validate_cleanup_interval(cleanup_interval)?;
+
+    let mut builder = GovernorConfigBuilder::default();
+    builder.period(replenish_interval).burst_size(burst.get());
+    let mut builder = builder.key_extractor(PreExtractedIpKeyExtractor);
+    let config = Arc::new(
+        builder
+            .finish()
+            .ok_or(AxumError::InvalidConfig { field: "governor" })?,
+    );
+
+    let cleanup_config = Arc::clone(&config);
+    let capacity_watermark = Arc::new(AtomicUsize::new(0));
+    let cleanup_job: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let limiter = cleanup_config.limiter();
+        let before = limiter.len();
+        let peak = capacity_watermark
+            .fetch_max(before, Ordering::Relaxed)
+            .max(before);
+        limiter.retain_recent();
+        let after = limiter.len();
+        if should_shrink(after, peak) {
+            limiter.shrink_to_fit();
+            capacity_watermark.store(after, Ordering::Relaxed);
+        }
+    });
+    let (cleanup_layer, cleanup_handle) = build_cleanup_pair(cleanup_interval, cleanup_job);
+
+    let probe_service = GovernorLayer::new(config)
+        .error_handler(sanitized_error)
+        .layer(AllowProbeService);
+    let checker: Arc<dyn RateLimitChecker> = Arc::new(GovernorRateLimitChecker {
+        service: probe_service,
+    });
+    let layer = ConfiguredGovernorLayer {
+        checker,
+        extractor: ConfiguredIpKeyExtractor::new(ip_source),
+        replenish_interval,
+        burst,
+    };
+    Ok((layer, cleanup_layer, cleanup_handle))
+}
 
 impl AxumServerBuilder {
     /// 按真实 TCP peer IP 安装限流 layer（`replenish_interval` 范围 `1ms..=3600s`，`burst` `1..=65,536`）。
@@ -69,6 +279,13 @@ impl AxumServerBuilder {
         self.install_governor(replenish_interval, burst, SmartIpKeyExtractor)
     }
 
+    /// 注册独立构造的 [`GovernorCleanupHandle`]，在服务优雅停机或异常退出时自动停止后台清理。
+    #[must_use]
+    pub fn with_governor_cleanup_handle(mut self, handle: GovernorCleanupHandle) -> Self {
+        self.governor_cleanup_handles.push(handle);
+        self
+    }
+
     /// 校验参数、构造 Governor 配置、登记低频条件收缩清理闭包并挂载 layer。
     fn install_governor<K>(
         mut self,
@@ -84,7 +301,7 @@ impl AxumServerBuilder {
         let mut builder = GovernorConfigBuilder::default();
         builder.period(replenish_interval).burst_size(burst.get());
         let mut builder = builder.key_extractor(extractor);
-        let config: Arc<GovernorConfig<K, _>> = Arc::new(
+        let config = Arc::new(
             builder
                 .finish()
                 .ok_or(AxumError::InvalidConfig { field: "governor" })?,
@@ -113,74 +330,29 @@ impl AxumServerBuilder {
     }
 }
 
-/// 判断清理后的条目数是否低于峰值容量水位的 `1/4`，满足条件才执行 `shrink_to_fit()`。
-const fn should_shrink(current_len: usize, capacity_watermark: usize) -> bool {
-    capacity_watermark >= MIN_SHRINK_WATERMARK && current_len < capacity_watermark / 4
-}
-
-/// 校验限流补充周期与突发配额边界。
-fn validate_governor(interval: Duration, burst: NonZeroU32) -> Result<(), AxumError> {
-    if !(Duration::from_millis(1)..=Duration::from_secs(3600)).contains(&interval) {
-        return Err(AxumError::InvalidConfig {
-            field: "governor_replenish_interval",
-        });
-    }
-    if burst.get() > 65_536 {
-        return Err(AxumError::InvalidConfig {
-            field: "governor_burst",
-        });
-    }
-    Ok(())
-}
-
-/// 将 Governor 错误转换为脱敏 HTTP 响应，仅在 429 场景附带保守上界 `Retry-After` 秒数。
-fn sanitized_error(error: GovernorError) -> Response<Body> {
-    let (status, body, retry) = match error {
-        GovernorError::TooManyRequests { wait_time, .. } => (
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate limit exceeded",
-            Some(wait_time.saturating_add(1)),
-        ),
-        GovernorError::UnableToExtractKey => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "rate limit integration error",
-            None,
-        ),
-        GovernorError::Other { code, .. } => (
-            if code.is_client_error() || code.is_server_error() {
-                code
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            },
-            "rate limit error",
-            None,
-        ),
-    };
-    let mut response = Response::new(Body::from(body));
-    *response.status_mut() = status;
-    if let Some(seconds) = retry {
-        response
-            .headers_mut()
-            .insert(RETRY_AFTER, HeaderValue::from(seconds));
-    }
-    response
-}
-
 /// 服务运行期间的单一 Governor 后台清理任务守卫（基于 `tokio::time`，零 `futures-timer`）。
+///
+/// 同时负责在服务停止或异常取消时停止全部已登记的 [`GovernorCleanupHandle`]。
 pub(crate) struct GovernorCleanupGuard {
     /// 广播停止状态的 watch 发送端。
     stop: Option<WatchSender<bool>>,
-    /// 单个后台清理任务句柄。
+    /// 单个后台定时清理任务句柄。
     handle: Option<JoinHandle<()>>,
+    /// 托管给服务的请求驱动清理句柄集合。
+    cleanup_handles: Arc<Vec<GovernorCleanupHandle>>,
 }
 
 impl GovernorCleanupGuard {
-    /// 当存在已注册限流器时启动单一后台定期清理任务。
-    pub(crate) fn start(jobs: &[Arc<dyn Fn() + Send + Sync>]) -> Self {
+    /// 当存在已注册周期限流器时启动单一后台定期清理任务，并登记随停机停止的清理句柄。
+    pub(crate) fn start(
+        jobs: &[Arc<dyn Fn() + Send + Sync>],
+        cleanup_handles: Arc<Vec<GovernorCleanupHandle>>,
+    ) -> Self {
         if jobs.is_empty() {
             return Self {
                 stop: None,
                 handle: None,
+                cleanup_handles,
             };
         }
         let (stop, mut receiver) = watch_channel(false);
@@ -193,7 +365,7 @@ impl GovernorCleanupGuard {
                             break;
                         }
                     }
-                    _ = time::sleep(CLEANUP_INTERVAL) => {
+                    _ = time::sleep(DEFAULT_CLEANUP_INTERVAL) => {
                         for job in &jobs {
                             job();
                         }
@@ -204,11 +376,15 @@ impl GovernorCleanupGuard {
         Self {
             stop: Some(stop),
             handle: Some(handle),
+            cleanup_handles,
         }
     }
 
-    /// 通知清理任务停止并等待其退出；若任务 panic 则返回 [`AxumError::BackgroundTask`]。
+    /// 通知全部清理器停止并等待定时后台任务退出；若定时任务 panic 则返回 [`AxumError::BackgroundTask`]。
     pub(crate) async fn stop(mut self) -> Result<(), AxumError> {
+        for cleanup_handle in self.cleanup_handles.iter() {
+            cleanup_handle.stop();
+        }
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(true);
         }
@@ -222,108 +398,13 @@ impl GovernorCleanupGuard {
 }
 
 impl Drop for GovernorCleanupGuard {
-    /// 异常路径无法 `.await`，确保立即广播停止状态让后台任务退出。
+    /// 异常路径无法 `.await`，确保立即广播停止并停止所有清理句柄。
     fn drop(&mut self) {
+        for cleanup_handle in self.cleanup_handles.iter() {
+            cleanup_handle.stop();
+        }
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(true);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{
-        net::{Ipv4Addr, SocketAddr},
-        num::NonZeroU32,
-        time::Duration,
-    };
-
-    use axum::{
-        Router,
-        body::{self, Body},
-        extract::ConnectInfo,
-        http::{HeaderValue, Request, StatusCode, header::RETRY_AFTER},
-        routing::get,
-    };
-    use tower::ServiceExt;
-    use tower_governor::errors::GovernorError;
-
-    use super::{sanitized_error, should_shrink};
-    use crate::AxumApp;
-
-    #[test]
-    fn conditional_shrink_only_triggers_below_quarter_watermark() {
-        assert!(!should_shrink(0, 63));
-        assert!(!should_shrink(16, 64));
-        assert!(should_shrink(15, 64));
-        assert!(!should_shrink(250, 1000));
-        assert!(should_shrink(249, 1000));
-    }
-
-    #[tokio::test]
-    async fn fractional_peer_wait_returns_conservative_retry_after() {
-        let request = || {
-            Request::builder()
-                .extension(ConnectInfo(SocketAddr::from((Ipv4Addr::LOCALHOST, 1234))))
-                .body(Body::empty())
-                .unwrap()
-        };
-        for (interval_ms, expected) in [(500, "1"), (1900, "2")] {
-            let router = AxumApp::from_router(Router::new().route("/", get(|| async { "ok" })))
-                .into_server_builder()
-                .unwrap()
-                .with_governor_peer(Duration::from_millis(interval_ms), NonZeroU32::MIN)
-                .unwrap()
-                .router;
-            let first = router.clone().oneshot(request()).await.unwrap();
-            assert_eq!(first.status(), StatusCode::OK);
-            let second = router.oneshot(request()).await.unwrap();
-            assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
-            assert_eq!(second.headers()[RETRY_AFTER], expected);
-            assert_eq!(
-                body::to_bytes(second.into_body(), 1024).await.unwrap(),
-                "rate limit exceeded"
-            );
-        }
-    }
-
-    #[test]
-    fn retry_after_saturates_and_other_errors_are_sanitized() {
-        let response = sanitized_error(GovernorError::TooManyRequests {
-            wait_time: u64::MAX,
-            headers: None,
-        });
-        assert_eq!(response.headers()[RETRY_AFTER], HeaderValue::from(u64::MAX));
-
-        let other = sanitized_error(GovernorError::Other {
-            code: StatusCode::BAD_REQUEST,
-            msg: Some("secret-msg".into()),
-            headers: None,
-        });
-        assert_eq!(other.status(), StatusCode::BAD_REQUEST);
-
-        let non_err = sanitized_error(GovernorError::Other {
-            code: StatusCode::OK,
-            msg: None,
-            headers: None,
-        });
-        assert_eq!(non_err.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    }
-
-    #[tokio::test]
-    async fn peer_mode_without_connect_info_returns_sanitized_500() {
-        let builder = AxumApp::from_router(Router::new().route("/", get(|| async { "ok" })))
-            .into_server_builder()
-            .unwrap()
-            .with_governor_peer(Duration::from_secs(1), NonZeroU32::new(1).unwrap())
-            .unwrap();
-        let response = builder
-            .router
-            .oneshot(Request::new(Body::empty()))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = body::to_bytes(response.into_body(), 1024).await.unwrap();
-        assert_eq!(&body[..], b"rate limit integration error");
     }
 }

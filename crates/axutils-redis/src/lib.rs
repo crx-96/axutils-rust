@@ -35,6 +35,7 @@ mod invalidation;
 mod lock;
 #[cfg(feature = "sync")]
 mod pool;
+mod script;
 #[cfg(feature = "sync")]
 mod sync_client;
 #[cfg(any(feature = "sync", feature = "async"))]
@@ -48,13 +49,17 @@ pub use config::RedisConfig;
 pub use error::{RedisError, RedisTransportErrorKind};
 #[cfg(feature = "invalidation")]
 #[cfg_attr(docsrs, doc(cfg(feature = "invalidation")))]
-pub use invalidation::{RedisInvalidationConfig, RedisInvalidationEnqueue, RedisInvalidationQueue};
+pub use invalidation::{
+    RedisInvalidationConfig, RedisInvalidationEnqueue, RedisInvalidationEvent,
+    RedisInvalidationQueue,
+};
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 pub use lock::RedisAsyncLockGuard;
 #[cfg(feature = "sync")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sync")))]
 pub use lock::RedisLockGuard;
+pub use script::RedisScriptReply;
 #[cfg(feature = "sync")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sync")))]
 pub use sync_client::RedisClient;

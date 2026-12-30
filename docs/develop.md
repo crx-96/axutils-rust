@@ -6,7 +6,7 @@
 
 ## 一、宿主机防卡顿三件套（16C/22T、32 GB 基线）
 
-为避免 19 成员工作区并行构建或重负载测试打满 CPU / 内存 / 磁盘 I/O，仓库已内置三处限流配置：
+为避免 20 成员工作区并行构建或重负载测试打满 CPU / 内存 / 磁盘 I/O，仓库已内置三处限流配置：
 
 1. **`.cargo/config.toml`**：固定 `[build] jobs = 12` 与 `xtask = "run --package xtask --"` 别名（不硬编码链接器路径，保持跨平台可移植；Windows/Linux 本机若已安装 `lld`/`rust-lld`，可在用户个人 `~/.cargo/config.toml` 按需配置加速链接）。
 2. **根 `Cargo.toml` Profile 优化**：`[profile.dev]` 与 `[profile.test]` 统一设置 `debug = "line-tables-only"`，同时已内置 `[profile.dev.package."*"] debug = false` 与 `[profile.test.package."*"] debug = false`，既大幅降低调试符号体积与链接耗时，又根治 Windows 含非 ASCII 路径下 MSVC 处理第三方依赖 PDB 报错 `D8050` 的问题。
@@ -78,10 +78,10 @@ cargo llvm-cov -p <pkg> --all-features --summary-only --offline
 
 ### 5.1 统一锁步同版本（Lockstep）策略
 
-- 全工作区 **17 个发布包**（16 个 L0–L3 业务子包 + L4 根门面 `axutils`）全部通过 `version.workspace = true` 共享根 `Cargo.toml` 的 `[workspace.package].version`；`axutils-testkit` 与 `xtask` 标注 `publish = false`，永远不对外发布。
+- 全工作区 **18 个发布包**（17 个 L0–L3 业务子包 + L4 根门面 `axutils`）全部通过 `version.workspace = true` 共享根 `Cargo.toml` 的 `[workspace.package].version`；`axutils-testkit` 与 `xtask` 标注 `publish = false`，永远不对外发布。
 - 每次升版本时，同步更新根 `Cargo.toml` 中的：
   1. `[workspace.package].version`（如 `"4.0.1"`）；
-  2. `[workspace.dependencies]` 下全部 16 个内部发布子包的 `version` 字段，采用标准 SemVer 兼容声明（如 `version = "4.0.1"`），**严禁使用 `=4.0.1` 死锁**，避免下游同时引入多个子包或传递依赖时触发版本求解冲突。
+  2. `[workspace.dependencies]` 下全部 17 个内部发布子包的 `version` 字段，采用标准 SemVer 兼容声明（如 `version = "4.0.1"`），**严禁使用 `=4.0.1` 死锁**，避免下游同时引入多个子包或传递依赖时触发版本求解冲突。
 - 同步在 [CHANGELOG.md](../CHANGELOG.md) 归档目标版本变更记录，并确认 `git status` 工作树干净、不提交根 `Cargo.lock`。
 
 ### 5.2 发布前全量门禁
@@ -103,11 +103,11 @@ cargo +1.95 check --workspace --all-features --offline
 # 3. 依赖许可与安全审计（deny.toml）
 cargo deny check
 
-# 4. 17 个发布包的 package.include 白名单逐一核验（确认无源码外多余开发文件）
+# 4. 18 个发布包的 package.include 白名单逐一核验（确认无源码外多余开发文件）
 foreach ($pkg in @(
   'axutils-core','axutils-codec','axutils-text','axutils-time','axutils-crypto',
   'axutils-jwt','axutils-fs','axutils-config','axutils-log','axutils-rt',
-  'axutils-scheduler','axutils-http','axutils-redis','axutils-sql','axutils-email','axutils-axum',
+  'axutils-scheduler','axutils-http','axutils-redis','axutils-sql','axutils-email','axutils-axum','axutils-image',
   'axutils'
 )) {
   cargo package -p $pkg --list --allow-dirty
@@ -125,19 +125,19 @@ cargo login
 # 2. 本地全工作区打包演练（按 L0 -> L1 -> L2 -> L3 -> L4 拓扑顺序模拟发布）
 cargo publish --workspace --dry-run
 
-# 3. 正式一键按四层 DAG 顺序发布全部 17 个发布包（自动跳过 publish = false 的 axutils-testkit 与 xtask）
+# 3. 正式一键按四层 DAG 顺序发布全部 18 个发布包（自动跳过 publish = false 的 axutils-testkit 与 xtask）
 cargo publish --workspace
 ```
 
 ### 5.4 已发布同版本包、首次 4.0.0 限流与 Git Tag 说明
 
 - **已发布同版本与未改动子包行为**：原生 `cargo publish --workspace` **不会自动跳过 crates.io 已存在的同版本包**（遇到同版本已发布时会报错中断）；在统一锁步同版本策略下，每次升版本时未改动的子包也会随工作区统一发布新版本号。
-- **首次 `4.0.0` 注册 16 个新子包名的速率限制（HTTP 429）**：首次向 crates.io 注册大量全新 crate 名会触发新包创建速率限制导致中途失败。遇中断后无需重头再来，可按需选择：
+- **首次注册新子包名的速率限制（HTTP 429）**：首次向 crates.io 注册大量全新 crate 名会触发新包创建速率限制导致中途失败。遇中断后无需重头再来，可按需选择：
   - 使用 `cargo publish --workspace --exclude <已发布包1> --exclude <已发布包2> ...` 跳过已成功发布的包继续按拓扑序续传；
   - 或按 `L0 -> L1 -> L2 -> L3 -> L4` 逐包执行 `cargo publish -p <pkg>` 续传；
   - 也可借助 `cargo-release` 或 `release-plz` 自动查询 crates.io 索引并跳过已发布版本。
-  首次全部 17 个包注册完成后，后续版本升级（如 `4.0.1`、`4.1.0`）直接运行一次 `cargo publish --workspace` 即可完成全仓发布。
-- **单一 Git Tag**：17 个发布包全部成功上线 crates.io 后，在获授权的前提下打单一工作区 Tag 并推送：
+  首次全部 18 个包注册完成后，后续版本升级（如 `4.0.1`、`4.1.0`）直接运行一次 `cargo publish --workspace` 即可完成全仓发布。
+- **单一 Git Tag**：18 个发布包全部成功上线 crates.io 后，在获授权的前提下打单一工作区 Tag 并推送：
   ```powershell
   git tag -a v4.0.0 -m "Release axutils 4.0.0"
   git push origin v4.0.0

@@ -19,6 +19,7 @@ float = ["dep:zmij"]
 uuid = ["dep:uuid"]
 base64 = ["dep:base64"]
 charset = ["dep:encoding_rs"]
+serde = ["dep:serde"]
 
 [dependencies]
 axutils-core = { workspace = true }
@@ -27,6 +28,11 @@ zmij = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 encoding_rs = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

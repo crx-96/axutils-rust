@@ -35,7 +35,7 @@ struct PackageSpec {
     allowed_all_external_deps: Option<&'static [&'static str]>,
 }
 
-/// `spec.md` 2.2 节定义的全部 19 个工作区包架构基线表。
+/// 4.0 工作区全部 20 个成员包的架构基线表。
 const WORKSPACE_SPECS: &[PackageSpec] = &[
     PackageSpec {
         name: "axutils-core",
@@ -166,6 +166,14 @@ const WORKSPACE_SPECS: &[PackageSpec] = &[
         allowed_all_external_deps: None,
     },
     PackageSpec {
+        name: "axutils-image",
+        role: PackageRole::Published(3),
+        allowed_internal_deps: &["axutils-core", "axutils-rt"],
+        require_empty_default: true,
+        require_zero_default_external_deps: true,
+        allowed_all_external_deps: None,
+    },
+    PackageSpec {
         name: "axutils",
         role: PackageRole::Published(4),
         allowed_internal_deps: &[
@@ -185,6 +193,7 @@ const WORKSPACE_SPECS: &[PackageSpec] = &[
             "axutils-sql",
             "axutils-email",
             "axutils-axum",
+            "axutils-image",
         ],
         require_empty_default: true,
         require_zero_default_external_deps: true,
@@ -210,6 +219,7 @@ const WORKSPACE_SPECS: &[PackageSpec] = &[
             "axutils-sql",
             "axutils-email",
             "axutils-axum",
+            "axutils-image",
         ],
         require_empty_default: false,
         require_zero_default_external_deps: false,
@@ -566,7 +576,7 @@ fn validate_metadata(
     checks_executed += 1;
     detect_workspace_cycles(&workspace_packages, &workspace_names, &mut violations);
 
-    // 规则 13：L4 根门面 `axutils 4.x` 完整性与 47 条正交 Feature 依赖隔离闭包校验。
+    // 规则 13：L4 根门面 `axutils 4.x` 完整性与 62 条正交 Feature 依赖隔离闭包校验。
     if let Some(root_pkg) = workspace_packages
         .iter()
         .copied()
@@ -599,7 +609,7 @@ const FACADE_REQUIRED_CRATES: &[&str] = &[
     "axutils-fs",
 ];
 
-/// L4 根门面按需启用的 11 个可选内部子包。
+/// L4 根门面按需启用的 12 个可选内部子包。
 const FACADE_OPTIONAL_CRATES: &[&str] = &[
     "axutils-crypto",
     "axutils-jwt",
@@ -612,6 +622,7 @@ const FACADE_OPTIONAL_CRATES: &[&str] = &[
     "axutils-sql",
     "axutils-email",
     "axutils-axum",
+    "axutils-image",
 ];
 
 /// 单条正交 Feature 依赖隔离断言规格。
@@ -624,7 +635,7 @@ struct FeatureIsolationRule {
     must_not_reach: &'static [&'static str],
 }
 
-/// 47 条覆盖 L4 根门面全量正交 feature 的依赖隔离断言矩阵。
+/// 62 条覆盖 L4 根门面全量正交 feature 的依赖隔离断言矩阵。
 const FACADE_ISOLATION_RULES: &[FeatureIsolationRule] = &[
     // 1. 默认 / --no-default-features 零第三方依赖基线
     FeatureIsolationRule {
@@ -648,12 +659,13 @@ const FACADE_ISOLATION_RULES: &[FeatureIsolationRule] = &[
             "axutils-sql",
             "axutils-email",
             "axutils-axum",
+            "axutils-image",
             "tracing",
             "tokio",
             "serde",
         ],
     },
-    // 2. tracing 弱依赖级联：绝不反向拉起 11 个可选业务子包
+    // 2. tracing 弱依赖级联：绝不反向拉起 12 个可选业务子包
     FeatureIsolationRule {
         features: &["tracing"],
         must_reach: &["axutils-core/tracing", "tracing"],
@@ -669,6 +681,7 @@ const FACADE_ISOLATION_RULES: &[FeatureIsolationRule] = &[
             "axutils-sql",
             "axutils-email",
             "axutils-axum",
+            "axutils-image",
         ],
     },
     // 3. base64 弱转发：绝不反向拉起 axutils-crypto / aes / md5
@@ -703,7 +716,12 @@ const FACADE_ISOLATION_RULES: &[FeatureIsolationRule] = &[
     FeatureIsolationRule {
         features: &["charset"],
         must_reach: &["encoding_rs"],
-        must_not_reach: &["base64", "itoa", "zmij", "uuid"],
+        must_not_reach: &["base64", "itoa", "zmij", "uuid", "serde"],
+    },
+    FeatureIsolationRule {
+        features: &["codec-serde"],
+        must_reach: &["axutils-codec/serde", "serde"],
+        must_not_reach: &["itoa", "zmij", "uuid", "base64", "encoding_rs"],
     },
     // 8-11. text 正交 feature 隔离（零 regex）
     FeatureIsolationRule {
@@ -742,21 +760,74 @@ const FACADE_ISOLATION_RULES: &[FeatureIsolationRule] = &[
         must_reach: &["jiff"],
         must_not_reach: &["chrono", "time", "chrono-tz"],
     },
-    // 15-17. crypto 正交能力隔离
+    // 16-21. crypto 正交能力隔离
     FeatureIsolationRule {
         features: &["md5"],
         must_reach: &["md-5"],
-        must_not_reach: &["aes", "aes-gcm", "cbc", "getrandom", "base64"],
+        must_not_reach: &[
+            "aes",
+            "aes-gcm",
+            "cbc",
+            "sha2",
+            "hmac",
+            "subtle",
+            "getrandom",
+            "base64",
+        ],
+    },
+    FeatureIsolationRule {
+        features: &["sha256"],
+        must_reach: &["axutils-crypto/sha256", "sha2"],
+        must_not_reach: &[
+            "aes",
+            "aes-gcm",
+            "cbc",
+            "md-5",
+            "hmac",
+            "subtle",
+            "zeroize",
+            "getrandom",
+            "base64",
+        ],
+    },
+    FeatureIsolationRule {
+        features: &["hmac"],
+        must_reach: &["axutils-crypto/hmac", "hmac", "sha2", "zeroize"],
+        must_not_reach: &[
+            "aes",
+            "aes-gcm",
+            "cbc",
+            "md-5",
+            "subtle",
+            "getrandom",
+            "base64",
+        ],
+    },
+    FeatureIsolationRule {
+        features: &["constant-time"],
+        must_reach: &["axutils-crypto/constant-time", "subtle"],
+        must_not_reach: &[
+            "aes",
+            "aes-gcm",
+            "cbc",
+            "md-5",
+            "sha2",
+            "hmac",
+            "getrandom",
+            "base64",
+        ],
     },
     FeatureIsolationRule {
         features: &["secure-random"],
         must_reach: &["getrandom", "zeroize"],
-        must_not_reach: &["aes", "aes-gcm", "cbc", "md-5", "rand"],
+        must_not_reach: &[
+            "aes", "aes-gcm", "cbc", "md-5", "sha2", "hmac", "subtle", "rand",
+        ],
     },
     FeatureIsolationRule {
         features: &["aes"],
         must_reach: &["aes", "aes-gcm", "cbc", "zeroize"],
-        must_not_reach: &["base64", "md-5", "jsonwebtoken"],
+        must_not_reach: &["base64", "md-5", "sha2", "hmac", "subtle", "jsonwebtoken"],
     },
     // 18. jwt 隔离
     FeatureIsolationRule {
@@ -916,8 +987,14 @@ const FACADE_ISOLATION_RULES: &[FeatureIsolationRule] = &[
     },
     FeatureIsolationRule {
         features: &["axum-tower"],
-        must_reach: &["tower/limit", "tower/load-shed"],
-        must_not_reach: &["tower-http", "tower_governor", "futures-timer"],
+        must_reach: &["axutils-axum/tower"],
+        must_not_reach: &[
+            "tower/limit",
+            "tower/load-shed",
+            "tower-http",
+            "tower_governor",
+            "futures-timer",
+        ],
     },
     FeatureIsolationRule {
         features: &["axum-tower-http"],
@@ -928,6 +1005,64 @@ const FACADE_ISOLATION_RULES: &[FeatureIsolationRule] = &[
         features: &["axum-governor"],
         must_reach: &["tower_governor"],
         must_not_reach: &["tower-http", "futures-timer"],
+    },
+    FeatureIsolationRule {
+        features: &["axum-pagination"],
+        must_reach: &["axutils-axum/pagination", "serde"],
+        must_not_reach: &["tower-http", "tower_governor", "futures-timer"],
+    },
+    // 54-62. image 正交格式与异步池隔离（默认零外部图片依赖）
+    FeatureIsolationRule {
+        features: &["image"],
+        must_reach: &["axutils-image"],
+        must_not_reach: &[
+            "image",
+            "zune-core",
+            "zune-jpeg",
+            "tiff",
+            "tokio",
+            "axutils-rt",
+        ],
+    },
+    FeatureIsolationRule {
+        features: &["image-jpeg"],
+        must_reach: &["axutils-image/jpeg", "zune-core", "zune-jpeg"],
+        must_not_reach: &["image", "tiff", "tokio", "axutils-rt"],
+    },
+    FeatureIsolationRule {
+        features: &["image-png"],
+        must_reach: &["axutils-image/png", "image/png"],
+        must_not_reach: &["zune-jpeg", "tiff", "tokio", "axutils-rt"],
+    },
+    FeatureIsolationRule {
+        features: &["image-webp"],
+        must_reach: &["axutils-image/webp", "image/webp"],
+        must_not_reach: &["zune-jpeg", "tiff", "tokio", "axutils-rt"],
+    },
+    FeatureIsolationRule {
+        features: &["image-gif"],
+        must_reach: &["axutils-image/gif", "image/gif"],
+        must_not_reach: &["zune-jpeg", "tiff", "tokio", "axutils-rt"],
+    },
+    FeatureIsolationRule {
+        features: &["image-bmp"],
+        must_reach: &["axutils-image/bmp", "image/bmp"],
+        must_not_reach: &["zune-jpeg", "tiff", "tokio", "axutils-rt"],
+    },
+    FeatureIsolationRule {
+        features: &["image-tiff"],
+        must_reach: &["axutils-image/tiff", "tiff", "zune-core", "zune-jpeg"],
+        must_not_reach: &["image", "tokio", "axutils-rt"],
+    },
+    FeatureIsolationRule {
+        features: &["image-ico"],
+        must_reach: &["axutils-image/ico", "image/ico", "image/png", "image/bmp"],
+        must_not_reach: &["zune-jpeg", "tiff", "tokio", "axutils-rt"],
+    },
+    FeatureIsolationRule {
+        features: &["image-async"],
+        must_reach: &["axutils-image/async", "axutils-rt", "tokio"],
+        must_not_reach: &["image", "zune-jpeg", "tiff"],
     },
 ];
 
@@ -952,7 +1087,7 @@ impl ResolvedClosure {
     }
 }
 
-/// 校验 L4 根门面 16 子包完整接入、零直接外部依赖、弱依赖级联及 47 条正交 feature 隔离断言。
+/// 校验 L4 根门面 17 子包完整接入、零直接外部依赖、弱依赖级联及 62 条正交 feature 隔离断言。
 fn validate_l4_facade_and_feature_isolation(
     root_pkg: &MetadataPackage,
     workspace_packages: &[&MetadataPackage],
@@ -965,7 +1100,7 @@ fn validate_l4_facade_and_feature_isolation(
         .map(|pkg| (pkg.name.as_str(), *pkg))
         .collect();
 
-    // 1. 核对根门面无任何外部第三方 normal 依赖，且精确接入全部 5 必选 + 11 可选子包。
+    // 1. 核对根门面无任何外部第三方 normal 依赖，且精确接入全部 5 必选 + 12 可选子包。
     let mut actual_required = BTreeSet::new();
     let mut actual_optional = BTreeSet::new();
     for dep in &root_pkg.dependencies {
@@ -1019,7 +1154,7 @@ fn validate_l4_facade_and_feature_isolation(
         violations.push(String::from("L4 根门面缺少 `tracing` feature 定义"));
     }
 
-    // 3. 当工作区包含全部 16 子包时，对 47 条正交 feature 隔离断言执行内存传递闭包核验。
+    // 3. 当工作区包含全部 17 子包时，对 62 条正交 feature 隔离断言执行内存传递闭包核验。
     let all_subcrates_present = FACADE_REQUIRED_CRATES
         .iter()
         .chain(FACADE_OPTIONAL_CRATES.iter())

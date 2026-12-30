@@ -24,6 +24,7 @@ use crate::{
     error::RedisError,
     lock::{self, RedisLockGuard},
     pool::{ConnectionFactory, SyncPool},
+    script::{EvalSpec, RedisScriptReply},
     telemetry,
     transaction::RedisTransaction,
 };
@@ -74,13 +75,22 @@ impl ConnectionFactory for ClusterFactory {
     }
 }
 
+/// 集群同步连接池组（常规命令池与非幂等写脚本专用零重发池隔离）。
+#[cfg(feature = "cluster")]
+struct SyncClusterBackend {
+    /// 常规命令与只读脚本连接池。
+    pool: SyncPool<ClusterFactory>,
+    /// 非幂等写脚本（`EVAL`）专用零重发连接池（`retries(0)`）。
+    no_retry_pool: SyncPool<ClusterFactory>,
+}
+
 /// 同步后端拓扑枚举：构造期确定，执行期不隐式切换。
 enum SyncBackend {
-    /// 单机同步连接池。
-    Single(SyncPool<SingleFactory>),
-    /// 集群同步连接池。
+    /// 单机同步连接池（装箱以与集群变体保持等宽）。
+    Single(Box<SyncPool<SingleFactory>>),
+    /// 集群同步连接池（装箱以消除变体体积差）。
     #[cfg(feature = "cluster")]
-    Cluster(SyncPool<ClusterFactory>),
+    Cluster(Box<SyncClusterBackend>),
 }
 
 /// 同步客户端共享内部状态（不含原始凭据副本，仅保存脱敏预算与连接池）。
@@ -124,29 +134,46 @@ impl RedisClient {
                     connection_timeout: limits.connection_timeout,
                     response_timeout: limits.response_timeout,
                 };
-                SyncBackend::Single(SyncPool::new(
+                SyncBackend::Single(Box::new(SyncPool::new(
                     factory,
                     limits.pool_size,
                     limits.pool_checkout_timeout,
                     limits.idle_timeout,
                     limits.max_lifetime,
-                ))
+                )))
             }
             #[cfg(feature = "cluster")]
             RedisMode::Cluster(nodes) => {
                 let infos: Vec<_> = nodes.iter().map(|node| node.to_connection_info()).collect();
-                let client = ClusterClient::builder(infos)
+                let client = ClusterClient::builder(infos.clone())
                     .connection_timeout(limits.connection_timeout)
                     .response_timeout(limits.response_timeout)
                     .build()
                     .map_err(|_| RedisError::invalid_config("nodes"))?;
-                SyncBackend::Cluster(SyncPool::new(
-                    ClusterFactory { client },
-                    limits.pool_size,
-                    limits.pool_checkout_timeout,
-                    limits.idle_timeout,
-                    limits.max_lifetime,
-                ))
+                let no_retry_client = ClusterClient::builder(infos)
+                    .connection_timeout(limits.connection_timeout)
+                    .response_timeout(limits.response_timeout)
+                    .retries(0)
+                    .build()
+                    .map_err(|_| RedisError::invalid_config("nodes"))?;
+                SyncBackend::Cluster(Box::new(SyncClusterBackend {
+                    pool: SyncPool::new(
+                        ClusterFactory { client },
+                        limits.pool_size,
+                        limits.pool_checkout_timeout,
+                        limits.idle_timeout,
+                        limits.max_lifetime,
+                    ),
+                    no_retry_pool: SyncPool::new(
+                        ClusterFactory {
+                            client: no_retry_client,
+                        },
+                        limits.pool_size,
+                        limits.pool_checkout_timeout,
+                        limits.idle_timeout,
+                        limits.max_lifetime,
+                    ),
+                }))
             }
         };
 
@@ -163,16 +190,39 @@ impl RedisClient {
 
     /// 统一执行任意 [`CommandSpec`] 规格：本地校验/同槽检查 -> 同步池执行 -> 预算解码。
     fn run_spec<S: CommandSpec>(&self, spec: S) -> Result<S::Output, RedisError> {
+        self.run_spec_with_retry(spec, true)
+    }
+
+    /// 面向非幂等写脚本的同步执行路径：单机与 Cluster 均禁用底层自动重发。
+    fn run_spec_no_retry<S: CommandSpec>(&self, spec: S) -> Result<S::Output, RedisError> {
+        self.run_spec_with_retry(spec, false)
+    }
+
+    /// 按指定重试策略执行已校验 [`CommandSpec`] 规格。
+    fn run_spec_with_retry<S: CommandSpec>(
+        &self,
+        spec: S,
+        allow_transport_retry: bool,
+    ) -> Result<S::Output, RedisError> {
         let cmd = match spec.validate_and_encode(&self.inner.limits)? {
             PreparedCommand::ShortCircuit(out) => return Ok(out),
             PreparedCommand::Send(cmd) => cmd,
         };
-        let wire: S::Wire = self.execute_sync(&cmd)?;
+        let wire: S::Wire = self.execute_sync_with_retry(&cmd, allow_transport_retry)?;
         S::decode(wire, &self.inner.limits)
     }
 
     /// 从同步池借出连接并执行单条已校验命令，记录脱敏惰性观测事件。
     fn execute_sync<T: FromRedisValue>(&self, command: &Cmd) -> Result<T, RedisError> {
+        self.execute_sync_with_retry(command, true)
+    }
+
+    /// 按指定重试策略从同步池借出连接执行单条命令，并记录脱敏观测事件。
+    fn execute_sync_with_retry<T: FromRedisValue>(
+        &self,
+        command: &Cmd,
+        allow_transport_retry: bool,
+    ) -> Result<T, RedisError> {
         let started = telemetry::start_timer();
         let mut connection_discarded = false;
         let backend_label = if self.inner.limits.is_cluster {
@@ -180,10 +230,19 @@ impl RedisClient {
         } else {
             "single"
         };
+        #[cfg(not(feature = "cluster"))]
+        let _ = allow_transport_retry;
         let result = match &self.inner.backend {
             SyncBackend::Single(pool) => execute_pooled(pool, command, &mut connection_discarded),
             #[cfg(feature = "cluster")]
-            SyncBackend::Cluster(pool) => execute_pooled(pool, command, &mut connection_discarded),
+            SyncBackend::Cluster(cluster) => {
+                let target_pool = if allow_transport_retry {
+                    &cluster.pool
+                } else {
+                    &cluster.no_retry_pool
+                };
+                execute_pooled(target_pool, command, &mut connection_discarded)
+            }
         };
         telemetry::record_command(
             "sync",
@@ -663,6 +722,45 @@ impl RedisClient {
     /// 发送 `PING` 探活命令并返回服务端响应。
     pub fn ping(&self) -> Result<String, RedisError> {
         self.run_spec(PingSpec)
+    }
+
+    // =========================================================================
+    // 有界原子 Lua 脚本执行
+    // =========================================================================
+
+    /// 同步执行有界原子 Lua 脚本（`EVAL`），单机与 Cluster 后端均使用零重发执行路径
+    /// 以防止在途非幂等写脚本被底层静默重发（Cluster 发生运行期槽位迁移时将直接返回
+    /// 错误交由调用方决策）。
+    ///
+    /// 本地校验脚本非空与字节预算、每个 key 与 arg 的单值与累计批量预算，并在 Cluster
+    /// 模式下校验所有 `keys` 落在同一 hash slot；响应解码强制深度、集合项数与总字节上限。
+    pub fn eval<K, A>(
+        &self,
+        script: &str,
+        keys: impl IntoIterator<Item = K>,
+        args: impl IntoIterator<Item = A>,
+    ) -> Result<RedisScriptReply, RedisError>
+    where
+        K: AsRef<[u8]>,
+        A: AsRef<[u8]>,
+    {
+        self.run_spec_no_retry(EvalSpec::new(false, script, keys, args))
+    }
+
+    /// 同步执行只读 Lua 脚本（`EVAL_RO`），要求 Redis 7.0+ 且脚本禁止写命令。
+    ///
+    /// 复用完整的本地输入预算、Cluster 同槽检查与有界响应解码保护链。
+    pub fn eval_ro<K, A>(
+        &self,
+        script: &str,
+        keys: impl IntoIterator<Item = K>,
+        args: impl IntoIterator<Item = A>,
+    ) -> Result<RedisScriptReply, RedisError>
+    where
+        K: AsRef<[u8]>,
+        A: AsRef<[u8]>,
+    {
+        self.run_spec(EvalSpec::new(true, script, keys, args))
     }
 }
 

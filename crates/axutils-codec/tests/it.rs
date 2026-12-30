@@ -531,3 +531,162 @@ fn uuid_parse_format_and_zero_alloc_paths() {
     assert_eq!(owned_allocs, 1);
     assert_eq!(owned.capacity(), 36);
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn serde_decimal_i64_and_patch_helpers() {
+    use axutils_codec::serde::{decimal_i64, patch};
+    use serde::Deserialize;
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct SingleDto {
+        #[serde(deserialize_with = "decimal_i64::deserialize")]
+        id: i64,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct OptDto {
+        #[serde(default, deserialize_with = "decimal_i64::deserialize_option")]
+        id: Option<i64>,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct PatchIdDto {
+        #[serde(default, deserialize_with = "decimal_i64::deserialize_option_patch")]
+        parent_id: Option<Option<i64>>,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct VecDto {
+        #[serde(deserialize_with = "decimal_i64::deserialize_vec")]
+        ids: Vec<i64>,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct PatchFieldsDto {
+        #[serde(default, deserialize_with = "patch::deserialize_present")]
+        title: Option<String>,
+        #[serde(default, deserialize_with = "patch::deserialize_present")]
+        note: Option<Option<String>>,
+    }
+
+    assert_eq!(
+        serde_json::from_str::<SingleDto>(r#"{"id":"0"}"#).unwrap(),
+        SingleDto { id: 0 }
+    );
+    assert_eq!(
+        serde_json::from_str::<SingleDto>(r#"{"id":"9007199254740993"}"#).unwrap(),
+        SingleDto {
+            id: 9_007_199_254_740_993
+        }
+    );
+    assert_eq!(
+        serde_json::from_str::<SingleDto>(&format!(r#"{{"id":"{}"}}"#, i64::MAX)).unwrap(),
+        SingleDto { id: i64::MAX }
+    );
+
+    let overflow_json = format!(r#"{{"id":"{}"}}"#, i64::MAX as u64 + 1);
+    assert!(serde_json::from_str::<SingleDto>(&overflow_json).is_err());
+
+    for invalid_json in [
+        r#"{"id":""}"#,
+        r#"{"id":"-1"}"#,
+        r#"{"id":"+1"}"#,
+        r#"{"id":" 1"}"#,
+        r#"{"id":"1 "}"#,
+        r#"{"id":"1 2"}"#,
+        r#"{"id":"a1"}"#,
+        r#"{"id":"0x1"}"#,
+        r#"{"id":"SECRET_BAD_ID"}"#,
+        r#"{"id":42}"#,
+        r#"{"id":true}"#,
+        r#"{"id":null}"#,
+    ] {
+        let err = serde_json::from_str::<SingleDto>(invalid_json).unwrap_err();
+        assert!(
+            !err.to_string().contains("SECRET_BAD_ID"),
+            "error leaked raw value: {err}"
+        );
+    }
+
+    assert_eq!(
+        serde_json::from_str::<OptDto>("{}").unwrap(),
+        OptDto { id: None }
+    );
+    assert_eq!(
+        serde_json::from_str::<OptDto>(r#"{"id":null}"#).unwrap(),
+        OptDto { id: None }
+    );
+    assert_eq!(
+        serde_json::from_str::<OptDto>(r#"{"id":"42"}"#).unwrap(),
+        OptDto { id: Some(42) }
+    );
+    assert!(serde_json::from_str::<OptDto>(r#"{"id":"-5"}"#).is_err());
+
+    assert_eq!(
+        serde_json::from_str::<PatchIdDto>("{}").unwrap(),
+        PatchIdDto { parent_id: None }
+    );
+    assert_eq!(
+        serde_json::from_str::<PatchIdDto>(r#"{"parent_id":null}"#).unwrap(),
+        PatchIdDto {
+            parent_id: Some(None)
+        }
+    );
+    assert_eq!(
+        serde_json::from_str::<PatchIdDto>(r#"{"parent_id":"0"}"#).unwrap(),
+        PatchIdDto {
+            parent_id: Some(Some(0))
+        }
+    );
+    assert_eq!(
+        serde_json::from_str::<PatchIdDto>(r#"{"parent_id":"123"}"#).unwrap(),
+        PatchIdDto {
+            parent_id: Some(Some(123))
+        }
+    );
+    assert!(serde_json::from_str::<PatchIdDto>(r#"{"parent_id":123}"#).is_err());
+
+    assert_eq!(
+        serde_json::from_str::<VecDto>(r#"{"ids":[]}"#).unwrap(),
+        VecDto { ids: vec![] }
+    );
+    assert_eq!(
+        serde_json::from_str::<VecDto>(r#"{"ids":["0","1","9223372036854775807"]}"#).unwrap(),
+        VecDto {
+            ids: vec![0, 1, i64::MAX]
+        }
+    );
+    for invalid_vec in [
+        r#"{"ids":["1",""]}"#,
+        r#"{"ids":["1","-2"]}"#,
+        r#"{"ids":["1"," 2"]}"#,
+        r#"{"ids":["1","9223372036854775808"]}"#,
+        r#"{"ids":["1",2]}"#,
+    ] {
+        assert!(serde_json::from_str::<VecDto>(invalid_vec).is_err());
+    }
+
+    assert_eq!(
+        serde_json::from_str::<PatchFieldsDto>("{}").unwrap(),
+        PatchFieldsDto {
+            title: None,
+            note: None
+        }
+    );
+    assert_eq!(
+        serde_json::from_str::<PatchFieldsDto>(r#"{"title":"hello","note":null}"#).unwrap(),
+        PatchFieldsDto {
+            title: Some("hello".to_owned()),
+            note: Some(None)
+        }
+    );
+    assert_eq!(
+        serde_json::from_str::<PatchFieldsDto>(r#"{"note":"memo"}"#).unwrap(),
+        PatchFieldsDto {
+            title: None,
+            note: Some(Some("memo".to_owned()))
+        }
+    );
+    assert!(serde_json::from_str::<PatchFieldsDto>(r#"{"title":null}"#).is_err());
+}

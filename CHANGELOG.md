@@ -4,6 +4,29 @@
 重大重构同时提供简短的结构与维护摘要；检查结果由实际验收交付说明，不将未执行的测试记为通过。
 未发布的变更记入 `[Unreleased]`，发布时按 `Cargo.toml` 的 `[package].version` 归档。
 
+## [4.0.3]
+
+### Added
+
+- **新建 L3 防炸弹图片内容校验子包 `axutils-image`**：默认零第三方图片依赖（`default = []`），提供正交格式特性（`jpeg`/`png`/`webp`/`gif`/`bmp`/`tiff`/`ico`）与有界并发异步校验池（`async` -> `ImageValidationPool`）；基于 `BufReader + Seek` 流式预检与 `try_reserve_exact` 可失败分配，覆盖严格尾标记预检、PNG/APNG 双路径解码、JPEG 严格模式与扫描上限、WebP RIFF/ANMF/ALPH 校验、经典 TIFF IFD 成环/标签展开/分块与内嵌 JPEG 防重叠放大及累计预算校验、ICO 防重叠放大与子图一致性校验，并通过全链路脱敏的 `ImageValidationError`（含 `ErrorMeta` 与 `is_client_error()`）区分客户端输入错误与服务端资源/配置错误。
+- **`axutils-redis` 有界 Lua 脚本与失效队列可观测性**：新增 `eval` / `eval_ro` 与有界响应模型 `RedisScriptReply`、`RedisError::InvalidScript`，单机与 Cluster 双后端均为非幂等写脚本 `eval` 隔离独立零重发连接/连接池（`retries = 0`）；失效队列新增 `RedisInvalidationEvent` 7 类事件、`with_client_resolver` 惰性客户端解析与 `with_observer` 锁外回调观测，并在空 `enqueue` 时唤醒滞留项。
+- **`axutils-crypto` SHA-256、HMAC-SHA256 与常时间比较**：新增正交 feature `sha256`、`hmac`（启用 `hmac/zeroize` 与 `sha2/zeroize` 自动清零派生状态）与 `constant-time`，导出 `sha256::{sha256_bytes, sha256_hex, Sha256Hasher}`、`hmac::{HmacSha256Key, HmacSha256, hmac_sha256, verify_hmac_sha256}`、`constant_time_eq` 与 `CryptoError::EmptyHmacKey`。
+- **`axutils-sql` 原生 `sqlx::Error` 脱敏适配**：新增 `SqlError::from_sqlx`、`From<&sqlx::Error>`、`SqlState::from_sqlx`、`is_unique_violation`（不误判通用 `23000`）及 `SqlTransportErrorKind::{Column, WorkerCrashed}`（并将 `WorkerCrashed` 纳入 `is_infrastructure_unavailable()`）。
+- **`axutils-time` 零依赖公历换算与时间戳算术**：新增默认零依赖 `format_unix_seconds` / `format_unix_millis` / `format_unix_micros`、`is_valid_iso_date`（`i128` 欧几里得除法防溢出）以及 `UnixTimestamp::{checked_add_seconds, milliseconds_u64}`、`TimeError::TimestampOutOfRange`。
+- **`axutils-axum` 请求头、可组合中间件与分页排序模块**：
+  - 公开 `headers` 模块：`BearerError`、`extract_bearer_token`（严格 RFC 6750 脱敏）、`negotiate_language`、`append_vary`；
+  - 公开 `middleware` 模块（保留顶层兼容导出）：逐路由 `RouteTimeoutLayer` 与换体保头辅助、`ConcurrencyLimitLayer` + `AxumServerBuilder::without_default_concurrency_limit`、`IpSource` / `ConfiguredIpKeyExtractor` / 可组合 `governor_layer` 与请求驱动 `GovernorCleanupLayer` / `GovernorCleanupHandle`（支持 `AxumServerBuilder::with_governor_cleanup_handle` 随停机停止）；
+  - 新增可选 `pagination` feature（仅依赖可选 `serde`）：`SortDirection`、`SortOrder`、`SortParseError`、`parse_sort`、`deserialize_sort`、`deserialize_positive_or_default_i64`、`Pagination::checked_offset`、`Page`。
+- **`axutils-codec`、`axutils-fs`、`axutils-text` 通用辅助扩展**：
+  - `axutils-codec` 新增可选 `serde` feature，导出 `serde::decimal_i64::*` 与 `serde::patch::deserialize_present`；
+  - `axutils-fs` 新增无符号链接路径/裁剪/fsync 辅助（`require_regular_file_no_symlink`、`require_dir_no_symlink`、`ensure_dir_chain_no_symlink`、`prune_empty_ancestors`、`sync_file_and_ancestors`），并在保持零 `tokio/fs` 契约的前提下提供基于 `std::fs::ReadDir` + `spawn_blocking` 的有界分批 `AsyncReadDir` / `read_dir_async`；
+  - `axutils-text` 新增默认零依赖 `validate::{is_uuid_hyphenated, has_nul, is_nonblank_no_nul}` 与 Unicode 安全 `mask::mask_email_with_parts`。
+- **L4 根门面与工作区门禁同步**：根 `axutils` 新增 `image` 重导出及 14 个正交 feature（`codec-serde`、`sha256`、`hmac`、`constant-time`、`axum-pagination`、`image`、`image-{jpeg,png,webp,gif,bmp,tiff,ico,async}`）；`cargo xtask check-deps` 扩展至 20 成员与 62 条正交 feature 依赖隔离规则。
+
+### Changed
+
+- **`axutils-axum` 精简 `tower` 特性依赖**：`axutils-axum/tower` 改由自研 `ConcurrencyLimitLayer` 承接，移除不再使用的 `tower/util`、`tower/limit`、`tower/load-shed` 依赖特性传递。
+
 ## [4.0.2]
 
 ### Added
