@@ -17,32 +17,31 @@ show_usage() {
   --rust-image <image>       显式指定基础 Rust 镜像 (例如 rust:1.100.0-bookworm)
   --rebuild                  强制重新构建验证镜像
   --isolated                 不复用 work 缓存卷，使用一次性容器临时目录进行纯净验证
-  --jobs <N>                 设置容器内 CARGO_BUILD_JOBS
-  --cpus <N>                 设置 docker run CPU 上限 (默认: 12，或 AXUTILS_DOCKER_CPUS)
-  --memory <SIZE>            设置 docker run 内存上限 (默认: 16g，或 AXUTILS_DOCKER_MEMORY)
-  --test-threads <N>         设置测试线程数 (默认: 4)
-  --docs-filter <filter>     设置 AXUTILS_DOCS_EXAMPLE_FILTER
+  --jobs <N>                 设置容器内 CARGO_BUILD_JOBS (默认: 4，或 AXUTILS_DOCKER_JOBS)
+  --cpus <N>                 设置 docker run CPU 上限 (默认: 4，或 AXUTILS_DOCKER_CPUS)
+  --memory <SIZE>            设置 docker run 内存上限 (默认: 6g，或 AXUTILS_DOCKER_MEMORY)
+  --test-threads <N>         设置测试线程数 (默认: 2，或 AXUTILS_TEST_THREADS)
   -h | --help                显示帮助
 
 常用命令:
   env                        查看容器内工具链与原生工具版本
-  quick                      快速检查 (fmt / check / test / clippy / tree / git diff --check)
+  quick                      快速检查 (fmt / xtask check-deps / check / test / clippy / tree / git diff --check)
   fmt                        格式检查 (cargo fmt --all -- --check)
   fmt-fix                    使用容器 rustfmt 原地格式化宿主机源码
-  clippy                     无默认与全部 feature 的 Clippy 检查
-  quality                    对齐 CI Format and Clippy
-  test                       对齐 CI Tests (无默认与全部 feature)
+  clippy                     无默认与全部 feature 的全工作区 Clippy 检查
+  quality                    对齐 CI Format, Dep Graph and Clippy
+  test                       对齐 CI Tests (全工作区无默认与全部 feature)
   test-msrv                  快捷方式：以 MSRV 工具链运行 test
-  nextest [ARGS...]          使用 cargo-nextest 运行常规单元/集成测试 (排除 feature_matrix 与 docs_examples)
-  coverage                   使用 cargo-llvm-cov 采集覆盖率基线与 LCOV 报告
+  nextest [ARGS...]          使用 cargo-nextest 运行全工作区单元/集成测试 (不含 doctests)
+  coverage                   使用 cargo-llvm-cov 采集全工作区覆盖率基线与 LCOV 报告
   bench [ARGS...]            运行 criterion 基准 (默认 --all-features)
-  policy [--offline]         运行 cargo-deny 与 cargo-semver-checks (--baseline-rev 44f9ca8)
-  matrix [CASE_FILTER]       对齐 CI Feature and API matrix (可传单用例名)
-  docs-examples [FILTER]     校验并编译 Markdown 示例 (可传路径/编号过滤)
-  docs                       对齐 CI Documentation and package
-  rustdoc-lint               规范审查补充检查 (missing_docs + Rustdoc 测试)
-  package                    发布前本地打包与 publish --dry-run
-  ci | all                   完整非 live CI 验证 (quality + test + matrix + docs)
+  policy [--offline]         运行 cargo-deny 与 cargo-semver-checks (默认最新 v* 标签，支持 --baseline-rev <rev> 或 AXUTILS_SEMVER_BASELINE_REV)
+  matrix [CASE_FILTER]       运行 xtask check-deps、正交 feature 回归与 downstream_contracts
+  docs-examples [--dir PATH] 运行 cargo xtask check-docs 隔离编译 Markdown 示例
+  docs                       对齐 CI Documentation (全工作区 rustdoc + xtask check-docs)
+  rustdoc-lint               规范审查补充检查 (全工作区 missing_docs + Rustdoc 测试)
+  package                    发布前全工作区打包核验与 publish --workspace --dry-run
+  ci | all                   完整非 live CI 验证 (quality + test + matrix + docs + package)
   cargo <ARGS...>            透传执行任意 cargo 命令 (如领域验证)
   shell                      进入容器交互式 bash
   build-image                仅构建验证镜像
@@ -133,11 +132,12 @@ TOOLCHAIN="stable"
 RUST_IMAGE=""
 REBUILD="0"
 ISOLATED="0"
-BUILD_JOBS=""
-DOCKER_CPUS="${AXUTILS_DOCKER_CPUS:-12}"
-DOCKER_MEMORY="${AXUTILS_DOCKER_MEMORY:-16g}"
-TEST_THREADS="4"
-DOCS_FILTER=""
+BUILD_JOBS="${AXUTILS_DOCKER_JOBS:-4}"
+DOCKER_CPUS="${AXUTILS_DOCKER_CPUS:-4}"
+DOCKER_MEMORY="${AXUTILS_DOCKER_MEMORY:-6g}"
+TEST_THREADS="${AXUTILS_TEST_THREADS:-2}"
+DEV_CODEGEN_UNITS="${CARGO_PROFILE_DEV_CODEGEN_UNITS:-32}"
+TEST_CODEGEN_UNITS="${CARGO_PROFILE_TEST_CODEGEN_UNITS:-32}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -175,10 +175,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --test-threads)
             TEST_THREADS="${2:?--test-threads 缺少参数}"
-            shift 2
-            ;;
-        --docs-filter)
-            DOCS_FILTER="${2:?--docs-filter 缺少参数}"
             shift 2
             ;;
         *)
@@ -265,6 +261,10 @@ RUN_ARGS=(
     -v "${CARGO_VOLUME}:/cache/cargo"
     -v "${TARGET_VOLUME}:/cache/target"
     -e "AXUTILS_TEST_THREADS=${TEST_THREADS}"
+    -e "RUST_TEST_THREADS=${TEST_THREADS}"
+    -e "NEXTEST_TEST_THREADS=${TEST_THREADS}"
+    -e "CARGO_PROFILE_DEV_CODEGEN_UNITS=${DEV_CODEGEN_UNITS}"
+    -e "CARGO_PROFILE_TEST_CODEGEN_UNITS=${TEST_CODEGEN_UNITS}"
 )
 
 if [[ "$ISOLATED" == "1" ]]; then
@@ -275,14 +275,6 @@ fi
 
 if [[ -n "$BUILD_JOBS" ]]; then
     RUN_ARGS+=(-e "CARGO_BUILD_JOBS=${BUILD_JOBS}")
-fi
-if [[ -n "$DOCS_FILTER" ]]; then
-    RUN_ARGS+=(-e "AXUTILS_DOCS_EXAMPLE_FILTER=${DOCS_FILTER}")
-elif [[ -n "${AXUTILS_DOCS_EXAMPLE_FILTER:-}" ]]; then
-    RUN_ARGS+=(-e "AXUTILS_DOCS_EXAMPLE_FILTER=${AXUTILS_DOCS_EXAMPLE_FILTER}")
-fi
-if [[ -n "${AXUTILS_DOCS_EXAMPLE_START:-}" ]]; then
-    RUN_ARGS+=(-e "AXUTILS_DOCS_EXAMPLE_START=${AXUTILS_DOCS_EXAMPLE_START}")
 fi
 if [[ -n "${AXUTILS_OFFLINE:-}" ]]; then
     RUN_ARGS+=(-e "AXUTILS_OFFLINE=${AXUTILS_OFFLINE}")

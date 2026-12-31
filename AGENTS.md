@@ -42,9 +42,11 @@
 
 ## 本机防卡顿与发布交付纪律
 
-- **定向验证与资源预算**：宿主机（16C/22T、32 GB）受 `.cargo/config.toml`（`jobs = 12`）、
-  根 `Cargo.toml`（`debug = "line-tables-only"` 及第三方 `debug = false`）与 `.config/nextest.toml`
-  （`test-threads = 10` 及四分组限流）保护；局部修改优先定向验证受影响子包，避免并发拉满 CPU 或磁盘 I/O。
+- **定向验证与资源预算**：宿主机（16C/22T、32 GB；6 P-Core）下，`.cargo/config.toml` 不硬编码 `[build] jobs`
+  （尊重开发者个人 `~/.cargo/config.toml` 或 `CARGO_BUILD_JOBS`，避免高并发触发发热降频），根 `Cargo.toml`
+  统一配置 `debug = "line-tables-only"`、`codegen-units = 32` 与第三方 `debug = false`，`.config/nextest.toml`
+  默认 `test-threads = 4` 及四分组限流，子 `cargo` 进程优先沿用环境变量 `CARGO_BUILD_JOBS`（不读取 `~/.cargo/config.toml`
+  的 `[build] jobs`，未设置时默认回退 `4`）；局部修改优先定向验证受影响子包，避免并发拉满 CPU 或磁盘 I/O。
 - **工具链与门禁**：依赖图检查走 `cargo xtask check-deps`，文档示例检查走 `cargo xtask check-docs`；
   覆盖率水线为 L0/L1 ≥ 90%、L2/L3 ≥ 82%。
 - **凭据与外部边界**：`config/` 为本地忽略凭据目录，真实密钥、账号与地址严禁进入代码、测试、日志或文档。

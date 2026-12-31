@@ -128,12 +128,14 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 
 [profile.dev]
 debug = "line-tables-only"
+codegen-units = 32
 
 [profile.dev.package."*"]
 debug = false
 
 [profile.test]
 debug = "line-tables-only"
+codegen-units = 32
 
 [profile.test.package."*"]
 debug = false

@@ -1,19 +1,19 @@
-# cargo-nextest 配置：控制并发预算与测试分组，避免高并发编译或 IO 造成宿主机卡顿。
+# cargo-nextest 配置：控制并发预算与测试分组，避免高并发编译、多线程运行时叠加或 IO 造成宿主机卡顿与发热降频。
 
 [test-groups.cargo-subprocess]
-max-threads = 6
+max-threads = 4
 
 [test-groups.heavy-fs-io]
-max-threads = 4
+max-threads = 2
 
 [test-groups.timing-and-net]
-max-threads = 4
+max-threads = 3
 
 [test-groups.docker-live]
 max-threads = 2
 
 [profile.default]
-test-threads = 10
+test-threads = 4
 slow-timeout = { period = "30s", terminate-after = 4 }
 fail-fast = false
 status-level = "pass"
@@ -22,7 +22,7 @@ final-status-level = "flaky"
 [[profile.default.overrides]]
 filter = "binary(downstream_contracts)"
 test-group = "cargo-subprocess"
-threads-required = 6
+threads-required = 4
 
 [[profile.default.overrides]]
 filter = "package(axutils-fs) or package(axutils-config) or package(axutils-log)"
@@ -37,7 +37,7 @@ filter = "test(live)"
 test-group = "docker-live"
 
 [profile.ci]
-test-threads = 10
+test-threads = 4
 slow-timeout = { period = "60s", terminate-after = 4 }
 fail-fast = false
 failure-output = "immediate-final"

@@ -4,17 +4,29 @@
 
 ---
 
-## 一、宿主机防卡顿三件套（16C/22T、32 GB 基线）
+## 一、宿主机与容器防卡顿配置及参数优先级
 
-为避免 20 成员工作区并行构建或重负载测试打满 CPU / 内存 / 磁盘 I/O，仓库已内置三处限流配置：
+为避免 20 成员工作区并行构建或重负载测试打满 CPU / 内存 / 磁盘 I/O 进而触发发热降频，仓库采用“全局个人配置 + 仓库 Profile/Nextest 护栏 + 容器显式限流”分层控制：
 
-1. **`.cargo/config.toml`**：固定 `[build] jobs = 12` 与 `xtask = "run --package xtask --"` 别名（不硬编码链接器路径，保持跨平台可移植；Windows/Linux 本机若已安装 `lld`/`rust-lld`，可在用户个人 `~/.cargo/config.toml` 按需配置加速链接）。
-2. **根 `Cargo.toml` Profile 优化**：`[profile.dev]` 与 `[profile.test]` 统一设置 `debug = "line-tables-only"`，同时已内置 `[profile.dev.package."*"] debug = false` 与 `[profile.test.package."*"] debug = false`，既大幅降低调试符号体积与链接耗时，又根治 Windows 含非 ASCII 路径下 MSVC 处理第三方依赖 PDB 报错 `D8050` 的问题。
-3. **`.config/nextest.toml` 分组限流**：全局固定 `test-threads = 10`，并按测试资源特征分槽位预扣：
-   - `cargo-subprocess`（`max-threads = 6`, `threads-required = 6`）：约束 `downstream_contracts` 等内嵌子 `cargo` 测试（子 `cargo` 统一传 `-j 6 --offline`）；
-   - `heavy-fs-io`（`max-threads = 4`）：`axutils-fs`、`axutils-config`、`axutils-log`；
-   - `timing-and-net`（`max-threads = 4`）：`axutils-scheduler`、`axutils-http`、`axutils-email`、`axutils-axum`、`axutils-rt`；
+1. **`.cargo/config.toml`（不覆盖全局并发）**：仅保留 `xtask = "run --package xtask --"` 别名，**不硬编码 `[build] jobs` 或链接器路径**，让宿主机自动沿用开发者个人 `~/.cargo/config.toml`（如 6 P-Core 笔记本设为 `jobs = 6`、`RUST_TEST_THREADS = "4"`）或环境变量 `CARGO_BUILD_JOBS`，跨平台且不抢占低配/高配机器设定。
+2. **根 `Cargo.toml` Profile 优化**：`[profile.dev]` 与 `[profile.test]` 统一设置 `debug = "line-tables-only"` 与 `codegen-units = 32`（将本地增量编译的默认 `256` 单元收紧至 `32`，非增量模式如 CI `CARGO_INCREMENTAL=0` 默认为 `16`），并内置 `[profile.dev.package."*"] debug = false` 与 `[profile.test.package."*"] debug = false`，双端（Windows 宿主机 + Docker Linux 容器）同步压低链接耗时与本地增量构建单次 `rustc` 内存峰值，同时规避 Windows 非 ASCII 路径下 MSVC 处理第三方依赖 PDB 报错 `D8050`。
+3. **`.config/nextest.toml` 分组限流**：`[profile.default]` 与 `[profile.ci]` 统一固定 `test-threads = 4`（避免与用例内部 `tokio` 多线程运行时叠加），并按负载特征分槽位预扣：
+   - `cargo-subprocess`（`max-threads = 4`, `threads-required = 4`）：约束 `downstream_contracts` 等内嵌子 `cargo` 测试（`downstream_contracts` 另带进程内互斥锁，内置 `cargo test -- --ignored` 亦串行执行；子 `cargo` 与 `xtask check-docs` 仅读取环境变量 `CARGO_BUILD_JOBS`，不读取 `~/.cargo/config.toml` 的 `[build] jobs`，未设置时默认回退 `-j 4 --offline`）；
+   - `heavy-fs-io`（`max-threads = 2`）：`axutils-fs`、`axutils-config`、`axutils-log`；
+   - `timing-and-net`（`max-threads = 3`）：`axutils-scheduler`、`axutils-http`、`axutils-email`、`axutils-axum`、`axutils-rt`；
    - `docker-live`（`max-threads = 2`）：显式触发的外部服务 live 测试。
+
+### 参数覆盖优先级与日常调参速查
+
+| 控制维度 | 覆盖优先级（左高右低） | 备注 / 临时覆写示例 |
+| :--- | :--- | :--- |
+| **编译并发 (`rustc`)** | CLI `-j <N>` > `CARGO_BUILD_JOBS` > 项目 `.cargo/config.toml` > 全局 `~/.cargo/config.toml` > 全部逻辑核 | `cargo test -p axutils-http -j 4` |
+| **Profile (`debug` / `codegen-units`)** | `CARGO_PROFILE_<NAME>_<KEY>` > 项目 `.cargo/config.toml` > 全局 `~/.cargo/config.toml` > 根 `Cargo.toml` | 按字段合并；Docker 容器不读宿主机全局 `config.toml`，已由根 `Cargo.toml` 与验证脚本兜底 |
+| **内置 `cargo test` 线程** | `-- --test-threads=<N>` > `RUST_TEST_THREADS` > 全部逻辑核 | 宿主机可在全局 `~/.cargo/config.toml` 的 `[env]` 写入 `RUST_TEST_THREADS = "4"` |
+| **`cargo nextest` 线程** | `-j <N>` / `--test-threads <N>` > `NEXTEST_TEST_THREADS` > `.config/nextest.toml` > 逻辑核 | **不读取 `RUST_TEST_THREADS`**；临时降载：`cargo nextest run -p axutils-sql -j 2` |
+| **Docker 验证脚本** | CLI `-Cpus/-Memory/-Jobs/-TestThreads` > `AXUTILS_DOCKER_*` / `AXUTILS_TEST_THREADS` > 默认值 | 默认 `--cpus=4 --memory=6g`、`CARGO_BUILD_JOBS=4`、`TEST_THREADS=2`，适配 6 核 / 8 GB 的 WSL2 虚拟机 |
+
+> **IDE 侧提示**：若编辑器开启 `rust-analyzer`，建议在工作区或用户设置中同步限制 `rust-analyzer.numThreads`（如 `2`）与 `rust-analyzer.check.extraArgs`（如 `["-j", "4"]`），避免后台检查与终端测试争抢 CPU 引发降频。
 
 ---
 
@@ -154,4 +166,6 @@ cargo bench --bench core_text
 cargo bench --bench crypto_jwt
 ```
 
-仓库亦提供与 Linux CI 环境一致的容器化验证脚本 `./scripts/docker-verify.ps1`（Windows）与 `./scripts/docker-verify.sh`（Linux/macOS），默认受 `--cpus=12 --memory=16g` 限流。
+仓库亦提供与 Linux CI 环境一致的容器化验证脚本 `./scripts/docker-verify.ps1`（Windows）与 `./scripts/docker-verify.sh`（Linux/macOS），默认受 `--cpus=4 --memory=6g`、`CARGO_BUILD_JOBS=4`、`TEST_THREADS=2`（同步注入 `RUST_TEST_THREADS` / `NEXTEST_TEST_THREADS`）及 `CARGO_PROFILE_{DEV,TEST}_CODEGEN_UNITS`（默认 `32`，支持宿主机同名环境变量覆写）限流，并可通过 CLI 选项或 `AXUTILS_DOCKER_*` 环境变量按需调整。
+
+> **8 GB WSL2 组合内存与镜像刷新提示**：在 `memory=8GB` 的 WSL2 环境下，若同时开启 `cargo xtask live-env up`（5 个服务容器 `mem_limit` 合计约 `1.75 GB`）与默认 `--memory=6g` 的 `docker-verify`，叠加内核开销可能触及上限引发 swap，建议分时运行、按需只启动目标服务子集或临时下调 `-Memory 4g`；若更新了 `docker/verify-entrypoint.sh` 且本机已有旧 `axutils-verify:*` 镜像，需执行一次 `-Rebuild` / `--rebuild` 以刷新容器内入口脚本。

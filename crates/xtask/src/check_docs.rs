@@ -4,9 +4,10 @@
 //! `<!-- axutils-example: features=[...] deps=[...] mode=[check|compile_fail] expect="..." -->`
 //!
 //! - `check` 模式（默认）：合并写入**单一临时 Cargo Workspace** 共享 `target/` 缓存，再按规范化的
-//!   `(features, deps)` 签名分组执行 `cargo check --manifest-path ... --offline -j 6 -p <同组成员...>`，
+//!   `(features, deps)` 签名分组执行 `cargo check --manifest-path ... --offline -j <jobs> -p <同组成员...>`
+//!   （`<jobs>` 优先沿用有效正整数 `CARGO_BUILD_JOBS`，未设置时默认回退 `4`），
 //!   既复用依赖编译产物又严格避免 Cargo 跨成员 feature unification 污染；
-//! - `compile_fail` 模式：放入同一临时 workspace 的独立成员逐个执行 `cargo check -p ... --offline -j 6`，
+//! - `compile_fail` 模式：放入同一临时 workspace 的独立成员逐个执行 `cargo check -p ... --offline -j <jobs>`，
 //!   断言必须以非零状态失败，且在指定 `expect` 时校验 stderr 包含预期关键字。
 
 use std::{
@@ -117,6 +118,24 @@ impl Drop for TempDirGuard {
     }
 }
 
+/// 默认子 `cargo` 编译并发任务数（未设置有效 `CARGO_BUILD_JOBS` 时回退，避免打满宿主机或容器）。
+const DEFAULT_SUB_CARGO_JOBS: &str = "4";
+
+/// 从可选环境变量值解析子 `cargo` 并发任务数，仅接受正整数，否则回退安全默认值。
+fn parse_sub_cargo_jobs(raw: Option<&str>) -> String {
+    raw.and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&jobs| jobs > 0)
+        .map_or_else(
+            || String::from(DEFAULT_SUB_CARGO_JOBS),
+            |jobs| jobs.to_string(),
+        )
+}
+
+/// 读取当前环境 `CARGO_BUILD_JOBS` 决定子 `cargo` 的 `-j` 并发上限。
+fn resolve_sub_cargo_jobs() -> String {
+    parse_sub_cargo_jobs(env::var("CARGO_BUILD_JOBS").ok().as_deref())
+}
+
 /// 定位工作区根目录（基于 `CARGO_MANIFEST_DIR` 向上两级）。
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -218,11 +237,15 @@ fn run_against(
         )],
     })?;
     let configure_sub_cargo = |cmd: &mut Command| {
-        cmd.env("TEMP", &sub_tmp).env("TMP", &sub_tmp);
+        cmd.env("TEMP", &sub_tmp)
+            .env("TMP", &sub_tmp)
+            .env("TMPDIR", &sub_tmp);
         if env::var_os("AWS_LC_SYS_PREBUILT_NASM").is_none() {
             cmd.env("AWS_LC_SYS_PREBUILT_NASM", "1");
         }
     };
+
+    let sub_jobs = resolve_sub_cargo_jobs();
 
     // 1. 按规范化 (features, deps) 分组批量 check，共享临时 target 缓存并严格杜绝跨组 feature unification。
     for ((features, deps), members) in &check_groups {
@@ -230,7 +253,7 @@ fn run_against(
         configure_sub_cargo(&mut cmd);
         cmd.args(["check", "--manifest-path"])
             .arg(&manifest_path)
-            .args(["--offline", "-j", "6"]);
+            .args(["--offline", "-j", &sub_jobs]);
         for member in members {
             cmd.args(["-p", member]);
         }
@@ -254,7 +277,7 @@ fn run_against(
         let output = cmd
             .args(["check", "--manifest-path"])
             .arg(&manifest_path)
-            .args(["-p", member, "--offline", "-j", "6"])
+            .args(["-p", member, "--offline", "-j", &sub_jobs])
             .output()
             .map_err(|error| CheckDocsError {
                 issues: vec![format!(
@@ -590,7 +613,7 @@ fn generate_workspace(
         .collect::<Vec<_>>()
         .join("\n");
     let root_manifest = format!(
-        "[workspace]\nresolver = \"3\"\nmembers = [\n{member_list}\n]\n\n[profile.dev]\ndebug = false\n\n[profile.dev.package.\"*\"]\ndebug = false\n"
+        "[workspace]\nresolver = \"3\"\nmembers = [\n{member_list}\n]\n\n[profile.dev]\ndebug = false\ncodegen-units = 32\n\n[profile.dev.package.\"*\"]\ndebug = false\n"
     );
     fs::write(temp_dir.join("Cargo.toml"), root_manifest)
         .map_err(|error| format!("写入临时 workspace Cargo.toml 失败: {error}"))?;
@@ -748,8 +771,19 @@ mod tests {
 
     use super::{
         ExampleMode, TempDirGuard, extract_examples, generate_workspace, parse_metadata,
-        render_example_manifest, run_against,
+        parse_sub_cargo_jobs, render_example_manifest, run_against,
     };
+
+    #[test]
+    fn resolves_sub_cargo_jobs_with_safe_fallback() {
+        assert_eq!(parse_sub_cargo_jobs(Some("2")), "2");
+        assert_eq!(parse_sub_cargo_jobs(Some(" 6 ")), "6");
+        assert_eq!(parse_sub_cargo_jobs(Some("0")), "4");
+        assert_eq!(parse_sub_cargo_jobs(Some("-3")), "4");
+        assert_eq!(parse_sub_cargo_jobs(Some("abc")), "4");
+        assert_eq!(parse_sub_cargo_jobs(Some("")), "4");
+        assert_eq!(parse_sub_cargo_jobs(None), "4");
+    }
 
     #[test]
     fn parses_valid_and_invalid_metadata() {
@@ -863,6 +897,9 @@ fn main() {
             &vec![String::from("axutils_example_000")]
         );
         assert!(generated.compile_fail_members.is_empty());
+
+        let root_manifest = fs::read_to_string(temp.path.join("Cargo.toml")).unwrap();
+        assert!(root_manifest.contains("codegen-units = 32"));
 
         let manifest =
             fs::read_to_string(temp.path.join("axutils_example_000/Cargo.toml")).unwrap();

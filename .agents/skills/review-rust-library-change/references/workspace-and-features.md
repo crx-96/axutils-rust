@@ -9,12 +9,12 @@
   默认零依赖同层编解码原语，默认零第三方依赖）。
 - **L2**：`axutils-jwt`、`axutils-fs`、`axutils-config`、`axutils-log`、`axutils-rt`（仅可依赖 L0–L1
   及架构允许的低层支撑包，禁止循环依赖）。
-- **L3**：`axutils-scheduler`、`axutils-http`、`axutils-redis`、`axutils-sql`、`axutils-email`、`axutils-axum`
+- **L3**：`axutils-scheduler`、`axutils-http`、`axutils-redis`、`axutils-sql`、`axutils-email`、`axutils-axum`、`axutils-image`
   （仅可依赖 L0–L2，同层互不依赖）。
 - **L4**：根门面 `axutils`（纯模块重导出与 `?/tracing` 弱依赖级联，零业务实现代码，默认零第三方依赖）。
 - **内部非发布包（`publish = false`）**：`axutils-testkit`（跨子包离线协议替身）、`xtask`（元数据/文档/live 编排）。
 
-所有 17 个发布包（16 个业务子包 + L4 根门面 `axutils`）均继承根 `Cargo.toml` 的 `[workspace.package]`
+所有 18 个发布包（17 个业务子包 + L4 根门面 `axutils`）均继承根 `Cargo.toml` 的 `[workspace.package]`
 与 `[workspace.lints]`，采用**统一锁步同版本（`version.workspace = true`）**，声明最小 `package.include`，
 并配置 `[package.metadata.docs.rs]`。
 

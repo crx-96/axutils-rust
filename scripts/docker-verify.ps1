@@ -11,9 +11,9 @@
     .\scripts\docker-verify.ps1 quick
     .\scripts\docker-verify.ps1 test
     .\scripts\docker-verify.ps1 -Toolchain msrv test
-    .\scripts\docker-verify.ps1 matrix common_capability_matrix
-    .\scripts\docker-verify.ps1 docs-examples docs/examples/http.md
-    .\scripts\docker-verify.ps1 cargo test --no-default-features --features http --test http
+    .\scripts\docker-verify.ps1 matrix scheduler_abort_runtime_contract
+    .\scripts\docker-verify.ps1 docs-examples
+    .\scripts\docker-verify.ps1 cargo test -p axutils-http --all-features
 #>
 
 Set-StrictMode -Version Latest
@@ -33,33 +33,32 @@ function Show-Usage {
   -RustImage <image>         显式指定基础 Rust 镜像 (例如 rust:1.100.0-bookworm)
   -Rebuild                   强制重新构建验证镜像
   -Isolated                  不复用 work 缓存卷，使用一次性容器临时目录进行纯净验证
-  -Jobs <N>                  设置容器内 CARGO_BUILD_JOBS
-  -Cpus <N>                  设置 docker run CPU 上限 (默认: 12，或 AXUTILS_DOCKER_CPUS)
-  -Memory <SIZE>             设置 docker run 内存上限 (默认: 16g，或 AXUTILS_DOCKER_MEMORY)
-  -TestThreads <N>           设置测试线程数 (默认: 4)
-  -DocsFilter <filter>       设置 AXUTILS_DOCS_EXAMPLE_FILTER
+  -Jobs <N>                  设置容器内 CARGO_BUILD_JOBS (默认: 4，或 AXUTILS_DOCKER_JOBS)
+  -Cpus <N>                  设置 docker run CPU 上限 (默认: 4，或 AXUTILS_DOCKER_CPUS)
+  -Memory <SIZE>             设置 docker run 内存上限 (默认: 6g，或 AXUTILS_DOCKER_MEMORY)
+  -TestThreads <N>           设置测试线程数 (默认: 2，或 AXUTILS_TEST_THREADS)
   -NoAutoStart               Docker 守护进程未运行时不自动尝试启动 Docker Desktop
   -Help | -h                 显示帮助
 
 常用命令:
   env                        查看容器内工具链与原生工具版本
-  quick                      快速检查 (fmt / check / test / clippy / tree / git diff --check)
+  quick                      快速检查 (fmt / xtask check-deps / check / test / clippy / tree / git diff --check)
   fmt                        格式检查 (cargo fmt --all -- --check)
   fmt-fix                    使用容器 rustfmt 原地格式化宿主机源码
-  clippy                     无默认与全部 feature 的 Clippy 检查
-  quality                    对齐 CI Format and Clippy
-  test                       对齐 CI Tests (无默认与全部 feature)
+  clippy                     无默认与全部 feature 的全工作区 Clippy 检查
+  quality                    对齐 CI Format, Dep Graph and Clippy
+  test                       对齐 CI Tests (全工作区无默认与全部 feature)
   test-msrv                  快捷方式：以 MSRV 工具链运行 test
-  nextest [ARGS...]          使用 cargo-nextest 运行常规单元/集成测试 (排除 feature_matrix 与 docs_examples)
-  coverage                   使用 cargo-llvm-cov 采集覆盖率基线与 LCOV 报告
+  nextest [ARGS...]          使用 cargo-nextest 运行全工作区单元/集成测试 (不含 doctests)
+  coverage                   使用 cargo-llvm-cov 采集全工作区覆盖率基线与 LCOV 报告
   bench [ARGS...]            运行 criterion 基准 (默认 --all-features)
-  policy [--offline]         运行 cargo-deny 与 cargo-semver-checks (--baseline-rev 44f9ca8)
-  matrix [CASE_FILTER]       对齐 CI Feature and API matrix (可传单用例名)
-  docs-examples [FILTER]     校验并编译 Markdown 示例 (可传路径/编号过滤)
-  docs                       对齐 CI Documentation and package
-  rustdoc-lint               规范审查补充检查 (missing_docs + Rustdoc 测试)
-  package                    发布前本地打包与 publish --dry-run
-  ci | all                   完整非 live CI 验证 (quality + test + matrix + docs)
+  policy [--offline]         运行 cargo-deny 与 cargo-semver-checks (默认最新 v* 标签，支持 --baseline-rev <rev> 或 AXUTILS_SEMVER_BASELINE_REV)
+  matrix [CASE_FILTER]       运行 xtask check-deps、正交 feature 回归与 downstream_contracts
+  docs-examples [--dir PATH] 运行 cargo xtask check-docs 隔离编译 Markdown 示例
+  docs                       对齐 CI Documentation (全工作区 rustdoc + xtask check-docs)
+  rustdoc-lint               规范审查补充检查 (全工作区 missing_docs + Rustdoc 测试)
+  package                    发布前全工作区打包核验与 publish --workspace --dry-run
+  ci | all                   完整非 live CI 验证 (quality + test + matrix + docs + package)
   cargo <ARGS...>            透传执行任意 cargo 命令 (如领域验证)
   shell                      进入容器交互式 bash
   build-image                仅构建验证镜像
@@ -210,11 +209,12 @@ $Toolchain = "stable"
 $RustImage = ""
 $Rebuild = $false
 $Isolated = $false
-$BuildJobs = ""
-$DockerCpus = if ($env:AXUTILS_DOCKER_CPUS) { $env:AXUTILS_DOCKER_CPUS } else { "12" }
-$DockerMemory = if ($env:AXUTILS_DOCKER_MEMORY) { $env:AXUTILS_DOCKER_MEMORY } else { "16g" }
-$TestThreads = "4"
-$DocsFilter = ""
+$BuildJobs = if ($env:AXUTILS_DOCKER_JOBS) { $env:AXUTILS_DOCKER_JOBS } else { "4" }
+$DockerCpus = if ($env:AXUTILS_DOCKER_CPUS) { $env:AXUTILS_DOCKER_CPUS } else { "4" }
+$DockerMemory = if ($env:AXUTILS_DOCKER_MEMORY) { $env:AXUTILS_DOCKER_MEMORY } else { "6g" }
+$TestThreads = if ($env:AXUTILS_TEST_THREADS) { $env:AXUTILS_TEST_THREADS } else { "2" }
+$DevCodegenUnits = if ($env:CARGO_PROFILE_DEV_CODEGEN_UNITS) { $env:CARGO_PROFILE_DEV_CODEGEN_UNITS } else { "32" }
+$TestCodegenUnits = if ($env:CARGO_PROFILE_TEST_CODEGEN_UNITS) { $env:CARGO_PROFILE_TEST_CODEGEN_UNITS } else { "32" }
 $AutoStart = $true
 
 $remaining = @()
@@ -269,12 +269,6 @@ while ($idx -lt $args.Count) {
         '^(?i)(?:-TestThreads|--test-threads)$' {
             if ($idx + 1 -ge $args.Count) { throw "选项 $token 缺少参数值" }
             $TestThreads = [string]$args[$idx + 1]
-            $idx += 2
-            continue
-        }
-        '^(?i)(?:-DocsFilter|--docs-filter)$' {
-            if ($idx + 1 -ge $args.Count) { throw "选项 $token 缺少参数值" }
-            $DocsFilter = [string]$args[$idx + 1]
             $idx += 2
             continue
         }
@@ -369,7 +363,11 @@ $runArgs = @(
     "-v", "${RepoRoot}:/src:${mountMode}",
     "-v", "${CargoVolume}:/cache/cargo",
     "-v", "${TargetVolume}:/cache/target",
-    "-e", "AXUTILS_TEST_THREADS=$TestThreads"
+    "-e", "AXUTILS_TEST_THREADS=$TestThreads",
+    "-e", "RUST_TEST_THREADS=$TestThreads",
+    "-e", "NEXTEST_TEST_THREADS=$TestThreads",
+    "-e", "CARGO_PROFILE_DEV_CODEGEN_UNITS=$DevCodegenUnits",
+    "-e", "CARGO_PROFILE_TEST_CODEGEN_UNITS=$TestCodegenUnits"
 )
 
 if ($Isolated) {
@@ -380,14 +378,6 @@ if ($Isolated) {
 
 if ($BuildJobs) {
     $runArgs += @("-e", "CARGO_BUILD_JOBS=$BuildJobs")
-}
-if ($DocsFilter) {
-    $runArgs += @("-e", "AXUTILS_DOCS_EXAMPLE_FILTER=$DocsFilter")
-} elseif ($env:AXUTILS_DOCS_EXAMPLE_FILTER) {
-    $runArgs += @("-e", "AXUTILS_DOCS_EXAMPLE_FILTER=$($env:AXUTILS_DOCS_EXAMPLE_FILTER)")
-}
-if ($env:AXUTILS_DOCS_EXAMPLE_START) {
-    $runArgs += @("-e", "AXUTILS_DOCS_EXAMPLE_START=$($env:AXUTILS_DOCS_EXAMPLE_START)")
 }
 if ($env:AXUTILS_OFFLINE) {
     $runArgs += @("-e", "AXUTILS_OFFLINE=$($env:AXUTILS_OFFLINE)")
