@@ -3,7 +3,7 @@
 //! - 默认 feature 为空，仅依赖 `axutils-core`，提供全部同步文件/目录/原子写/流式传输与
 //!   受控路径链安全辅助能力；
 //! - 启用 `async` feature 后提供基于单次 `tokio::task::spawn_blocking` 复合操作的异步入口、
-//!   有界分批流式目录读取器 [`AsyncReadDir`] 与双缓冲异步流式传输（不创建运行时、不调用
+//!   有界分批流式目录读取器 `AsyncReadDir` 与双缓冲异步流式传输（不创建运行时、不调用
 //!   `block_on`，不启用 `tokio/fs`，无 Tokio 运行时时返回 [`FsError::RuntimeRequired`]）；
 //! - 启用 `temp` feature 后提供基于 `tempfile` 的同步受控临时文件与目录；同时启用
 //!   `temp` 与 `async` 时额外提供异步受控临时文件与目录及可失败的异步关闭接口。

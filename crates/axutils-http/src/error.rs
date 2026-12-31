@@ -111,7 +111,7 @@ pub enum HttpError {
     CoalescedWaitTimeout,
     /// 底层 HTTP 客户端或 TLS 配置构建失败。
     ClientBuild,
-    /// 调用方显式通过 [`crate::HttpResponse::error_for_status`] 或 `send_json` 要求 2xx 时，
+    /// 调用方显式通过 `HttpResponse::error_for_status` 或 `send_json` 要求 2xx 时，
     /// 服务端返回了非 2xx HTTP 状态码（仅保留数字状态码，不回显响应体）。
     HttpStatus {
         /// 服务端返回的非 2xx HTTP 状态码。

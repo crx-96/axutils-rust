@@ -9,8 +9,8 @@
 //!   [`middleware`] 模块中的路由级超时 [`middleware::RouteTimeoutLayer`]、[`TimeoutStatus`]
 //!   与正文替换保头辅助；
 //! - `tower`：真实挂载全局并发限制与 fail-fast 503 过载保护（`max_concurrency`），
-//!   同时导出可自由挂载于异常包络内侧的 [`middleware::ConcurrencyLimitLayer`] 与
-//!   [`AxumServerBuilder::without_default_concurrency_limit`]；
+//!   同时导出可自由挂载于异常包络内侧的 `middleware::ConcurrencyLimitLayer` 与
+//!   `AxumServerBuilder::without_default_concurrency_limit`；
 //! - `tower-http`：真实挂载请求体上限（413，`max_body_bytes`）、服务超时（408/504，
 //!   `service_timeout`）、CORS（全私有字段 `AxumCorsConfig`）、`catch-panic` 脱敏 500、
 //!   RequestId 透传；组合 `tracing` 时，`AxumServerBuilder::with_request_id` 会自动以
@@ -19,10 +19,10 @@
 //!   脱敏 HTTP 完成日志；
 //! - `governor`：按真实 peer IP 或显式声明的转发头限流（脱敏 429 + 保守 `Retry-After`），
 //!   既支持 [`AxumServerBuilder`] 快捷挂载，也支持独立可组合的
-//!   [`middleware::governor_layer`] + 请求驱动无锁原子调度后台清理
-//!   [`middleware::GovernorCleanupLayer`] / [`middleware::GovernorCleanupHandle`]
+//!   `middleware::governor_layer` + 请求驱动无锁原子调度后台清理
+//!   `middleware::GovernorCleanupLayer` / `middleware::GovernorCleanupHandle`
 //!   与低频 1/4 峰值水位条件收缩（零 `futures-timer`）；
-//! - `pagination`：提供零业务硬编码上限的分页与白名单排序解析模块 [`pagination`]；
+//! - `pagination`：提供零业务硬编码上限的分页与白名单排序解析模块 `pagination`；
 //! - `global`：基于 [`axutils_core::cell::GlobalCell`] 提供 `global_server` 进程级共享槽；
 //! - `tracing`：通过 [`axutils_core::telemetry`] 发射脱敏生命周期与 HTTP 观测事件。
 //!

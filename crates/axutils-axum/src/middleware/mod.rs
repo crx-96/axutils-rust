@@ -2,12 +2,12 @@
 //!
 //! - 默认特性提供路由级超时 [`RouteTimeoutLayer`]（[`route_timeout_layer`]）、
 //!   [`TimeoutStatus`] 与正文替换保头辅助 [`preserve_headers_after_body_replacement`]；
-//! - `tower` 提供可组合 fail-fast 503 并发限制 [`ConcurrencyLimitLayer`]
-//!   （[`concurrency_limit_layer`]）；
-//! - `tower-http` 提供有界 CORS 配置 [`AxumCorsConfig`] / [`CorsOrigin`]、请求体限额、
+//! - `tower` 提供可组合 fail-fast 503 并发限制 `ConcurrencyLimitLayer`
+//!   （`concurrency_limit_layer`）；
+//! - `tower-http` 提供有界 CORS 配置 `AxumCorsConfig` / `CorsOrigin`、请求体限额、
 //!   `catch-panic`、RequestId 与脱敏 HTTP 跟踪；
-//! - `governor` 提供可组合 IP 限流 [`ConfiguredGovernorLayer`]、[`ConfiguredIpKeyExtractor`]、
-//!   [`IpSource`]、请求驱动后台清理 [`GovernorCleanupLayer`] 与停机句柄 [`GovernorCleanupHandle`]。
+//! - `governor` 提供可组合 IP 限流 `ConfiguredGovernorLayer`、`ConfiguredIpKeyExtractor`、
+//!   `IpSource`、请求驱动后台清理 `GovernorCleanupLayer` 与停机句柄 `GovernorCleanupHandle`。
 
 mod route_timeout;
 pub use route_timeout::{

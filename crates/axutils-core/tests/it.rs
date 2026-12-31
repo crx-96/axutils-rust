@@ -1271,6 +1271,7 @@ mod v410_enhancements {
         // 同步与异步单飞混合竞争：同步领导者完成后应唤醒异步等待者并共享同一实例。
         use std::{
             future::Future,
+            pin::pin,
             task::{Context, Poll, Waker},
         };
         let mixed: Arc<GlobalCell<u64>> = Arc::new(GlobalCell::new());
@@ -1290,7 +1291,7 @@ mod v410_enhancements {
         });
         entered.wait();
 
-        let mut async_fut = Box::pin(mixed.get_or_try_init_async(|| async { Ok::<_, ()>(999) }));
+        let mut async_fut = pin!(mixed.get_or_try_init_async(|| async { Ok::<_, ()>(999) }));
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
         assert!(matches!(async_fut.as_mut().poll(&mut cx), Poll::Pending));
